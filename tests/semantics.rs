@@ -83,3 +83,36 @@ fn limits() {
             .contains("depth")
     )
 }
+#[test]
+fn fixed_columns() {
+    let source = include_str!("../examples/fixed.rpgle");
+    let r = parse(source).unwrap().run(&Fixture::default());
+    assert_eq!(r.output(), ["0.3"]);
+    assert!(parse(&source.replace("C                   ADD", "C                  ADD")).is_err());
+}
+#[test]
+fn precision_and_precedence() {
+    let r = run(
+        "dcl-s n packed(25:2) inz(9007199254740993.01); n=n+0.02*2; dsply n; if n > 1 or 1/0=0; dsply 'it''s; // ok'; endif;",
+    );
+    assert_eq!(r.output(), ["9007199254740993.05", "it's; // ok"]);
+    assert_eq!(run("dsply (1/3)*3;").output(), ["1"]);
+    assert!(parse("**free\ndcl-s a char(3:0);").is_err());
+}
+#[test]
+fn storage_and_source_limits() {
+    let code = format!(
+        "**free\n{}",
+        "dcl-s x char(65535); dow *on; dsply x; enddo;"
+    );
+    assert_eq!(
+        parse(&code)
+            .unwrap()
+            .run(&Fixture::default())
+            .error
+            .as_deref(),
+        Some("storage limit")
+    );
+    assert!(parse(&" ".repeat(1_000_001)).is_err());
+    assert!(parse(&format!("**free\ndsply {}1;", "-".repeat(130))).is_err());
+}

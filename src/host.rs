@@ -31,6 +31,16 @@ impl PartialEq for Report {
     }
 }
 impl Report {
+    /// One-based position of the first changed, missing or extra event.
+    pub fn first_effect_difference(&self, other: &Self) -> Option<usize> {
+        let a = &self.effects;
+        let b = &other.effects;
+        a.iter()
+            .zip(b)
+            .position(|(x, y)| x != y)
+            .map(|i| i + 1)
+            .or_else(|| (a.len() != b.len()).then_some(a.len().min(b.len()) + 1))
+    }
     pub fn output(&self) -> Vec<&str> {
         self.effects
             .iter()

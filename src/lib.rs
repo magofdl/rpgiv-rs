@@ -1,4 +1,4 @@
-//! A bounded interpreter for a subset of RPG IV.
+#![doc = include_str!("../README.md")]
 use num_bigint::BigInt;
 use num_rational::BigRational as Number;
 use num_traits::Zero;
@@ -65,7 +65,13 @@ fn pow(n: u32) -> BigInt {
 }
 fn decimal(s: &str) -> Res<Number> {
     let (a, b) = s.split_once('.').unwrap_or((s, ""));
-    if s.len() > 65 || b.contains('.') || a.is_empty() || !b.bytes().all(|x| x.is_ascii_digit()) {
+    let integral = a.strip_prefix('-').unwrap_or(a);
+    if integral.len() + b.len() > 63
+        || integral.is_empty()
+        || !integral.bytes().all(|x| x.is_ascii_digit())
+        || (s.contains('.') && b.is_empty())
+        || !b.bytes().all(|x| x.is_ascii_digit())
+    {
         return Err("invalid decimal".into());
     }
     Ok(Number::new(

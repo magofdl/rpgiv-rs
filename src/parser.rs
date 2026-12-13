@@ -25,7 +25,9 @@ impl Tokens {
     }
     fn name(&mut self) -> Res<String> {
         let k = self.get()?;
-        if k.starts_with(|c: char| c.is_ascii_alphabetic())
+        if k.len() <= 64
+            && k.starts_with(|c: char| c.is_ascii_alphabetic())
+            && k.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
             || k == "*INLR"
             || (k.len() == 5 && k.starts_with("*IN") && matches!(k[3..].parse::<u8>(), Ok(1..=99)))
         {
@@ -44,7 +46,11 @@ impl Tokens {
         }
         self.need("(")?;
         let p = self.size()?;
-        let scale = if self.eat(":") { self.size()? } else { 0 };
+        let scale = if t != "CHAR" && self.eat(":") {
+            self.size()?
+        } else {
+            0
+        };
         self.need(")")?;
         match t.as_str() {
             "PACKED" | "ZONED" if (1..=63).contains(&p) && scale <= p => {
@@ -228,6 +234,11 @@ fn lex(line: &str) -> Res<Vec<String>> {
                                 | ":"
                                 | "AND"
                                 | "OR"
+                                | "<>"
+                                | "<"
+                                | ">"
+                                | "<="
+                                | ">="
                                 | "NOT"
                         )
                     }))
@@ -254,6 +265,9 @@ fn lex(line: &str) -> Res<Vec<String>> {
                 s.push(ch)
             }
             s.make_ascii_uppercase()
+        }
+        if s.len() > 65536 {
+            return Err("token too long".into());
         }
         out.push(s)
     }
@@ -311,7 +325,7 @@ pub fn parse(src: &str) -> Res<Program> {
         }
     }
     if !buf.is_empty() {
-        return Err("missing ;".into());
+        return Err(format!("line {}: missing ;", src.lines().count()));
     }
     if free && !full {
         return Err("missing /end-free".into());

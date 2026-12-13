@@ -27,9 +27,10 @@ fn execute() -> Result<u8, String> {
     if let Some(b) = b {
         let right = run(b)?;
         let equal = left == right;
+        let first = left.first_effect_difference(&right);
         println!(
             "{}",
-            serde_json::json!({"equal":equal,"left":left,"right":right})
+            serde_json::json!({"equal":equal,"first_effect_difference":first,"left":left,"right":right})
         );
         Ok(u8::from(!equal))
     } else {

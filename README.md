@@ -1,2 +1,85 @@
 # rpgiv-rs
-Local Rust interpreter and differential testing tools for fixed-form and free-form RPG IV
+
+Intérprete local en Rust para probar un subconjunto de RPG IV con datos inventados. La biblioteca y la CLI ejecutan fuentes fijas, libres y mixtas sin conexión a IBM i. La comparación mide el comportamiento observable bajo un escenario concreto. Dos resultados iguales pueden compartir el mismo error.
+
+## Inicio rápido
+
+Con Rust estable y Cargo (probado con Rust 1.96.0), desde la raíz del repositorio
+
+```sh
+cargo build --release --locked
+./target/release/rpgiv run examples/price.rpgle
+./target/release/rpgiv diff examples/fixed.rpgle examples/mixed.rpgle
+./target/release/rpgiv run examples/rows.rpgle examples/fixture.json
+```
+
+El primer programa muestra `0.3`. El segundo comando compara dos implementaciones del cálculo. El tercero lee dos artículos, solicita la tarifa para cada uno, escribe importes de `1.25` y `2.40` y registra un envío al canal `demo`.
+
+- `rpgiv run FUENTE [escenario.json]` devuelve un informe JSON. Sale con 0 si termina bien y 2 si falla.
+- `rpgiv diff IZQUIERDA DERECHA [escenario.json]` devuelve ambos informes y `equal`. Sale con 0 por igualdad, incluso ante errores de ejecución iguales, y 1 por diferencia. Los errores de uso, lectura, JSON o análisis impiden la comparación y salen con 2 por stderr.
+- `effects` conserva cada pantalla, llamada externa, fila escrita y envío en orden. Importan los duplicados, espacios, valores y nombres de campos. El orden de las claves dentro de cada fila es irrelevante. `first_effect_difference` cuenta desde 1 e incluye todos los tipos de evento. Vale `null` si solo cambia el error o si todo coincide.
+- `error` conserva el mensaje de ejecución y `line` identifica la línea de origen. La igualdad ignora la ubicación, las lecturas, los pasos y el estado interno. Una sentencia multilínea se ubica en la línea del punto y coma.
+
+## Biblioteca
+
+```rust
+use rpgiv_rs::{Fixture, parse};
+
+let program = parse("**free\ndcl-s n packed(5:2); n=0.1+0.2; dsply n;").unwrap();
+let report = program.run_with_limit(&Fixture::default(), 100);
+assert_eq!(report.error, None);
+assert_eq!(report.output(), ["0.3"]);
+assert_eq!(report, program.run(&Fixture::default()));
+```
+
+La dependencia local se llama `rpgiv-rs` y el módulo es `rpgiv_rs`. Se puede deserializar un `Fixture` con `serde_json::from_str`, reutilizar el programa y comparar informes con `==`. Cada ejecución crea variables, indicadores, pila, cursores y efectos propios.
+
+## Escenarios deterministas
+
+[Ejemplo completo](examples/fixture.json) para [el programa de artículos](examples/rows.rpgle). Todas las secciones son opcionales. Los identificadores RPG se normalizan a mayúsculas y las claves JSON se toman literalmente. Los valores de las filas son cadenas, incluidos decimales con punto e indicadores `"0"` o `"1"`.
+
+| Clave | Comportamiento |
+| --- | --- |
+| `tables` | `READ stock` asigna la fila siguiente a campos declarados. Todas las filas deben tener las mismas claves. Al agotarse conserva los campos y activa `%EOF(stock)`. Consultar antes del primer READ da error. |
+| `outputs` | Lista de campos por destino. Cada `WRITE invoice` captura sus valores actuales con ancho y escala. No modifica las tablas de entrada. |
+| `calls` | Cada `CALLP rate(item)` registra argumentos por valor y asigna la misma fila de respuesta configurada para RATE. Una respuesta vacía se expresa con `{}`. |
+| `context`, `date` | La extensión `%CTX('channel')` consulta una clave exacta. `%DATE()` devuelve el texto configurado sin consultar el reloj ni validar calendarios. |
+| `deny` | Lista de denegaciones literales, por ejemplo `["WRITE:INVOICE","CALL:SEND","READ:STOCK"]`. Se comprueban antes del efecto y se conservan los eventos anteriores. |
+
+`CALLP send(destino : contenido)` es un doble incorporado que registra los argumentos sin transmitir nada. Los procedimientos locales tienen prioridad sobre los dobles. Una tabla, respuesta, fecha, clave o esquema ausente produce error cuando se necesita. Las comprobaciones de permisos son simuladas. El intérprete no realiza llamadas reales, SQL ni operaciones de red.
+
+## Lenguaje admitido
+
+- `**FREE` en la primera línea, o columnas fijas con bloques delimitados por `/free` y `/end-free`. En libre se usa `;`, comentarios `//` y literales con comilla simple duplicada para escapar. Identificadores ASCII de hasta 64 caracteres, con letra inicial, letras, cifras y guion bajo.
+- `DCL-S`, `INZ(expresión)`, `PACKED(p:s)`, `ZONED(p:s)`, `CHAR(n)`, `IND`. Precisión entre 1 y 63 y escala entre 0 y la precisión. Operaciones racionales exactas, truncamiento hacia cero al asignar y error por desbordamiento o división por cero. DSPLY y argumentos numéricos se muestran con hasta 63 fracciones decimales sin ceros finales. CHAR admite 1 a 65535 bytes ASCII, rellena a la derecha con espacios y trunca el extremo derecho.
+- Asignación con `EVAL` opcional, paréntesis, `+ - * /`, concatenación con `+`, `= <> < > <= >=`, `NOT AND OR` con cortocircuito. Comparación de texto por orden de bytes ignorando espacios finales. `*IN01` a `*IN99` y `*INLR` comienzan en `*OFF`. LR es un indicador ordinario en este modelo.
+- `IF/ELSE/ENDIF`, `DOW/ENDDO`, `DOU/ENDDO`, `EXSR` con `BEGSR/ENDSR` global, `CALLP nombre()` con `DCL-PROC/END-PROC` sin parámetros ni valor de retorno. Cada procedimiento tiene locales nuevos y acceso a globales. `RETURN` termina el programa o el procedimiento. Se rechaza RETURN en subrutinas y EXSR dentro de procedimientos.
+- En fijo se ignoran las posiciones 1 a 5. La 6 contiene D o C y un asterisco en 7 indica comentario. D admite nombre 7–21, S en 24–25, longitud 33–39, tipo A/P/S/N en 40, decimales 41–42 e inicialización desde 44. C admite factor 1 en 12–25, operación 26–35, factor 2 en 36–49 y resultado 50–63. Las expresiones extendidas usan 36–80. Véanse [fijo](examples/fixed.rpgle) y [mixto](examples/mixed.rpgle).
+- Operaciones C implementadas en fijo — EVAL, ADD, SUB, MULT, DIV, Z-ADD, DSPLY, IF, ELSE, ENDIF, DOW, DOU, ENDDO, BEGSR, EXSR, ENDSR, CALLP, READ, WRITE y RETURN. Los indicadores de condicionamiento y resultado en columnas se rechazan.
+
+### Límites frente a IBM i
+
+Es un modelo parcial sin validación de conformidad contra un sistema IBM i. No implementa ciclo RPG, EBCDIC/CCSID, representación física packed/zoned, reglas completas de precisión intermedia, archivos externos reales, F-spec, DDS, SQL, CHAIN, estructuras de datos, matrices, prototipos ni paso por referencia. Los esquemas JSON sustituyen las definiciones de archivos. La gramática rechaza operaciones y diseños desconocidos. Tipos, campos y destinos de llamada se verifican al ejecutar cada ruta, por lo que una rama sin recorrer puede ocultar errores.
+
+Se aceptan fuentes ASCII de hasta 1 000 000 bytes y 128 tokens por sentencia. La ejecución admite 100 000 pasos por defecto, 32 llamadas anidadas y un presupuesto acumulado de 8 MiB para declaraciones y contenido de efectos. El presupuesto contabiliza 64 bytes por declaración no textual y el ancho para CHAR. No mide la memoria total del proceso, el JSON ni el tiempo de CPU. La CLI carga los archivos completos. Utilizar entradas de confianza.
+
+## Arquitectura y extensión
+
+1. [fixed.rs](src/fixed.rs) normaliza columnas admitidas. [parser.rs](src/parser.rs) tokeniza, aplica precedencia y enlaza bloques y rutinas antes de ejecutar.
+2. [lib.rs](src/lib.rs) expone el AST mediante `Program::statements()`. La máquina recorre instrucciones con saltos resueltos, pila explícita y conversiones en el destino.
+3. [host.rs](src/host.rs) concentra escenarios, permisos y efectos. [main.rs](src/main.rs) adapta archivos, JSON y códigos de salida.
+
+Para añadir una operación, definir su variante de AST, reconocer los operandos y resolver su ejecución en la máquina. Si toca el entorno, modelar el dato en Fixture, comprobar permisos y registrar el efecto en orden. Añadir un caso con salida esperada independiente, una mutación que deba diferir y una prueba de rechazo para variantes pendientes.
+
+## Verificación y rendimiento
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo run --locked --release --example measure
+```
+
+[Pruebas de semántica](tests/semantics.rs) y [escenarios, mutaciones y CLI](tests/host.rs) cubren cero, una y varias filas, orden, cambios tardíos, errores, denegaciones, límites y aislamiento.
+
+Medición local orientativa en macOS arm64, Rust 1.96.0, compilación release. El [microbenchmark](examples/measure.rs) promedió 6,64 µs por análisis en 1000 repeticiones y 3,77 ms por ejecución de 1000 filas en 20 repeticiones tras un calentamiento, unas 265 500 filas/s. Cada ejecución genera 2001 eventos. Se excluyen arranque de la CLI, lectura de archivos y serialización JSON.

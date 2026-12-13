@@ -103,3 +103,20 @@ fn cli() {
         let _: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     }
 }
+#[test]
+fn difference_position() {
+    let f = fixture();
+    let r = parse(CODE).unwrap().run(&f);
+    let changed = parse(&CODE.replace(
+        "write invoice;",
+        "if item = 'B'; cost=0; endif; write invoice;",
+    ))
+    .unwrap()
+    .run(&f);
+    assert_eq!(r.first_effect_difference(&changed), Some(4));
+    let shorter = parse(CODE.split_once("callp send").unwrap().0)
+        .unwrap()
+        .run(&f);
+    assert_eq!(r.first_effect_difference(&shorter), Some(5));
+    assert_eq!(r.first_effect_difference(&r), None);
+}
