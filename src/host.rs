@@ -74,7 +74,7 @@ impl Machine<'_> {
             let v = match self.field(k)?.0 {
                 Kind::Pointer => return Err("cannot load pointer".into()),
                 Kind::Char(_) => Value::Text(raw.clone()),
-                Kind::Decimal(..) => Value::Num(decimal(raw)?),
+                Kind::Decimal(..) => decimal(raw)?,
                 Kind::Ind => Value::Flag(match raw.as_str() {
                     "1" => true,
                     "0" => false,
@@ -116,6 +116,7 @@ impl Machine<'_> {
         for name in fields {
             let (t, v) = self.field(name)?;
             let text = match (t, v) {
+                (Kind::Decimal(..), Value::Small(n)) => n.render(true),
                 (Kind::Decimal(_, s), Value::Num(n)) => format_num(n, *s),
                 _ => v.render(),
             };

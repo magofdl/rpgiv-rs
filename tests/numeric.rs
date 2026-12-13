@@ -1,0 +1,66 @@
+use rpgiv_rs::{Fixture, parse};
+fn run(code: &str) -> rpgiv_rs::Report {
+    parse(&format!("**free\n{code}"))
+        .unwrap()
+        .run(&Fixture::default())
+}
+#[test]
+fn exact_intermediates() {
+    let r = run(
+        "dsply 9223372036854775807+1; dsply -9223372036854775808 - 1;
+        dsply (9000000000000000000*100)/100; dsply (1/3)*3;
+        dsply 1.020+0.003; dsply 5.20*0.10; dsply 10.0=10;
+        dsply -0.9 < -0.08; dsply %div(9.0:2); dsply 0.0000000000000000001+1;",
+    );
+    assert_eq!(r.error, None);
+    assert_eq!(
+        r.output(),
+        [
+            "9223372036854775808",
+            "-9223372036854775809",
+            "9000000000000000000",
+            "1",
+            "1.023",
+            "0.52",
+            "1",
+            "1",
+            "4",
+            "1.0000000000000000001"
+        ]
+    );
+}
+#[test]
+fn check_cast_after_truncation() {
+    let r = run("dcl-s a packed(3:2); a=-9.999; dsply a; a=0.009; dsply a; a=10;");
+    assert_eq!(r.output(), ["-9.99", "0"]);
+    assert_eq!(r.error.as_deref(), Some("decimal overflow"));
+    assert_eq!(
+        run("dcl-s a packed(63:42); a=9223372036854775807; dsply a;").output(),
+        ["9223372036854775807"]
+    );
+}
+#[test]
+fn indicators_are_isolated() {
+    let p = parse("**free\ndsply *in99; *in99=*on; dsply *in99;").unwrap();
+    let f = Fixture {
+        observe: vec!["*IN01".into(), "*inlr".into()],
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        let r = p.run(&f);
+        assert_eq!(r.output(), ["0", "1"]);
+        assert_eq!(r.observed["*IN01"], "0");
+        assert_eq!(r.observed["*inlr"], "0");
+    }
+    assert!(parse("**free\ndcl-s *in01 ind;").is_err());
+}
+#[test]
+fn decimal_output_retains_declared_scale() {
+    let f: Fixture = serde_json::from_str(r#"{"outputs":{"RESULT":["N","M"]}}"#).unwrap();
+    let p = parse("**free\ndcl-s n packed(6:3) inz(-0.1);dcl-s m packed(7:0) inz(9);write result;")
+        .unwrap();
+    let r = p.run(&f);
+    assert!(
+        matches!(&r.effects[0],rpgiv_rs::Effect::Write{row,..} if row["N"]=="-0.100"&&row["M"]=="9")
+    );
+}

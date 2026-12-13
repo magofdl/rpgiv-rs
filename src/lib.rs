@@ -4,6 +4,8 @@ use num_rational::BigRational as Number;
 use num_traits::Zero;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap as Map;
+mod compact;
+pub use compact::Compact;
 mod dds;
 pub use dds::parse_dds;
 mod fixed;
@@ -15,6 +17,7 @@ type Res<T> = Result<T, String>;
 #[derive(Debug, Clone)]
 pub enum Value {
     Num(Number),
+    Small(Compact),
     Text(String),
     Flag(bool),
     Proc(String),
@@ -81,7 +84,7 @@ pub struct Program {
 fn pow(n: u32) -> BigInt {
     BigInt::from(10).pow(n)
 }
-fn decimal(s: &str) -> Res<Number> {
+fn decimal(s: &str) -> Res<Value> {
     let (a, b) = s.split_once('.').unwrap_or((s, ""));
     let integral = a.strip_prefix('-').unwrap_or(a);
     if integral.len() + b.len() > 63
@@ -92,10 +95,20 @@ fn decimal(s: &str) -> Res<Number> {
     {
         return Err("invalid decimal".into());
     }
-    Ok(Number::new(
+    let scale = b.len() as u32;
+    let negative = s.starts_with('-');
+    if let Some(raw) = integral.bytes().chain(b.bytes()).try_fold(0i64, |v, c| {
+        let digit = i64::from(c - b'0');
+        v.checked_mul(10)?
+            .checked_add(if negative { -digit } else { digit })
+    }) && let Some(x) = Compact::from_parts(raw, scale)
+    {
+        return Ok(Value::Small(x));
+    }
+    Ok(Value::Num(Number::new(
         format!("{a}{b}").parse().map_err(|_| "invalid decimal")?,
-        pow(b.len() as u32),
-    ))
+        pow(scale),
+    )))
 }
 fn format_num(n: &Number, scale: u32) -> String {
     let raw = (n * pow(scale)).to_integer();
@@ -114,6 +127,7 @@ impl Value {
             Self::Proc(s) => s.clone(),
             Self::Text(s) => s.clone(),
             Self::Flag(b) => u8::from(*b).to_string(),
+            Self::Small(n) => n.render(false),
             Self::Num(n) => {
                 let s = format_num(n, 63);
                 s.trim_end_matches('0').trim_end_matches('.').to_string()
@@ -124,6 +138,7 @@ impl Value {
 impl Kind {
     fn init(&self) -> Value {
         match self {
+            Self::Decimal(_, s) if *s <= 18 => Value::Small(Compact::from_parts(0, *s).unwrap()),
             Self::Decimal(..) => Value::Num(Number::zero()),
             Self::Char(w) => Value::Text(" ".repeat(*w)),
             Self::Pointer => Value::Proc(String::new()),
@@ -132,10 +147,18 @@ impl Kind {
     }
     fn cast(&self, v: Value) -> Res<Value> {
         match (self, v) {
+            (Self::Decimal(p, s), Value::Small(n)) => n
+                .cast(*p, *s)
+                .unwrap_or_else(|| self.cast(Value::Num(n.rational()))),
             (Self::Decimal(p, s), Value::Num(n)) => {
                 let raw = (n * pow(*s)).to_integer();
                 if raw.magnitude() >= pow(*p).magnitude() {
                     return Err("decimal overflow".into());
+                }
+                if let Ok(i) = i64::try_from(&raw)
+                    && let Some(x) = Compact::from_parts(i, *s)
+                {
+                    return Ok(Value::Small(x));
                 }
                 Ok(Value::Num(Number::new(raw, pow(*s))))
             }
@@ -154,6 +177,12 @@ impl Kind {
 }
 fn binary(op: &str, l: Value, r: Value) -> Res<Value> {
     use Value::*;
+    if let (Small(a), Small(b)) = (&l, &r)
+        && let Some(v) = a.binary(op, *b)
+    {
+        return Ok(v);
+    }
+    let (l, r) = (l.promote(), r.promote());
     if matches!(op, "=" | "<>" | "<" | ">" | "<=" | ">=") {
         let ord = match (&l, &r) {
             (Num(a), Num(b)) => a.cmp(b),
@@ -208,14 +237,24 @@ struct Machine<'a> {
     report: Report,
     bytes: usize,
 }
+fn indicator(k: &str) -> bool {
+    matches!(
+        k.as_bytes(),
+        b"*INLR" | [b'*', b'I', b'N', b'0'..=b'9', b'0'..=b'9']
+    ) && k != "*IN00"
+}
+static OFF: (Kind, Value) = (Kind::Ind, Value::Flag(false));
 impl Machine<'_> {
+    #[inline]
     fn field(&self, k: &str) -> Res<&(Kind, Value)> {
         self.frames
             .last()
             .and_then(|f| f.locals.as_ref()?.get(k))
             .or_else(|| self.vars.get(k))
+            .or_else(|| indicator(k).then_some(&OFF))
             .ok_or_else(|| format!("unknown field {k}"))
     }
+    #[inline]
     fn assign(&mut self, k: &str, v: Value) -> Res<()> {
         if self
             .frames
@@ -223,6 +262,9 @@ impl Machine<'_> {
             .is_some_and(|f| f.constants.iter().any(|name| name == k))
         {
             return Err(format!("assignment to CONST {k}"));
+        }
+        if indicator(k) && !self.vars.contains_key(k) {
+            self.vars.insert(k.to_owned(), OFF.clone());
         }
         let (t, dest) = self
             .frames
@@ -233,7 +275,31 @@ impl Machine<'_> {
         *dest = t.cast(v)?;
         Ok(())
     }
+    // Only borrow simple operands. Calls, indexed access and short-circuit
+    // expressions must still go through eval, in source order, exactly once.
+    #[inline]
+    fn scalar(&self, e: &Expr) -> Option<Compact> {
+        let value = match e {
+            Expr::Lit(v) => v,
+            Expr::Var(k) => &self.field(k).ok()?.1,
+            _ => return None,
+        };
+        match value {
+            Value::Small(n) => Some(*n),
+            _ => None,
+        }
+    }
+    #[inline]
+    fn simple_binary(&self, e: &Expr) -> Option<Value> {
+        let Expr::Binary(op, l, r) = e else {
+            return None;
+        };
+        self.scalar(l)?.binary(op, self.scalar(r)?)
+    }
     fn test(&mut self, e: &Expr) -> Res<bool> {
+        if let Some(Value::Flag(v)) = self.simple_binary(e) {
+            return Ok(v);
+        }
         match self.eval(e)? {
             Value::Flag(x) => Ok(x),
             _ => Err("expected indicator".into()),
@@ -308,7 +374,7 @@ impl Machine<'_> {
             }
             Move(k, e) => {
                 let source = self.eval(e)?;
-                let v = match (&self.field(k)?.1, source) {
+                let v = match (&self.field(k)?.1.clone().promote(), source.promote()) {
                     (Value::Text(dest), Value::Text(src)) => {
                         let n = dest.len().min(src.len());
                         if !src.is_ascii() {
@@ -350,7 +416,11 @@ impl Machine<'_> {
             }
             Signature(..) | Result(_) => return Err("expected value invocation".into()),
             Set(k, e) => {
-                let v = self.eval(e)?;
+                let v = if let Some(value) = self.simple_binary(e) {
+                    value
+                } else {
+                    self.eval(e)?
+                };
                 self.assign(k, v)?
             }
             Display(e) => {
@@ -434,12 +504,6 @@ impl Program {
             report: Report::default(),
             bytes: 0,
         };
-        for k in (1..=99)
-            .map(|i| format!("*IN{i:02}"))
-            .chain(["*INLR".into()])
-        {
-            m.vars.insert(k, (Kind::Ind, Value::Flag(false)));
-        }
         for schema in &fixture.dds {
             let loaded = parse_dds(schema).and_then(|(_, fields)| {
                 for (k, t) in fields {
@@ -472,7 +536,8 @@ impl Program {
             }
         }
         for key in &fixture.observe {
-            if let Some((_, v)) = m.vars.get(&key.to_ascii_uppercase()) {
+            let k = key.to_ascii_uppercase();
+            if let Some((_, v)) = m.vars.get(&k).or_else(|| indicator(&k).then_some(&OFF)) {
                 m.report.observed.insert(key.clone(), v.render());
             } else if m.report.error.is_none() {
                 m.report.error = Some(format!("unknown observation {key}"))

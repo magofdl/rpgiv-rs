@@ -71,6 +71,12 @@ Es un modelo parcial sin validación de conformidad contra un sistema IBM i. No 
 
 Se aceptan instrucciones ASCII y comentarios libres UTF-8 en fuentes de hasta 1 000 000 bytes y 128 tokens por sentencia. La ejecución admite 100 000 pasos por defecto, 32 marcos de llamada (8 al evaluar funciones con retorno) y un presupuesto acumulado de 8 MiB para declaraciones y contenido de efectos. El presupuesto contabiliza 64 bytes por declaración no textual y el ancho para CHAR. No mide la memoria total del proceso, el JSON ni el tiempo de CPU. La CLI carga los archivos completos. Utilizar entradas de confianza.
 
+## Aritmética y rendimiento
+
+El motor representa los decimales habituales con un coeficiente entero de 64 bits y una escala de 0 a 18. Las operaciones comprueban el desbordamiento. Si una operación intermedia requiere mayor precisión, se conservan los dos operandos originales para calcular el resultado con fracciones de precisión arbitraria. La asignación sigue aplicando la escala y precisión declaradas. La división normal mantiene su valor racional hasta la conversión. Los indicadores sin modificar tienen el valor inicial apagado y solo se almacenan al escribirlos.
+
+Quien inspeccione el AST desde Rust debe contemplar la nueva variante `Value::Small`. El método `Compact::rational()` devuelve su valor exacto para tratarlo igual que `Value::Num`. Los informes JSON conservan el formato anterior.
+
 ## Arquitectura y extensión
 
 1. [fixed.rs](src/fixed.rs) normaliza columnas admitidas. [parser.rs](src/parser.rs) tokeniza, aplica precedencia y enlaza bloques y rutinas antes de ejecutar.

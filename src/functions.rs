@@ -1,7 +1,7 @@
 //! Indexed fields, built-ins and local function calls share the caller's budgets.
 use super::*;
 fn positive(v: Value) -> Res<usize> {
-    if let Value::Num(n) = v
+    if let Value::Num(n) = v.promote()
         && n.is_integer()
         && let Ok(i) = usize::try_from(n.to_integer())
         && i > 0
@@ -42,6 +42,9 @@ impl Machine<'_> {
         Ok(())
     }
     pub(super) fn declare(&mut self, k: String, t: &Kind, v: Value) -> Res<()> {
+        if indicator(&k) && self.frames.is_empty() {
+            return Err(format!("duplicate {k}"));
+        }
         self.charge(match t {
             Kind::Char(w) => *w,
             _ => 64,

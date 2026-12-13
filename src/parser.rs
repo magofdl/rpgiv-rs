@@ -100,7 +100,7 @@ impl Tokens {
                 self.get()?;
                 Binary(
                     "-".into(),
-                    Box::new(Lit(Value::Num(Number::zero()))),
+                    Box::new(Lit(Value::Small(Compact::ZERO))),
                     Box::new(self.expr(9)?),
                 )
             }
@@ -114,9 +114,7 @@ impl Tokens {
             }
             "*ON" | "*OFF" => Lit(Value::Flag(self.get()? == "*ON")),
             s if s.starts_with('\'') => Lit(Value::Text(self.get()?[1..].into())),
-            s if s.starts_with(|c: char| c.is_ascii_digit()) => {
-                Lit(Value::Num(decimal(&self.get()?)?))
-            }
+            s if s.starts_with(|c: char| c.is_ascii_digit()) => Lit(decimal(&self.get()?)?),
             "%EOF" => {
                 self.get()?;
                 self.need("(")?;
