@@ -4,6 +4,7 @@ use num_rational::BigRational as Number;
 use num_traits::Zero;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap as Map;
+mod fixed;
 mod parser;
 pub use parser::parse;
 type Res<T> = Result<T, String>;
@@ -30,6 +31,16 @@ pub enum Op {
     Declare(String, Kind, Option<Expr>),
     Set(String, Expr),
     Display(Expr),
+    If(Expr, usize),
+    Else(usize),
+    EndIf,
+    While(Expr, usize),
+    Until(Expr),
+    EndDo(usize),
+    Begin(String, bool, usize),
+    End(bool),
+    Invoke(String, bool),
+    Return,
 }
 #[derive(Debug)]
 pub struct Statement {
@@ -39,7 +50,8 @@ pub struct Statement {
 pub type Block = Vec<Statement>;
 #[derive(Debug)]
 pub struct Program {
-    pub body: Block,
+    body: Block,
+    routines: Map<String, (usize, bool)>,
 }
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -116,6 +128,22 @@ impl Kind {
 }
 fn binary(op: &str, l: Value, r: Value) -> Res<Value> {
     use Value::*;
+    if matches!(op, "=" | "<>" | "<" | ">" | "<=" | ">=") {
+        let ord = match (&l, &r) {
+            (Num(a), Num(b)) => a.cmp(b),
+            (Text(a), Text(b)) => a.trim_end_matches(' ').cmp(b.trim_end_matches(' ')),
+            (Flag(a), Flag(b)) => a.cmp(b),
+            _ => return Err("incompatible comparison".into()),
+        };
+        return Ok(Flag(match op {
+            "=" => ord.is_eq(),
+            "<>" => ord.is_ne(),
+            "<" => ord.is_lt(),
+            ">" => ord.is_gt(),
+            "<=" => ord.is_le(),
+            _ => ord.is_ge(),
+        }));
+    }
     match (l, r) {
         (Num(a), Num(b)) => Ok(Num(match op {
             "+" => a + b,
@@ -132,56 +160,155 @@ fn binary(op: &str, l: Value, r: Value) -> Res<Value> {
         _ => Err("invalid operands".into()),
     }
 }
+type Fields = Map<String, (Kind, Value)>;
+struct Frame {
+    resume: usize,
+    locals: Option<Fields>,
+}
 #[derive(Default)]
 struct Machine {
-    vars: Map<String, (Kind, Value)>,
+    vars: Fields,
+    frames: Vec<Frame>,
     report: Report,
+    bytes: usize,
 }
 impl Machine {
+    fn field(&self, k: &str) -> Res<&(Kind, Value)> {
+        self.frames
+            .last()
+            .and_then(|f| f.locals.as_ref()?.get(k))
+            .or_else(|| self.vars.get(k))
+            .ok_or_else(|| format!("unknown field {k}"))
+    }
+    fn assign(&mut self, k: &str, v: Value) -> Res<()> {
+        let (t, dest) = self
+            .frames
+            .last_mut()
+            .and_then(|f| f.locals.as_mut()?.get_mut(k))
+            .or_else(|| self.vars.get_mut(k))
+            .ok_or_else(|| format!("unknown field {k}"))?;
+        *dest = t.cast(v)?;
+        Ok(())
+    }
+    fn test(&self, e: &Expr) -> Res<bool> {
+        match self.eval(e)? {
+            Value::Flag(x) => Ok(x),
+            _ => Err("expected indicator".into()),
+        }
+    }
     fn eval(&self, e: &Expr) -> Res<Value> {
         match e {
             Expr::Lit(v) => Ok(v.clone()),
-            Expr::Var(k) => self
-                .vars
-                .get(k)
-                .map(|v| v.1.clone())
-                .ok_or_else(|| format!("unknown field {k}")),
+            Expr::Var(k) => Ok(self.field(k)?.1.clone()),
+            Expr::Binary(op, l, r) if op == "AND" => {
+                Ok(Value::Flag(self.test(l)? && self.test(r)?))
+            }
+            Expr::Binary(op, l, r) if op == "OR" => Ok(Value::Flag(self.test(l)? || self.test(r)?)),
             Expr::Binary(op, l, r) => binary(op, self.eval(l)?, self.eval(r)?),
         }
     }
-    fn step(&mut self, op: &Op) -> Res<()> {
-        match op {
-            Op::Declare(k, t, e) => {
-                if self.vars.contains_key(k) {
-                    return Err(format!("duplicate {k}"));
-                }
+    fn charge(&mut self, n: usize) -> Res<()> {
+        self.bytes += n;
+        if self.bytes > 8_388_608 {
+            return Err("storage limit".into());
+        }
+        Ok(())
+    }
+    fn step(&mut self, p: &Program, pc: usize) -> Res<usize> {
+        use Op::*;
+        let next = pc + 1;
+        match &p.body[pc].op {
+            Declare(k, t, e) => {
+                self.charge(match t {
+                    Kind::Char(w) => *w,
+                    _ => 64,
+                })?;
                 let v = if let Some(e) = e {
                     t.cast(self.eval(e)?)?
                 } else {
                     t.init()
                 };
-                self.vars.insert(k.clone(), (t.clone(), v));
+                let scope = self
+                    .frames
+                    .last_mut()
+                    .and_then(|f| f.locals.as_mut())
+                    .unwrap_or(&mut self.vars);
+                if scope.insert(k.clone(), (t.clone(), v)).is_some() {
+                    return Err(format!("duplicate {k}"));
+                }
             }
-            Op::Set(k, e) => {
-                let v = self.eval(e)?;
-                let (t, dest) = self
-                    .vars
-                    .get_mut(k)
-                    .ok_or_else(|| format!("unknown field {k}"))?;
-                *dest = t.cast(v)?
+            Set(k, e) => self.assign(k, self.eval(e)?)?,
+            Display(e) => {
+                let s = self.eval(e)?.render();
+                self.charge(s.len())?;
+                self.report.output.push(s)
             }
-            Op::Display(e) => self.report.output.push(self.eval(e)?.render()),
+            If(e, to) | While(e, to) if !self.test(e)? => return Ok(*to),
+            Else(to) | Begin(_, _, to) => return Ok(*to),
+            EndDo(to) => match &p.body[*to].op {
+                Until(e) if self.test(e)? => (),
+                _ => return Ok(*to),
+            },
+            Invoke(k, proc) => {
+                let Some(&(start, kind)) = p.routines.get(k) else {
+                    return Err(format!("unknown routine {k}"));
+                };
+                if kind != *proc || !*proc && self.frames.iter().any(|f| f.locals.is_some()) {
+                    return Err("invalid routine scope".into());
+                }
+                if self.frames.len() >= 32 {
+                    return Err("call depth limit".into());
+                }
+                self.frames.push(Frame {
+                    resume: next,
+                    locals: proc.then(Map::new),
+                });
+                return Ok(start);
+            }
+            End(_) | Return => {
+                if matches!(p.body[pc].op, Return)
+                    && self.frames.last().is_some_and(|f| f.locals.is_none())
+                {
+                    return Err("RETURN in subroutine unsupported".into());
+                }
+                return Ok(self.frames.pop().map_or(p.body.len(), |f| f.resume));
+            }
+            If(..) | While(..) | Until(..) | EndIf => (),
         }
-        Ok(())
+        Ok(next)
     }
 }
 impl Program {
-    pub fn run(&self, _fixture: &Fixture) -> Report {
+    pub fn statements(&self) -> &[Statement] {
+        &self.body
+    }
+    pub fn run(&self, fixture: &Fixture) -> Report {
+        self.run_with_limit(fixture, 100_000)
+    }
+    pub fn run_with_limit(&self, _fixture: &Fixture, limit: usize) -> Report {
         let mut m = Machine::default();
-        for s in &self.body {
-            if let Err(e) = m.step(&s.op) {
-                m.report.error = Some(format!("line {}: {e}", s.line));
+        for k in (1..=99)
+            .map(|i| format!("*IN{i:02}"))
+            .chain(["*INLR".into()])
+        {
+            m.vars.insert(k, (Kind::Ind, Value::Flag(false)));
+        }
+        let mut pc = 0;
+        for step in 0..=limit {
+            if pc >= self.body.len() {
                 break;
+            }
+            let result = if step == limit {
+                Err("step limit".into())
+            } else {
+                m.step(self, pc)
+            };
+            match result {
+                Ok(n) => pc = n,
+                Err(e) => {
+                    m.report.error = Some(format!("line {}: {e}", self.body[pc].line));
+                    break;
+                }
             }
         }
         m.report

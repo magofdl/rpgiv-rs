@@ -25,7 +25,10 @@ impl Tokens {
     }
     fn name(&mut self) -> Res<String> {
         let k = self.get()?;
-        if k.starts_with(|c: char| c.is_ascii_alphabetic()) || k.starts_with("*IN") {
+        if k.starts_with(|c: char| c.is_ascii_alphabetic())
+            || k == "*INLR"
+            || (k.len() == 5 && k.starts_with("*IN") && matches!(k[3..].parse::<u8>(), Ok(1..=99)))
+        {
             Ok(k)
         } else {
             Err(format!("invalid name {k}"))
@@ -68,6 +71,14 @@ impl Tokens {
                     Box::new(self.expr(9)?),
                 )
             }
+            "NOT" => {
+                self.get()?;
+                Binary(
+                    "=".into(),
+                    Box::new(self.expr(3)?),
+                    Box::new(Lit(Value::Flag(false))),
+                )
+            }
             "*ON" | "*OFF" => Lit(Value::Flag(self.get()? == "*ON")),
             s if s.starts_with('\'') => Lit(Value::Text(self.get()?[1..].into())),
             s if s.starts_with(|c: char| c.is_ascii_digit()) => {
@@ -77,6 +88,9 @@ impl Tokens {
         };
         loop {
             let p = match self.peek() {
+                "OR" => 1,
+                "AND" => 2,
+                "=" | "<>" | "<" | ">" | "<=" | ">=" => 3,
                 "+" | "-" => 5,
                 "*" | "/" => 6,
                 _ => break,
@@ -102,6 +116,35 @@ impl Tokens {
                 None
             };
             Op::Declare(k, t, v)
+        } else if self.eat("IF") {
+            Op::If(self.expr(0)?, 0)
+        } else if self.eat("ELSE") {
+            Op::Else(0)
+        } else if self.eat("ENDIF") {
+            Op::EndIf
+        } else if self.eat("DOW") {
+            Op::While(self.expr(0)?, 0)
+        } else if self.eat("DOU") {
+            Op::Until(self.expr(0)?)
+        } else if self.eat("ENDDO") {
+            Op::EndDo(0)
+        } else if self.eat("BEGSR") {
+            Op::Begin(self.name()?, false, 0)
+        } else if self.eat("DCL-PROC") {
+            Op::Begin(self.name()?, true, 0)
+        } else if self.eat("ENDSR") {
+            Op::End(false)
+        } else if self.eat("END-PROC") {
+            Op::End(true)
+        } else if self.eat("RETURN") {
+            Op::Return
+        } else if self.eat("EXSR") {
+            Op::Invoke(self.name()?, false)
+        } else if self.eat("CALLP") {
+            let k = self.name()?;
+            self.need("(")?;
+            self.need(")")?;
+            Op::Invoke(k, true)
         } else if self.eat("DSPLY") {
             Op::Display(self.expr(0)?)
         } else {
@@ -159,7 +202,9 @@ fn lex(line: &str) -> Res<Vec<String>> {
                 while let Some(ch) = it.next_if(|x| x.is_ascii_alphanumeric() || *x == '_') {
                     s.push(ch)
                 }
-                if s.eq_ignore_ascii_case("dcl") && it.next_if_eq(&'-').is_some() {
+                if (s.eq_ignore_ascii_case("dcl") || s.eq_ignore_ascii_case("end"))
+                    && it.next_if_eq(&'-').is_some()
+                {
                     s.push('-');
                     while let Some(ch) = it.next_if(char::is_ascii_alphabetic) {
                         s.push(ch)
@@ -169,6 +214,11 @@ fn lex(line: &str) -> Res<Vec<String>> {
                 while let Some(ch) = it.next_if(|x| x.is_ascii_digit() || *x == '.') {
                     s.push(ch)
                 }
+            }
+            if matches!(c, '<' | '>')
+                && let Some(ch) = it.next_if(|x| *x == '=' || c == '<' && *x == '>')
+            {
+                s.push(ch)
             }
             s.make_ascii_uppercase()
         }
@@ -182,15 +232,37 @@ pub fn parse(src: &str) -> Res<Program> {
     }
     let mut body = vec![];
     let mut buf = VecDeque::new();
-    let mut lines = src.lines();
-    if !lines
+
+    let full = src
+        .lines()
         .next()
-        .is_some_and(|l| l.trim().eq_ignore_ascii_case("**free"))
-    {
-        return Err("expected **FREE".into());
-    }
-    for (i, l) in lines.enumerate() {
-        let line = i + 2;
+        .is_some_and(|l| l.trim().eq_ignore_ascii_case("**free"));
+    let mut free = full;
+    for (i, raw) in src.lines().enumerate() {
+        let line = i + 1;
+        if full && i == 0 || raw.trim().is_empty() {
+            continue;
+        }
+        if !full {
+            if raw.trim().eq_ignore_ascii_case("/free") && !free {
+                free = true;
+                continue;
+            }
+            if raw.trim().eq_ignore_ascii_case("/end-free") && free && buf.is_empty() {
+                free = false;
+                continue;
+            }
+            if raw.as_bytes().get(6) == Some(&b'*') && !free {
+                continue;
+            }
+        }
+        let fixed;
+        let l = if free {
+            raw
+        } else {
+            fixed = crate::fixed::normalize(raw).map_err(|e| format!("line {line}: {e}"))?;
+            &fixed
+        };
         for tok in lex(l).map_err(|e| format!("line {line}: {e}"))? {
             if tok == ";" {
                 let op = Tokens(std::mem::take(&mut buf))
@@ -208,5 +280,56 @@ pub fn parse(src: &str) -> Res<Program> {
     if !buf.is_empty() {
         return Err("missing ;".into());
     }
-    Ok(Program { body })
+    if free && !full {
+        return Err("missing /end-free".into());
+    }
+    link(body)
+}
+// Resolve forward jumps once, including branches that will never execute.
+fn link(mut body: Block) -> Res<Program> {
+    use Op::*;
+    let mut stack: Vec<usize> = vec![];
+    let mut routines = Map::new();
+    for i in 0..body.len() {
+        let line = body[i].line;
+        let bad = || format!("line {line}: mismatched block");
+        match &body[i].op {
+            Begin(k, p, _) => {
+                if !stack.is_empty() || routines.insert(k.clone(), (i + 1, *p)).is_some() {
+                    return Err(format!("line {line}: nested or duplicate routine"));
+                }
+                stack.push(i)
+            }
+            If(..) | While(..) | Until(..) => stack.push(i),
+            Else(_) | EndIf | EndDo(_) | End(_) => {
+                let start = stack.pop().ok_or_else(bad)?;
+                let (before, after) = body.split_at_mut(i);
+                match (&mut before[start].op, &mut after[0].op) {
+                    (If(_, target), Else(_)) => {
+                        *target = i + 1;
+                        stack.push(i)
+                    }
+                    (If(_, target) | Else(target), EndIf) => *target = i + 1,
+                    (While(_, target), EndDo(back)) => {
+                        *target = i + 1;
+                        *back = start
+                    }
+                    (Until(_), EndDo(back)) => *back = start,
+                    (Begin(_, p, target), End(q)) if p == q => *target = i + 1,
+                    _ => return Err(bad()),
+                }
+            }
+            Declare(..)
+                if !(stack.is_empty()
+                    || stack.len() == 1 && matches!(body[stack[0]].op, Begin(_, true, _))) =>
+            {
+                return Err(format!("line {line}: unsupported declaration scope"));
+            }
+            _ => (),
+        }
+    }
+    if let Some(i) = stack.pop() {
+        return Err(format!("line {}: unclosed block", body[i].line));
+    }
+    Ok(Program { body, routines })
 }
