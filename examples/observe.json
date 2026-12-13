@@ -1,0 +1,4 @@
+{
+  "observe": ["TOTAL"],
+  "members": {"ADD55": "     C                   EVAL      TOTAL = 55"}
+}

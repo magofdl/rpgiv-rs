@@ -4,6 +4,10 @@ pub type Row = Map<String, String>;
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Fixture {
+    pub entry: Option<String>,
+    pub members: Row,
+    pub observe: Vec<String>,
+    pub dds: Vec<String>,
     pub tables: Map<String, Vec<Row>>,
     pub outputs: Map<String, Vec<String>>,
     pub context: Row,
@@ -21,13 +25,15 @@ pub enum Effect {
 }
 #[derive(Debug, Default, Serialize)]
 pub struct Report {
+    #[serde(skip_serializing_if = "Row::is_empty")]
+    pub observed: Row,
     pub effects: Vec<Effect>,
     pub error: Option<String>,
     pub line: Option<usize>,
 }
 impl PartialEq for Report {
     fn eq(&self, rhs: &Self) -> bool {
-        self.effects == rhs.effects && self.error == rhs.error
+        self.observed == rhs.observed && self.effects == rhs.effects && self.error == rhs.error
     }
 }
 impl Report {
@@ -66,6 +72,7 @@ impl Machine<'_> {
     fn load(&mut self, row: &Row) -> Res<()> {
         for (k, raw) in row {
             let v = match self.field(k)?.0 {
+                Kind::Pointer => return Err("cannot load pointer".into()),
                 Kind::Char(_) => Value::Text(raw.clone()),
                 Kind::Decimal(..) => Value::Num(decimal(raw)?),
                 Kind::Ind => Value::Flag(match raw.as_str() {

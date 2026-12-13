@@ -1,4 +1,4 @@
-use rpgiv_rs::{Fixture, parse};
+use rpgiv_rs::{Fixture, parse_with_members};
 use std::{env, fs, process::ExitCode};
 fn execute() -> Result<u8, String> {
     let args: Vec<_> = env::args().skip(1).collect();
@@ -19,13 +19,21 @@ fn execute() -> Result<u8, String> {
         Fixture::default()
     };
     let run = |path: &String| {
-        parse(&read(path)?)
+        parse_with_members(&read(path)?, &fixture.members)
             .map(|p| p.run(&fixture))
             .map_err(|e| format!("{path}: {e}"))
     };
     let left = run(a)?;
     if let Some(b) = b {
         let right = run(b)?;
+        if [&left, &right].iter().any(|r| {
+            fixture
+                .observe
+                .iter()
+                .any(|key| !r.observed.contains_key(key))
+        }) {
+            return Err("missing observed field".into());
+        }
         let equal = left == right;
         let first = left.first_effect_difference(&right);
         println!(

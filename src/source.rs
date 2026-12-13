@@ -1,0 +1,44 @@
+//! Source expansion is restricted to explicitly supplied in-memory members.
+use super::*;
+pub fn parse_with_members(src: &str, members: &Row) -> Res<Program> {
+    fn expand(
+        src: &str,
+        members: &Row,
+        out: &mut String,
+        depth: u8,
+        budget: &mut usize,
+    ) -> Res<()> {
+        if depth > 16 {
+            return Err("copy nesting limit".into());
+        }
+        *budget = budget
+            .checked_sub(src.len() + 1)
+            .ok_or("expansion work limit")?;
+        for line in src.lines() {
+            let mut words = line.split_whitespace();
+            match words.next().unwrap_or("").to_ascii_uppercase().as_str() {
+                "/COPY" | "/INCLUDE" => {
+                    let key = words.next().ok_or("missing member")?.to_ascii_uppercase();
+                    if words.next().is_some() {
+                        return Err("invalid copy directive".into());
+                    }
+                    let member = members
+                        .get(&key)
+                        .ok_or_else(|| format!("missing member {key}"))?;
+                    expand(member, members, out, depth + 1, budget)?;
+                }
+                _ => {
+                    if out.len() + line.len() + 1 > 1_000_000 {
+                        return Err("expanded source limit".into());
+                    }
+                    out.push_str(line);
+                    out.push('\n');
+                }
+            }
+        }
+        Ok(())
+    }
+    let mut out = String::new();
+    expand(src, members, &mut out, 0, &mut 2_000_000)?;
+    parse(&out)
+}

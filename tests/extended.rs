@@ -1,0 +1,159 @@
+use rpgiv_rs::*;
+
+fn run(body: &str) -> Report {
+    parse(&format!("**free\n{body}"))
+        .unwrap()
+        .run(&Fixture::default())
+}
+#[test]
+fn handlers_and_leave() {
+    let result = run(
+        "dcl-s n packed(2); dow n<4; n=n+1; dow *on; leave; enddo; enddo; monitor; n=1/0; on-error; dsply n; endmon;",
+    );
+    assert_eq!(result.output(), ["4"]);
+    assert!(parse("**free\nleave;").is_err());
+    assert!(parse("**free\nmonitor; endmon;").is_err());
+    assert_eq!(
+        run("monitor; x=2; on-error; endmon;").error.as_deref(),
+        Some("unknown field X")
+    );
+}
+#[test]
+fn variants() {
+    let result = run(
+        "dcl-ds point qualified; x packed(3); end-ds; dcl-s nums packed(3) dim(4); point.x=3; nums(point.x)=91; dsply nums(3); dsply %check('ab':'abba'); dsply %check('a':'baxb':2); dsply %subdt(d'2024-02-29':*months);",
+    );
+    assert_eq!(result.output(), ["91", "0", "3", "2"]);
+    assert!(run("dsply %subdt(d'2025-02-29':*days);").error.is_some());
+    for i in ["0", "-1", "3", "1.5"] {
+        assert!(
+            run(&format!("dcl-s a char(4) dim(2); a({i})='x';"))
+                .error
+                .is_some()
+        )
+    }
+}
+#[test]
+fn local_values_and_limits() {
+    let src = "dcl-s n packed(3) inz(7); dsply plus(n:3); dsply n; return; dcl-proc plus; dcl-pi *n packed(3); n packed(3) value; m packed(2) value; end-pi; n=n+m; return n; end-proc;";
+    assert_eq!(run(src).output(), ["10", "7"]);
+    assert!(run(&src.replace("n:3", "n")).error.is_some());
+    assert!(
+        run(&src.replace("return n;", "return plus(n:m);"))
+            .error
+            .is_some()
+    );
+    assert!(
+        run(&src.replace("return n;", "dow *on; enddo;"))
+            .error
+            .is_some()
+    );
+    let ptr = include_str!("cases/LCALL.rpgle").replace("55", "88");
+    let p = parse(&ptr).unwrap();
+    assert_eq!(
+        p.run(&Fixture {
+            observe: vec!["TOTAL".into()],
+            ..Default::default()
+        })
+        .observed["TOTAL"],
+        "88"
+    );
+}
+#[test]
+fn copy_and_sql() {
+    let members = [("M".into(), "exec sql values 7 + 12 into :r;".into())].into();
+    let p =
+        parse_with_members("**free\ndcl-s r packed(3);\n/include m\ndsply r;", &members).unwrap();
+    assert_eq!(p.run(&Fixture::default()).output(), ["19"]);
+    assert!(parse_with_members("/copy m", &[("M".into(), "/copy m".into())].into()).is_err());
+    assert!(parse_with_members("/copy missing", &members).is_err());
+    assert!(parse("     C/EXEC SQL").is_err());
+}
+#[test]
+fn dds_roundtrip() {
+    let dds = "     A          R STOCK\n     A            LABEL          4A\n     A            QTY            5P 2";
+    let mut f = Fixture {
+        dds: vec![dds.into()],
+        observe: vec!["QTY".into()],
+        ..Default::default()
+    };
+    f.tables.insert(
+        "ITEMS".into(),
+        vec![[("QTY".into(), "2.05".into()), ("LABEL".into(), "A".into())].into()],
+    );
+    f.outputs
+        .insert("STOCK".into(), vec!["LABEL".into(), "QTY".into()]);
+    let p = parse("**free\nread items; write stock;").unwrap();
+    let r = p.run(&f);
+    assert_eq!(r.error, None);
+    assert_eq!(r.observed["QTY"], "2.05");
+    assert!(
+        matches!(&r.effects[0], Effect::Write{row,..} if row["LABEL"]=="A   " && row["QTY"]=="2.05")
+    );
+    assert!(parse_dds(&dds.replace("5P", "5X")).is_err());
+    assert!(parse_dds(&dds.replace("LABEL", "QTY  ")).is_err());
+}
+#[test]
+fn observe_effectless_mutation() {
+    let f = Fixture {
+        observe: vec!["TOTAL".into()],
+        ..Default::default()
+    };
+    let src = include_str!("cases/F10.rpgle");
+    let a = parse(src).unwrap().run(&f);
+    let b = parse(&src.replace("< 10", "< 9")).unwrap().run(&f);
+    assert_ne!(a, b);
+    assert_eq!(a.observed["TOTAL"], "55");
+    assert_eq!(b.observed["TOTAL"], "45");
+}
+
+#[test]
+fn module_entry() {
+    let src = "**free\n// café\nctl-opt main(start) option(*srcstmt:*nodebugio); dcl-s n packed(2) inz(19); dcl-proc other; dsply 1; end-proc; dcl-proc start export; dsply n; end-proc;";
+    assert_eq!(
+        parse(src).unwrap().run(&Fixture::default()).output(),
+        ["19"]
+    );
+    let module = parse(&src.replace("main(start)", "nomain")).unwrap();
+    assert!(module.run(&Fixture::default()).error.is_some());
+    assert_eq!(
+        module
+            .run(&Fixture {
+                entry: Some("other".into()),
+                ..Default::default()
+            })
+            .output(),
+        ["1"]
+    );
+}
+#[test]
+fn header_and_comments() {
+    let src = format!(
+        "     H DEBUG(*YES)\n      * descripción\n{}",
+        include_str!("cases/F10.rpgle")
+    );
+    let f = Fixture {
+        observe: vec!["TOTAL".into()],
+        ..Default::default()
+    };
+    assert_eq!(parse(&src).unwrap().run(&f).observed["TOTAL"], "55");
+}
+#[test]
+fn cli_compares_final_fields() {
+    use std::process::Command;
+    for (name, status) in [("L10", 0), ("L100", 1), ("FIXCOPY", 0)] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rpgiv"))
+            .args([
+                "diff",
+                "tests/cases/F10.rpgle",
+                &format!("tests/cases/{name}.rpgle"),
+                "examples/observe.json",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(status));
+        let data: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(data["left"]["observed"]["TOTAL"], "55");
+        assert_eq!(data["equal"], status == 0);
+    }
+}

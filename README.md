@@ -18,7 +18,7 @@ El primer programa muestra `0.3`. El segundo comando compara dos implementacione
 - `rpgiv run FUENTE [escenario.json]` devuelve un informe JSON. Sale con 0 si termina bien y 2 si falla.
 - `rpgiv diff IZQUIERDA DERECHA [escenario.json]` devuelve ambos informes y `equal`. Sale con 0 por igualdad, incluso ante errores de ejecución iguales, y 1 por diferencia. Los errores de uso, lectura, JSON o análisis impiden la comparación y salen con 2 por stderr.
 - `effects` conserva cada pantalla, llamada externa, fila escrita y envío en orden. Importan los duplicados, espacios, valores y nombres de campos. El orden de las claves dentro de cada fila es irrelevante. `first_effect_difference` cuenta desde 1 e incluye todos los tipos de evento. Vale `null` si solo cambia el error o si todo coincide.
-- `error` conserva el mensaje de ejecución y `line` identifica la línea de origen. La igualdad ignora la ubicación, las lecturas, los pasos y el estado interno. Una sentencia multilínea se ubica en la línea del punto y coma.
+- `error` conserva el mensaje de ejecución y `line` identifica la línea de origen. La igualdad ignora la ubicación, las lecturas, los pasos y los campos internos no seleccionados. Una sentencia multilínea se ubica en la línea del punto y coma.
 
 ## Biblioteca
 
@@ -40,13 +40,17 @@ La dependencia local se llama `rpgiv-rs` y el módulo es `rpgiv_rs`. Se puede de
 
 | Clave | Comportamiento |
 | --- | --- |
+| `observe` | Campos globales cuyo valor final se compara además de los efectos. Por ejemplo, `["TOTAL"]`. Si falta un campo, la CLI rechaza la comparación. |
+| `members` | Texto de miembros para `/COPY` e `/INCLUDE` por clave en mayúsculas, sin abrir archivos desde el fuente. En la biblioteca se usa `parse_with_members`. Se permiten 16 niveles. La línea del diagnóstico corresponde al texto expandido. |
+| `dds` | Lista de textos DDS. Cada uno define un formato físico R y campos globales A, P o S sin palabras clave. Se admite tipo implícito según decimales. Los destinos de escritura siguen requiriendo `outputs`. |
+| `entry` | Procedimiento local sin argumentos a invocar en un módulo `NOMAIN`. |
 | `tables` | `READ stock` asigna la fila siguiente a campos declarados. Todas las filas deben tener las mismas claves. Al agotarse conserva los campos y activa `%EOF(stock)`. Consultar antes del primer READ da error. |
 | `outputs` | Lista de campos por destino. Cada `WRITE invoice` captura sus valores actuales con ancho y escala. No modifica las tablas de entrada. |
 | `calls` | Cada `CALLP rate(item)` registra argumentos por valor y asigna la misma fila de respuesta configurada para RATE. Una respuesta vacía se expresa con `{}`. |
 | `context`, `date` | La extensión `%CTX('channel')` consulta una clave exacta. `%DATE()` devuelve el texto configurado sin consultar el reloj ni validar calendarios. |
 | `deny` | Lista de denegaciones literales, por ejemplo `["WRITE:INVOICE","CALL:SEND","READ:STOCK"]`. Se comprueban antes del efecto y se conservan los eventos anteriores. |
 
-`CALLP send(destino : contenido)` es un doble incorporado que registra los argumentos sin transmitir nada. Los procedimientos locales tienen prioridad sobre los dobles. Una tabla, respuesta, fecha, clave o esquema ausente produce error cuando se necesita. Las comprobaciones de permisos son simuladas. El intérprete no realiza llamadas reales, SQL ni operaciones de red.
+`CALLP send(destino : contenido)` es un doble incorporado que registra los argumentos sin transmitir nada. Los procedimientos locales tienen prioridad sobre los dobles. Una tabla, respuesta, fecha, clave o esquema ausente produce error cuando se necesita. Las comprobaciones de permisos son simuladas. El intérprete no realiza llamadas reales, consultas a servidores ni operaciones de red.
 
 ## Lenguaje admitido
 
@@ -55,13 +59,17 @@ La dependencia local se llama `rpgiv-rs` y el módulo es `rpgiv_rs`. Se puede de
 - Asignación con `EVAL` opcional, paréntesis, `+ - * /`, concatenación con `+`, `= <> < > <= >=`, `NOT AND OR` con cortocircuito. Comparación de texto por orden de bytes ignorando espacios finales. `*IN01` a `*IN99` y `*INLR` comienzan en `*OFF`. LR es un indicador ordinario en este modelo.
 - `IF/ELSE/ENDIF`, `DOW/ENDDO`, `DOU/ENDDO`, `EXSR` con `BEGSR/ENDSR` global, `CALLP nombre()` con `DCL-PROC/END-PROC` sin parámetros ni valor de retorno. Cada procedimiento tiene locales nuevos y acceso a globales. `RETURN` termina el programa o el procedimiento. Se rechaza RETURN en subrutinas y EXSR dentro de procedimientos.
 - En fijo se ignoran las posiciones 1 a 5. La 6 contiene D o C y un asterisco en 7 indica comentario. D admite nombre 7–21, S en 24–25, longitud 33–39, tipo A/P/S/N en 40, decimales 41–42 e inicialización desde 44. C admite factor 1 en 12–25, operación 26–35, factor 2 en 36–49 y resultado 50–63. Las expresiones extendidas usan 36–80. Véanse [fijo](examples/fixed.rpgle) y [mixto](examples/mixed.rpgle).
+- Indicadores con EVAL fijo, LEAVE, MONITOR con un ON-ERROR general para división por cero, desbordamiento decimal e índice fuera de rango. MOVE admite texto a la derecha y enteros hacia un destino numérico a cero.
+- Estructuras simples sin superposición, subcampos fijos no cualificados, `DCL-DS` con `QUALIFIED` opcional, DIM de una dimensión desde 1, %CHECK y %SUBDT para días, meses o años de una fecha ISO.
+- Funciones locales con `DCL-PI *N`, retorno escalar y parámetros VALUE. Punteros de procedimiento locales con %PADDR y EXTPROC sin argumentos. Se admiten MAIN y NOMAIN, EXPORT y opciones de diagnóstico básicas sin efectos de compilación.
+- SQL limitado a `VALUES expresión INTO :campo` en libre o bloque fijo. La expresión usa la semántica del intérprete RPG. No hay motor Db2.
 - Operaciones C implementadas en fijo — EVAL, ADD, SUB, MULT, DIV, Z-ADD, DSPLY, IF, ELSE, ENDIF, DOW, DOU, ENDDO, BEGSR, EXSR, ENDSR, CALLP, READ, WRITE y RETURN. Los indicadores de condicionamiento y resultado en columnas se rechazan.
 
 ### Límites frente a IBM i
 
-Es un modelo parcial sin validación de conformidad contra un sistema IBM i. No implementa ciclo RPG, EBCDIC/CCSID, representación física packed/zoned, reglas completas de precisión intermedia, archivos externos reales, F-spec, DDS, SQL, CHAIN, estructuras de datos, matrices, prototipos ni paso por referencia. Los esquemas JSON sustituyen las definiciones de archivos. La gramática rechaza operaciones y diseños desconocidos. Tipos, campos y destinos de llamada se verifican al ejecutar cada ruta, por lo que una rama sin recorrer puede ocultar errores.
+Es un modelo parcial sin validación de conformidad contra un sistema IBM i. No implementa ciclo RPG, EBCDIC/CCSID, representación física packed/zoned, reglas completas de precisión intermedia, archivos externos reales, F-spec, DDS con claves o referencias, cursores SQL, CHAIN, estructuras anidadas, matrices multidimensionales ni paso por referencia. Los esquemas JSON sustituyen las definiciones de archivos. La gramática rechaza operaciones y diseños desconocidos. Tipos, campos y destinos de llamada se verifican al ejecutar cada ruta, por lo que una rama sin recorrer puede ocultar errores.
 
-Se aceptan fuentes ASCII de hasta 1 000 000 bytes y 128 tokens por sentencia. La ejecución admite 100 000 pasos por defecto, 32 llamadas anidadas y un presupuesto acumulado de 8 MiB para declaraciones y contenido de efectos. El presupuesto contabiliza 64 bytes por declaración no textual y el ancho para CHAR. No mide la memoria total del proceso, el JSON ni el tiempo de CPU. La CLI carga los archivos completos. Utilizar entradas de confianza.
+Se aceptan instrucciones ASCII y comentarios libres UTF-8 en fuentes de hasta 1 000 000 bytes y 128 tokens por sentencia. La ejecución admite 100 000 pasos por defecto, 32 marcos de llamada (8 al evaluar funciones con retorno) y un presupuesto acumulado de 8 MiB para declaraciones y contenido de efectos. El presupuesto contabiliza 64 bytes por declaración no textual y el ancho para CHAR. No mide la memoria total del proceso, el JSON ni el tiempo de CPU. La CLI carga los archivos completos. Utilizar entradas de confianza.
 
 ## Arquitectura y extensión
 
@@ -70,6 +78,18 @@ Se aceptan fuentes ASCII de hasta 1 000 000 bytes y 128 tokens por sentencia. La
 3. [host.rs](src/host.rs) concentra escenarios, permisos y efectos. [main.rs](src/main.rs) adapta archivos, JSON y códigos de salida.
 
 Para añadir una operación, definir su variante de AST, reconocer los operandos y resolver su ejecución en la máquina. Si toca el entorno, modelar el dato en Fixture, comprobar permisos y registrar el efecto en orden. Añadir un caso con salida esperada independiente, una mutación que deba diferir y una prueba de rechazo para variantes pendientes.
+
+## Pruebas de compatibilidad
+
+Los [36 programas sintéticos](tests/cases) se comprueban contra [resultados numéricos conocidos](tests/compat.rs). Son 17 fijos, 2 mixtos y 17 libres. Los bucles miden orden y límites mediante acumuladores. Los casos SQL usan valores escalares. El alcance de esta batería no permite inferir compatibilidad con cualquier programa RPG.
+
+```sh
+cargo test --locked --test compat
+cargo run --locked -- diff tests/cases/F10.rpgle tests/cases/L10.rpgle examples/observe.json
+cargo run --locked -- run tests/cases/FIXCOPY.rpgle examples/observe.json
+```
+
+Ambos ejemplos producen el valor observado 55. Cambiar L10 por L100 en la comparación devuelve código 1 y permite inspeccionar 55 frente a 5050 aunque no haya eventos de salida.
 
 ## Verificación y rendimiento
 
@@ -82,4 +102,4 @@ cargo run --locked --release --example measure
 
 [Pruebas de semántica](tests/semantics.rs) y [escenarios, mutaciones y CLI](tests/host.rs) cubren cero, una y varias filas, orden, cambios tardíos, errores, denegaciones, límites y aislamiento.
 
-Medición local orientativa en macOS arm64, Rust 1.96.0, compilación release. El [microbenchmark](examples/measure.rs) promedió 6,64 µs por análisis en 1000 repeticiones y 3,77 ms por ejecución de 1000 filas en 20 repeticiones tras un calentamiento, unas 265 500 filas/s. Cada ejecución genera 2001 eventos. Se excluyen arranque de la CLI, lectura de archivos y serialización JSON.
+Medición histórica de la versión inicial, previa a la ampliación de compatibilidad, en macOS arm64, Rust 1.96.0, compilación release. El [microbenchmark](examples/measure.rs) promedió 6,64 µs por análisis en 1000 repeticiones y 3,77 ms por ejecución de 1000 filas en 20 repeticiones tras un calentamiento, unas 265 500 filas/s. Cada ejecución genera 2001 eventos. Se excluyen arranque de la CLI, lectura de archivos y serialización JSON.

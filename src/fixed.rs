@@ -1,14 +1,31 @@
 //! Translate only checked, supported column layouts to the common grammar.
 use super::Res;
-pub fn normalize(raw: &str) -> Res<String> {
+pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
     if raw.contains('\t') || raw.get(80..).is_some_and(|s| !s.trim().is_empty()) {
         return Err("invalid fixed width".into());
     }
     let line = format!("{raw:<80}");
     let col = |a: usize, b: usize| line[a - 1..b].trim();
+    if col(6, 6).eq_ignore_ascii_case("D") {
+        let decl = col(24, 25);
+        if decl.eq_ignore_ascii_case("DS") && col(26, 80).is_empty() && !col(7, 21).is_empty() {
+            *in_ds = true;
+            return Ok(String::new());
+        }
+        if !decl.is_empty() {
+            *in_ds = false
+        }
+    } else {
+        *in_ds = false
+    }
     match col(6, 6).to_ascii_uppercase().as_str() {
+        "H" if col(7, 80).eq_ignore_ascii_case("DEBUG(*YES)")
+            || col(7, 80).eq_ignore_ascii_case("DEBUG(*NO)") =>
+        {
+            Ok(format!("ctl-opt {};", col(7, 80)))
+        }
         "D" if col(22, 23).is_empty()
-            && col(24, 25).eq_ignore_ascii_case("s")
+            && (col(24, 25).eq_ignore_ascii_case("s") || *in_ds && col(24, 25).is_empty())
             && col(26, 32).is_empty()
             && col(43, 43).is_empty() =>
         {
@@ -44,10 +61,12 @@ pub fn normalize(raw: &str) -> Res<String> {
                     };
                     format!("{r} = {} {sign} {b}", if a.is_empty() { r } else { a })
                 }
+                "MOVE" if a.is_empty() && !r.is_empty() && !b.is_empty() => format!("MOVE {b} {r}"),
                 "Z-ADD" if a.is_empty() && !r.is_empty() => format!("{r} = {b}"),
                 "DSPLY" | "BEGSR" if b.is_empty() && r.is_empty() => format!("{op} {a}"),
                 "EXSR" | "READ" | "WRITE" if a.is_empty() && r.is_empty() => format!("{op} {b}"),
-                "ENDSR" | "ENDIF" | "ELSE" | "ENDDO" | "RETURN"
+                "MONITOR" | "ON-ERROR" | "ENDMON" | "LEAVE" | "ENDSR" | "ENDIF" | "ELSE"
+                | "ENDDO" | "RETURN"
                     if a.is_empty() && b.is_empty() && r.is_empty() =>
                 {
                     op

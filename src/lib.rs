@@ -4,6 +4,8 @@ use num_rational::BigRational as Number;
 use num_traits::Zero;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap as Map;
+mod dds;
+pub use dds::parse_dds;
 mod fixed;
 mod host;
 pub use host::*;
@@ -15,12 +17,14 @@ pub enum Value {
     Num(Number),
     Text(String),
     Flag(bool),
+    Proc(String),
 }
 #[derive(Debug, Clone)]
 pub enum Kind {
     Decimal(u32, u32),
     Char(usize),
     Ind,
+    Pointer,
 }
 #[derive(Debug, Clone)]
 pub enum Expr {
@@ -28,6 +32,9 @@ pub enum Expr {
     Var(String),
     Eof(String),
     Date,
+    Check(Vec<Expr>),
+    Subdt(Box<Expr>, String),
+    Apply(String, Vec<Expr>),
     Context(Box<Expr>),
     Binary(String, Box<Expr>, Box<Expr>),
 }
@@ -47,7 +54,18 @@ pub enum Op {
     Invoke(String, bool, Vec<Expr>),
     Read(String),
     Write(String),
+    Entry(Option<String>),
     Return,
+    Result(Expr),
+    Signature(Kind, Vec<(String, Kind)>),
+    Prototype(String, Kind, String),
+    Array(String, Kind, u32),
+    SetIndex(String, Expr, Expr),
+    Move(String, Expr),
+    Leave(usize),
+    Monitor(usize),
+    OnError(usize),
+    EndMon,
 }
 #[derive(Debug)]
 pub struct Statement {
@@ -93,6 +111,7 @@ fn format_num(n: &Number, scale: u32) -> String {
 impl Value {
     fn render(&self) -> String {
         match self {
+            Self::Proc(s) => s.clone(),
             Self::Text(s) => s.clone(),
             Self::Flag(b) => u8::from(*b).to_string(),
             Self::Num(n) => {
@@ -107,6 +126,7 @@ impl Kind {
         match self {
             Self::Decimal(..) => Value::Num(Number::zero()),
             Self::Char(w) => Value::Text(" ".repeat(*w)),
+            Self::Pointer => Value::Proc(String::new()),
             Self::Ind => Value::Flag(false),
         }
     }
@@ -126,6 +146,7 @@ impl Kind {
                 t.truncate(*w);
                 Ok(Value::Text(format!("{t:w$}")))
             }
+            (Self::Pointer, Value::Proc(p)) => Ok(Value::Proc(p)),
             (Self::Ind, Value::Flag(b)) => Ok(Value::Flag(b)),
             _ => Err("type mismatch".into()),
         }
@@ -172,6 +193,9 @@ struct Frame {
 }
 struct Machine<'a> {
     fixture: &'a Fixture,
+    program: &'a Program,
+    remaining: usize,
+    prototypes: Map<String, (Kind, String)>,
     cursors: Map<String, usize>,
     eof: Map<String, bool>,
     vars: Fields,
@@ -197,14 +221,17 @@ impl Machine<'_> {
         *dest = t.cast(v)?;
         Ok(())
     }
-    fn test(&self, e: &Expr) -> Res<bool> {
+    fn test(&mut self, e: &Expr) -> Res<bool> {
         match self.eval(e)? {
             Value::Flag(x) => Ok(x),
             _ => Err("expected indicator".into()),
         }
     }
-    fn eval(&self, e: &Expr) -> Res<Value> {
+    fn eval(&mut self, e: &Expr) -> Res<Value> {
         match e {
+            Expr::Apply(k, args) => self.apply(k, args),
+            Expr::Check(args) => self.check(args),
+            Expr::Subdt(e, unit) => functions::subdt(&self.eval(e)?.render(), unit),
             Expr::Eof(k) => {
                 Ok(Value::Flag(*self.eof.get(k).ok_or_else(|| {
                     format!("READ required before %EOF({k})")
@@ -244,25 +271,75 @@ impl Machine<'_> {
         let next = pc + 1;
         match &p.body[pc].op {
             Declare(k, t, e) => {
-                self.charge(match t {
-                    Kind::Char(w) => *w,
-                    _ => 64,
-                })?;
                 let v = if let Some(e) = e {
                     t.cast(self.eval(e)?)?
                 } else {
                     t.init()
                 };
-                let scope = self
-                    .frames
-                    .last_mut()
-                    .and_then(|f| f.locals.as_mut())
-                    .unwrap_or(&mut self.vars);
-                if scope.insert(k.clone(), (t.clone(), v)).is_some() {
-                    return Err(format!("duplicate {k}"));
+                self.declare(k.clone(), t, v)?
+            }
+            Entry(key) => {
+                let name = key
+                    .as_ref()
+                    .or(self.fixture.entry.as_ref())
+                    .ok_or("module requires entry")?
+                    .to_ascii_uppercase();
+                let Some(&(start, true)) = p.routines.get(&name) else {
+                    return Err(format!("unknown entry {name}"));
+                };
+                self.frames.push(Frame {
+                    resume: p.body.len(),
+                    locals: Some(Map::new()),
+                });
+                return Ok(start);
+            }
+            Move(k, e) => {
+                let source = self.eval(e)?;
+                let v = match (&self.field(k)?.1, source) {
+                    (Value::Text(dest), Value::Text(src)) => {
+                        let n = dest.len().min(src.len());
+                        if !src.is_ascii() {
+                            return Err("non-ASCII MOVE".into());
+                        }
+                        Value::Text(format!(
+                            "{}{}",
+                            &dest[..dest.len() - n],
+                            &src[src.len() - n..]
+                        ))
+                    }
+                    (Value::Num(a), Value::Num(b)) if a.is_zero() && b.is_integer() => {
+                        Value::Num(b)
+                    }
+                    _ => return Err("unsupported MOVE operands".into()),
+                };
+                self.assign(k, v)?
+            }
+            Leave(to) | OnError(to) => return Ok(*to),
+            Monitor(_) | EndMon => (),
+            Array(k, t, n) => {
+                for index in 1..=*n {
+                    self.declare(format!("{k}({index})"), t, t.init())?;
                 }
             }
-            Set(k, e) => self.assign(k, self.eval(e)?)?,
+            SetIndex(k, index, e) => {
+                let key = self.element(k, index)?;
+                let v = self.eval(e)?;
+                self.assign(&key, v)?
+            }
+            Prototype(name, t, ptr) => {
+                if self
+                    .prototypes
+                    .insert(name.clone(), (t.clone(), ptr.clone()))
+                    .is_some()
+                {
+                    return Err("duplicate prototype".into());
+                }
+            }
+            Signature(..) | Result(_) => return Err("expected value invocation".into()),
+            Set(k, e) => {
+                let v = self.eval(e)?;
+                self.assign(k, v)?
+            }
             Display(e) => {
                 let s = self.eval(e)?.render();
                 self.charge(s.len())?;
@@ -312,6 +389,18 @@ impl Machine<'_> {
     }
 }
 impl Program {
+    fn handler(&self, pc: usize, error: &str) -> Option<usize> {
+        if !matches!(
+            error,
+            "division by zero" | "decimal overflow" | "array index out of bounds"
+        ) {
+            return None;
+        }
+        self.body[..pc].iter().rev().find_map(|s| match s.op {
+            Op::Monitor(handler) if pc < handler - 1 => Some(handler),
+            _ => None,
+        })
+    }
     pub fn statements(&self) -> &[Statement] {
         &self.body
     }
@@ -321,6 +410,9 @@ impl Program {
     pub fn run_with_limit(&self, fixture: &Fixture, limit: usize) -> Report {
         let mut m = Machine {
             fixture,
+            program: self,
+            remaining: limit,
+            prototypes: Map::new(),
             cursors: Map::new(),
             eof: Map::new(),
             vars: Map::new(),
@@ -334,25 +426,47 @@ impl Program {
         {
             m.vars.insert(k, (Kind::Ind, Value::Flag(false)));
         }
+        for schema in &fixture.dds {
+            let loaded = parse_dds(schema).and_then(|(_, fields)| {
+                for (k, t) in fields {
+                    m.declare(k, &t, t.init())?
+                }
+                Ok(())
+            });
+            if let Err(e) = loaded {
+                m.report.error = Some(e);
+                return m.report;
+            }
+        }
         let mut pc = 0;
-        for step in 0..=limit {
+        loop {
             if pc >= self.body.len() {
                 break;
             }
-            let result = if step == limit {
-                Err("step limit".into())
-            } else {
-                m.step(self, pc)
-            };
+            let result = m.tick().and_then(|_| m.step(self, pc));
             match result {
                 Ok(n) => pc = n,
                 Err(e) => {
+                    if let Some(to) = self.handler(pc, &e) {
+                        pc = to;
+                        continue;
+                    }
                     m.report.line = Some(self.body[pc].line);
                     m.report.error = Some(e);
                     break;
                 }
             }
         }
+        for key in &fixture.observe {
+            if let Some((_, v)) = m.vars.get(&key.to_ascii_uppercase()) {
+                m.report.observed.insert(key.clone(), v.render());
+            } else if m.report.error.is_none() {
+                m.report.error = Some(format!("unknown observation {key}"))
+            }
+        }
         m.report
     }
 }
+mod functions;
+mod source;
+pub use source::parse_with_members;

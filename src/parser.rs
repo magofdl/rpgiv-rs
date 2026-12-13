@@ -36,11 +36,38 @@ impl Tokens {
             Err(format!("invalid name {k}"))
         }
     }
+    fn field_name(&mut self) -> Res<String> {
+        let mut key = self.name()?;
+        if self.eat(".") {
+            key.push('.');
+            key.push_str(&self.name()?)
+        }
+        Ok(key)
+    }
+    fn args(&mut self) -> Res<Vec<Expr>> {
+        let mut args = vec![];
+        if !self.eat(")") {
+            loop {
+                args.push(self.expr(0)?);
+                if !self.eat(":") {
+                    break;
+                }
+            }
+            self.need(")")?
+        }
+        Ok(args)
+    }
     fn size(&mut self) -> Res<u32> {
         self.get()?.parse().map_err(|_| "invalid size".into())
     }
     fn kind(&mut self) -> Res<Kind> {
         let t = self.get()?;
+        if t == "POINTER" {
+            self.need("(")?;
+            self.need("*PROC")?;
+            self.need(")")?;
+            return Ok(Kind::Pointer);
+        }
         if t == "IND" {
             return Ok(Kind::Ind);
         }
@@ -110,7 +137,43 @@ impl Tokens {
                 self.need(")")?;
                 Context(Box::new(key))
             }
-            _ => Var(self.name()?),
+            "D" if self.0.get(1).is_some_and(|x| x.starts_with(char::from(39))) => {
+                self.get()?;
+                Lit(Value::Text(self.get()?[1..].into()))
+            }
+            "%CHECK" => {
+                self.get()?;
+                self.need("(")?;
+                let args = self.args()?;
+                if !(2..=3).contains(&args.len()) {
+                    return Err("invalid %CHECK arguments".into());
+                }
+                Check(args)
+            }
+            "%SUBDT" => {
+                self.get()?;
+                self.need("(")?;
+                let e = self.expr(0)?;
+                self.need(":")?;
+                let unit = self.get()?;
+                self.need(")")?;
+                Subdt(Box::new(e), unit)
+            }
+            "%PADDR" => {
+                self.get()?;
+                self.need("(")?;
+                let name = self.name()?;
+                self.need(")")?;
+                Lit(Value::Proc(name))
+            }
+            _ => {
+                let name = self.field_name()?;
+                if self.eat("(") {
+                    Apply(name, self.args()?)
+                } else {
+                    Var(name)
+                }
+            }
         };
         loop {
             let p = match self.peek() {
@@ -133,6 +196,15 @@ impl Tokens {
         let op = if self.eat("DCL-S") {
             let k = self.name()?;
             let t = self.kind()?;
+            if self.eat("DIM") {
+                self.need("(")?;
+                let n = self.size()?;
+                self.need(")")?;
+                if !(1..=65535).contains(&n) || !self.0.is_empty() {
+                    return Err("invalid DIM".into());
+                }
+                return Ok(Op::Array(k, t, n));
+            }
             let v = if self.eat("INZ") {
                 self.need("(")?;
                 let v = self.expr(0)?;
@@ -142,6 +214,24 @@ impl Tokens {
                 None
             };
             Op::Declare(k, t, v)
+        } else if self.eat("EXEC") {
+            self.need("SQL")?;
+            self.need("VALUES")?;
+            let expr = self.expr(0)?;
+            self.need("INTO")?;
+            self.need(":")?;
+            Op::Set(self.name()?, expr)
+        } else if self.eat("MOVE") {
+            let e = self.expr(0)?;
+            Op::Move(self.name()?, e)
+        } else if self.eat("MONITOR") {
+            Op::Monitor(0)
+        } else if self.eat("ON-ERROR") {
+            Op::OnError(0)
+        } else if self.eat("ENDMON") {
+            Op::EndMon
+        } else if self.eat("LEAVE") {
+            Op::Leave(0)
         } else if self.eat("IF") {
             Op::If(self.expr(0)?, 0)
         } else if self.eat("ELSE") {
@@ -157,13 +247,21 @@ impl Tokens {
         } else if self.eat("BEGSR") {
             Op::Begin(self.name()?, false, 0)
         } else if self.eat("DCL-PROC") {
-            Op::Begin(self.name()?, true, 0)
+            {
+                let name = self.name()?;
+                self.eat("EXPORT");
+                Op::Begin(name, true, 0)
+            }
         } else if self.eat("ENDSR") {
             Op::End(false)
         } else if self.eat("END-PROC") {
             Op::End(true)
         } else if self.eat("RETURN") {
-            Op::Return
+            if self.0.is_empty() {
+                Op::Return
+            } else {
+                Op::Result(self.expr(0)?)
+            }
         } else if self.eat("EXSR") {
             Op::Invoke(self.name()?, false, vec![])
         } else if self.eat("CALLP") {
@@ -188,9 +286,16 @@ impl Tokens {
             Op::Display(self.expr(0)?)
         } else {
             self.eat("EVAL");
-            let k = self.name()?;
-            self.need("=")?;
-            Op::Set(k, self.expr(0)?)
+            let k = self.field_name()?;
+            if self.eat("(") {
+                let idx = self.expr(0)?;
+                self.need(")")?;
+                self.need("=")?;
+                Op::SetIndex(k, idx, self.expr(0)?)
+            } else {
+                self.need("=")?;
+                Op::Set(k, self.expr(0)?)
+            }
         };
         if !self.0.is_empty() {
             return Err(format!("unexpected {}", self.peek()));
@@ -226,6 +331,9 @@ fn lex(line: &str) -> Res<Vec<String>> {
                         matches!(
                             x.as_str(),
                             "(" | "="
+                                | "EVAL"
+                                | "DCL-PI"
+                                | "RETURN"
                                 | "DSPLY"
                                 | "IF"
                                 | "DOW"
@@ -246,7 +354,10 @@ fn lex(line: &str) -> Res<Vec<String>> {
                 while let Some(ch) = it.next_if(|x| x.is_ascii_alphanumeric() || *x == '_') {
                     s.push(ch)
                 }
-                if (s.eq_ignore_ascii_case("dcl") || s.eq_ignore_ascii_case("end"))
+                if (s.eq_ignore_ascii_case("dcl")
+                    || s.eq_ignore_ascii_case("end")
+                    || s.eq_ignore_ascii_case("on")
+                    || s.eq_ignore_ascii_case("ctl"))
                     && it.next_if_eq(&'-').is_some()
                 {
                     s.push('-');
@@ -274,8 +385,8 @@ fn lex(line: &str) -> Res<Vec<String>> {
     Ok(out)
 }
 pub fn parse(src: &str) -> Res<Program> {
-    if !src.is_ascii() || src.len() > 1_000_000 {
-        return Err("expected ASCII source <= 1 MB".into());
+    if src.len() > 1_000_000 {
+        return Err("expected source <= 1 MB".into());
     }
     let mut body = vec![];
     let mut buf = VecDeque::new();
@@ -285,6 +396,10 @@ pub fn parse(src: &str) -> Res<Program> {
         .next()
         .is_some_and(|l| l.trim().eq_ignore_ascii_case("**free"));
     let mut free = full;
+    let mut entry = None;
+    let mut decl = Declarations::default();
+    let mut in_ds = false;
+    let mut sql = None::<String>;
     for (i, raw) in src.lines().enumerate() {
         let line = i + 1;
         if full && i == 0 || raw.trim().is_empty() {
@@ -299,23 +414,69 @@ pub fn parse(src: &str) -> Res<Program> {
                 free = false;
                 continue;
             }
-            if raw.as_bytes().get(6) == Some(&b'*') && !free {
+            if raw.chars().nth(6) == Some('*') && !free {
                 continue;
             }
+        }
+        if !free && !raw.is_ascii() {
+            return Err(format!("line {line}: non-ASCII fixed card"));
         }
         let fixed;
         let l = if free {
             raw
         } else {
-            fixed = crate::fixed::normalize(raw).map_err(|e| format!("line {line}: {e}"))?;
+            let card = raw.get(5..).unwrap_or("").trim_end();
+            if let Some(stmt) = sql.as_mut() {
+                if let Some(part) = card.strip_prefix("C+").or_else(|| card.strip_prefix("c+")) {
+                    stmt.push(' ');
+                    stmt.push_str(part);
+                    continue;
+                }
+                if !card.eq_ignore_ascii_case("C/END-EXEC") {
+                    return Err(format!("line {line}: invalid SQL block"));
+                }
+                fixed = format!("exec sql {};", sql.take().unwrap());
+            } else if card.eq_ignore_ascii_case("C/EXEC SQL") {
+                sql = Some(String::new());
+                continue;
+            } else {
+                fixed = crate::fixed::normalize(raw, &mut in_ds)
+                    .map_err(|e| format!("line {line}: {e}"))?;
+            }
             &fixed
         };
         for tok in lex(l).map_err(|e| format!("line {line}: {e}"))? {
+            if !tok.is_ascii() {
+                return Err(format!("line {line}: non-ASCII token"));
+            }
             if tok == ";" {
-                let op = Tokens(std::mem::take(&mut buf))
-                    .op()
-                    .map_err(|e| format!("line {line}: {e}"))?;
-                body.push(Statement { line, op })
+                let mut tokens = Tokens(std::mem::take(&mut buf));
+                if tokens.eat("CTL-OPT") {
+                    if !body.is_empty() || decl.block.is_some() {
+                        return Err("late CTL-OPT".into());
+                    }
+                    tokens
+                        .control(&mut entry)
+                        .map_err(|e| format!("line {line}: {e}"))?;
+                    continue;
+                }
+                if let Some(op) = decl
+                    .statement(tokens)
+                    .map_err(|e| format!("line {line}: {e}"))?
+                {
+                    if entry.is_some()
+                        && !matches!(op, Op::Declare(..) | Op::Array(..) | Op::Prototype(..))
+                    {
+                        if !matches!(op, Op::Begin(_, true, _)) {
+                            return Err(format!("line {line}: expected procedure"));
+                        }
+                        body.push(Statement {
+                            line,
+                            op: Op::Entry(entry.take().unwrap()),
+                        })
+                    }
+                    body.push(Statement { line, op })
+                }
             } else {
                 buf.push_back(tok);
                 if buf.len() > 128 {
@@ -324,11 +485,20 @@ pub fn parse(src: &str) -> Res<Program> {
             }
         }
     }
+    if sql.is_some() {
+        return Err("unfinished SQL block".into());
+    }
     if !buf.is_empty() {
         return Err(format!("line {}: missing ;", src.lines().count()));
     }
     if free && !full {
         return Err("missing /end-free".into());
+    }
+    if decl.block.is_some() {
+        return Err("unclosed declaration".into());
+    }
+    if entry.is_some() {
+        return Err("missing module procedures".into());
     }
     link(body)
 }
@@ -347,11 +517,24 @@ fn link(mut body: Block) -> Res<Program> {
                 }
                 stack.push(i)
             }
-            If(..) | While(..) | Until(..) => stack.push(i),
-            Else(_) | EndIf | EndDo(_) | End(_) => {
+            Leave(_) => {
+                let start = *stack
+                    .iter()
+                    .rev()
+                    .find(|&&j| matches!(body[j].op, While(..) | Until(..)))
+                    .ok_or_else(bad)?;
+                body[i].op = Leave(start);
+            }
+            Monitor(..) | If(..) | While(..) | Until(..) => stack.push(i),
+            OnError(_) | EndMon | Else(_) | EndIf | EndDo(_) | End(_) => {
                 let start = stack.pop().ok_or_else(bad)?;
                 let (before, after) = body.split_at_mut(i);
                 match (&mut before[start].op, &mut after[0].op) {
+                    (Monitor(t), OnError(_)) => {
+                        *t = i + 1;
+                        stack.push(i)
+                    }
+                    (OnError(t), EndMon) => *t = i + 1,
                     (If(_, target), Else(_)) => {
                         *target = i + 1;
                         stack.push(i)
@@ -366,7 +549,17 @@ fn link(mut body: Block) -> Res<Program> {
                     _ => return Err(bad()),
                 }
             }
-            Declare(..)
+            Signature(..) if i == 0 || !matches!(body[i - 1].op, Begin(_, true, _)) => {
+                return Err(bad());
+            }
+            Result(_)
+                if !stack
+                    .first()
+                    .is_some_and(|&j| matches!(body[j].op, Begin(_, true, _))) =>
+            {
+                return Err(bad());
+            }
+            Declare(..) | Array(..)
                 if !(stack.is_empty()
                     || stack.len() == 1 && matches!(body[stack[0]].op, Begin(_, true, _))) =>
             {
@@ -378,5 +571,119 @@ fn link(mut body: Block) -> Res<Program> {
     if let Some(i) = stack.pop() {
         return Err(format!("line {}: unclosed block", body[i].line));
     }
+    let mut ends = Map::new();
+    for (i, s) in body.iter().enumerate() {
+        if let EndDo(start) = s.op {
+            ends.insert(start, i + 1);
+        }
+    }
+    for s in &mut body {
+        if let Leave(start) = &mut s.op {
+            *start = ends[start]
+        }
+    }
     Ok(Program { body, routines })
+}
+
+enum Declaration {
+    Structure(Option<String>),
+    Interface(Kind, Vec<(String, Kind)>),
+    Prototype(String, Kind, String),
+}
+#[derive(Default)]
+struct Declarations {
+    block: Option<Declaration>,
+}
+impl Declarations {
+    fn statement(&mut self, mut t: Tokens) -> Res<Option<Op>> {
+        use Declaration::*;
+        let op = match self.block.take() {
+            Some(Structure(prefix)) => {
+                if t.eat("END-DS") {
+                    None
+                } else {
+                    let field = t.name()?;
+                    let name = prefix
+                        .as_ref()
+                        .map_or_else(|| field.clone(), |p| format!("{p}.{field}"));
+                    self.block = Some(Structure(prefix));
+                    Some(Op::Declare(name, t.kind()?, None))
+                }
+            }
+            Some(Interface(result, mut params)) => {
+                if t.eat("END-PI") {
+                    Some(Op::Signature(result, params))
+                } else {
+                    params.push((t.name()?, t.kind()?));
+                    t.need("VALUE")?;
+                    self.block = Some(Interface(result, params));
+                    None
+                }
+            }
+            Some(Prototype(k, kind, ptr)) => {
+                t.need("END-PR")?;
+                Some(Op::Prototype(k, kind, ptr))
+            }
+            None if t.eat("DCL-DS") => {
+                let name = t.name()?;
+                self.block = Some(Structure(t.eat("QUALIFIED").then_some(name)));
+                None
+            }
+            None if t.eat("DCL-PI") => {
+                t.need("*N")?;
+                self.block = Some(Interface(t.kind()?, vec![]));
+                None
+            }
+            None if t.eat("DCL-PR") => {
+                let name = t.name()?;
+                let kind = t.kind()?;
+                t.need("EXTPROC")?;
+                t.need("(")?;
+                let ptr = t.name()?;
+                t.need(")")?;
+                self.block = Some(Prototype(name, kind, ptr));
+                None
+            }
+            None => return t.op().map(Some),
+        };
+        if !t.0.is_empty() {
+            return Err(format!("unexpected {}", t.peek()));
+        }
+        Ok(op)
+    }
+}
+
+impl Tokens {
+    fn control(&mut self, entry: &mut Option<Option<String>>) -> Res<()> {
+        if self.0.is_empty() {
+            return Err("empty CTL-OPT".into());
+        }
+        while !self.0.is_empty() {
+            match self.get()?.as_str() {
+                "MAIN" if entry.is_none() => {
+                    self.need("(")?;
+                    *entry = Some(Some(self.name()?));
+                    self.need(")")?
+                }
+                "NOMAIN" if entry.is_none() => *entry = Some(None),
+                "OPTION" | "DEBUG" => {
+                    self.need("(")?;
+                    loop {
+                        if !matches!(
+                            self.get()?.as_str(),
+                            "*SRCSTMT" | "*NODEBUGIO" | "*YES" | "*NO"
+                        ) {
+                            return Err("unsupported compiler option".into());
+                        }
+                        if !self.eat(":") {
+                            break;
+                        }
+                    }
+                    self.need(")")?
+                }
+                _ => return Err("unsupported CTL-OPT".into()),
+            }
+        }
+        Ok(())
+    }
 }
