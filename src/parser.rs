@@ -84,6 +84,26 @@ impl Tokens {
             s if s.starts_with(|c: char| c.is_ascii_digit()) => {
                 Lit(Value::Num(decimal(&self.get()?)?))
             }
+            "%EOF" => {
+                self.get()?;
+                self.need("(")?;
+                let k = self.name()?;
+                self.need(")")?;
+                Eof(k)
+            }
+            "%DATE" => {
+                self.get()?;
+                self.need("(")?;
+                self.need(")")?;
+                Date
+            }
+            "%CTX" => {
+                self.get()?;
+                self.need("(")?;
+                let key = self.expr(0)?;
+                self.need(")")?;
+                Context(Box::new(key))
+            }
             _ => Var(self.name()?),
         };
         loop {
@@ -139,12 +159,25 @@ impl Tokens {
         } else if self.eat("RETURN") {
             Op::Return
         } else if self.eat("EXSR") {
-            Op::Invoke(self.name()?, false)
+            Op::Invoke(self.name()?, false, vec![])
         } else if self.eat("CALLP") {
             let k = self.name()?;
             self.need("(")?;
-            self.need(")")?;
-            Op::Invoke(k, true)
+            let mut args = vec![];
+            if !self.eat(")") {
+                loop {
+                    args.push(self.expr(0)?);
+                    if !self.eat(":") {
+                        break;
+                    }
+                }
+                self.need(")")?
+            }
+            Op::Invoke(k, true, args)
+        } else if self.eat("READ") {
+            Op::Read(self.name()?)
+        } else if self.eat("WRITE") {
+            Op::Write(self.name()?)
         } else if self.eat("DSPLY") {
             Op::Display(self.expr(0)?)
         } else {

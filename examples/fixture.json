@@ -1,0 +1,7 @@
+{
+  "tables": {"STOCK": [{"ITEM":"A","COST":"1.20"},{"ITEM":"B","COST":"2.35"}]},
+  "outputs": {"INVOICE":["ITEM","COST"]},
+  "calls": {"RATE":{"FEE":"0.05"}},
+  "context": {"channel":"demo"},
+  "date":"2026-01-15"
+}

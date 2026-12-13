@@ -5,6 +5,8 @@ use num_traits::Zero;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap as Map;
 mod fixed;
+mod host;
+pub use host::*;
 mod parser;
 pub use parser::parse;
 type Res<T> = Result<T, String>;
@@ -24,6 +26,9 @@ pub enum Kind {
 pub enum Expr {
     Lit(Value),
     Var(String),
+    Eof(String),
+    Date,
+    Context(Box<Expr>),
     Binary(String, Box<Expr>, Box<Expr>),
 }
 #[derive(Debug)]
@@ -39,7 +44,9 @@ pub enum Op {
     EndDo(usize),
     Begin(String, bool, usize),
     End(bool),
-    Invoke(String, bool),
+    Invoke(String, bool, Vec<Expr>),
+    Read(String),
+    Write(String),
     Return,
 }
 #[derive(Debug)]
@@ -52,14 +59,6 @@ pub type Block = Vec<Statement>;
 pub struct Program {
     body: Block,
     routines: Map<String, (usize, bool)>,
-}
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Fixture {}
-#[derive(Debug, Default, Serialize, PartialEq)]
-pub struct Report {
-    pub output: Vec<String>,
-    pub error: Option<String>,
 }
 fn pow(n: u32) -> BigInt {
     BigInt::from(10).pow(n)
@@ -165,14 +164,16 @@ struct Frame {
     resume: usize,
     locals: Option<Fields>,
 }
-#[derive(Default)]
-struct Machine {
+struct Machine<'a> {
+    fixture: &'a Fixture,
+    cursors: Map<String, usize>,
+    eof: Map<String, bool>,
     vars: Fields,
     frames: Vec<Frame>,
     report: Report,
     bytes: usize,
 }
-impl Machine {
+impl Machine<'_> {
     fn field(&self, k: &str) -> Res<&(Kind, Value)> {
         self.frames
             .last()
@@ -198,6 +199,24 @@ impl Machine {
     }
     fn eval(&self, e: &Expr) -> Res<Value> {
         match e {
+            Expr::Eof(k) => {
+                Ok(Value::Flag(*self.eof.get(k).ok_or_else(|| {
+                    format!("READ required before %EOF({k})")
+                })?))
+            }
+            Expr::Date => Ok(Value::Text(
+                self.fixture.date.clone().ok_or("missing date")?,
+            )),
+            Expr::Context(key) => {
+                let key = self.eval(key)?.render();
+                Ok(Value::Text(
+                    self.fixture
+                        .context
+                        .get(&key)
+                        .ok_or_else(|| format!("missing context {key}"))?
+                        .clone(),
+                ))
+            }
             Expr::Lit(v) => Ok(v.clone()),
             Expr::Var(k) => Ok(self.field(k)?.1.clone()),
             Expr::Binary(op, l, r) if op == "AND" => {
@@ -241,7 +260,7 @@ impl Machine {
             Display(e) => {
                 let s = self.eval(e)?.render();
                 self.charge(s.len())?;
-                self.report.output.push(s)
+                self.report.effects.push(Effect::Display(s))
             }
             If(e, to) | While(e, to) if !self.test(e)? => return Ok(*to),
             Else(to) | Begin(_, _, to) => return Ok(*to),
@@ -249,7 +268,15 @@ impl Machine {
                 Until(e) if self.test(e)? => (),
                 _ => return Ok(*to),
             },
-            Invoke(k, proc) => {
+            Read(k) => self.read(k)?,
+            Write(k) => self.write(k)?,
+            Invoke(k, proc, args) if *proc && !p.routines.contains_key(k) => {
+                self.external(k, args)?
+            }
+            Invoke(k, proc, args) => {
+                if !args.is_empty() {
+                    return Err("local arguments unsupported".into());
+                }
                 let Some(&(start, kind)) = p.routines.get(k) else {
                     return Err(format!("unknown routine {k}"));
                 };
@@ -285,8 +312,16 @@ impl Program {
     pub fn run(&self, fixture: &Fixture) -> Report {
         self.run_with_limit(fixture, 100_000)
     }
-    pub fn run_with_limit(&self, _fixture: &Fixture, limit: usize) -> Report {
-        let mut m = Machine::default();
+    pub fn run_with_limit(&self, fixture: &Fixture, limit: usize) -> Report {
+        let mut m = Machine {
+            fixture,
+            cursors: Map::new(),
+            eof: Map::new(),
+            vars: Map::new(),
+            frames: vec![],
+            report: Report::default(),
+            bytes: 0,
+        };
         for k in (1..=99)
             .map(|i| format!("*IN{i:02}"))
             .chain(["*INLR".into()])
@@ -306,7 +341,8 @@ impl Program {
             match result {
                 Ok(n) => pc = n,
                 Err(e) => {
-                    m.report.error = Some(format!("line {}: {e}", self.body[pc].line));
+                    m.report.line = Some(self.body[pc].line);
+                    m.report.error = Some(e);
                     break;
                 }
             }

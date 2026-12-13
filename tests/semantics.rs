@@ -13,14 +13,14 @@ fn price() {
             .collect::<Vec<_>>()
             .join("\n")
             .as_str())
-        .output,
+        .output(),
         ["0.3"]
     )
 }
 #[test]
 fn fields() {
     assert_eq!(
-        run("dcl-s a char(3) inz('z'); dsply a; a='abcd'; dsply a;").output,
+        run("dcl-s a char(3) inz('z'); dsply a; a='abcd'; dsply a;").output(),
         ["z  ", "abc"]
     )
 }
@@ -33,7 +33,7 @@ fn bounds() {
             .contains("overflow")
     );
     assert_eq!(
-        run("dcl-s a packed(3:2) inz(-1/3); dsply a;").output,
+        run("dcl-s a packed(3:2) inz(-1/3); dsply a;").output(),
         ["-0.33"]
     )
 }
@@ -43,7 +43,7 @@ fn mixed() {
         parse(include_str!("../examples/mixed.rpgle"))
             .unwrap()
             .run(&Fixture::default())
-            .output,
+            .output(),
         ["0.3"]
     )
 }
@@ -52,7 +52,7 @@ fn flow() {
     let r = run(
         "dcl-s n packed(2); dow n < 3; exsr inc; enddo; dou n<=2; n=n-1; enddo; *in01=n=2; if *in01 and not *inlr; callp show(); callp show(); else; dsply 'bad'; endif; dsply n; begsr inc; n=n+1; endsr; dcl-proc show; dcl-s n packed(1); n=n+1; dsply n; end-proc;",
     );
-    assert_eq!(r.output, ["1", "1", "2"], "{r:?}")
+    assert_eq!(r.output(), ["1", "1", "2"], "{r:?}")
 }
 #[test]
 fn rejects() {

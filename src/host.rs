@@ -1,0 +1,141 @@
+//! Deterministic host adapters. No system clock, network or database.
+use super::*;
+pub type Row = Map<String, String>;
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Fixture {
+    pub tables: Map<String, Vec<Row>>,
+    pub outputs: Map<String, Vec<String>>,
+    pub context: Row,
+    pub date: Option<String>,
+    pub calls: Map<String, Row>,
+    pub deny: Vec<String>,
+}
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Effect {
+    Display(String),
+    Write { file: String, row: Row },
+    Call { name: String, args: Vec<String> },
+    Send(Vec<String>),
+}
+#[derive(Debug, Default, Serialize)]
+pub struct Report {
+    pub effects: Vec<Effect>,
+    pub error: Option<String>,
+    pub line: Option<usize>,
+}
+impl PartialEq for Report {
+    fn eq(&self, rhs: &Self) -> bool {
+        self.effects == rhs.effects && self.error == rhs.error
+    }
+}
+impl Report {
+    pub fn output(&self) -> Vec<&str> {
+        self.effects
+            .iter()
+            .filter_map(|e| {
+                if let Effect::Display(s) = e {
+                    Some(s.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+}
+impl Machine<'_> {
+    fn permit(&self, action: &str, k: &str) -> Res<()> {
+        let request = format!("{action}:{k}");
+        if self.fixture.deny.contains(&request) {
+            Err(format!("permission denied {request}"))
+        } else {
+            Ok(())
+        }
+    }
+    fn load(&mut self, row: &Row) -> Res<()> {
+        for (k, raw) in row {
+            let v = match self.field(k)?.0 {
+                Kind::Char(_) => Value::Text(raw.clone()),
+                Kind::Decimal(..) => Value::Num(decimal(raw)?),
+                Kind::Ind => Value::Flag(match raw.as_str() {
+                    "1" => true,
+                    "0" => false,
+                    _ => return Err(format!("invalid indicator {k}")),
+                }),
+            };
+            self.assign(k, v)?
+        }
+        Ok(())
+    }
+    pub(super) fn read(&mut self, k: &str) -> Res<()> {
+        self.permit("READ", k)?;
+        let rows = self
+            .fixture
+            .tables
+            .get(k)
+            .ok_or_else(|| format!("missing table {k}"))?;
+        let index = self.cursors.entry(k.into()).or_default();
+        let row = rows.get(*index);
+        self.eof.insert(k.into(), row.is_none());
+        if let Some(row) = row {
+            if row.keys().ne(rows[0].keys()) {
+                return Err(format!("inconsistent columns {k}"));
+            }
+            *index += 1;
+            self.load(row)?
+        }
+        Ok(())
+    }
+    pub(super) fn write(&mut self, k: &str) -> Res<()> {
+        self.permit("WRITE", k)?;
+        let fields = self
+            .fixture
+            .outputs
+            .get(k)
+            .ok_or_else(|| format!("missing output schema {k}"))?;
+        let mut row = Row::new();
+        self.charge(k.len())?;
+        for name in fields {
+            let (t, v) = self.field(name)?;
+            let text = match (t, v) {
+                (Kind::Decimal(_, s), Value::Num(n)) => format_num(n, *s),
+                _ => v.render(),
+            };
+            self.charge(name.len() + text.len())?;
+            if row.insert(name.clone(), text).is_some() {
+                return Err(format!("duplicate output column {name}"));
+            }
+        }
+        self.report.effects.push(Effect::Write {
+            file: k.into(),
+            row,
+        });
+        Ok(())
+    }
+    pub(super) fn external(&mut self, k: &str, params: &[Expr]) -> Res<()> {
+        self.permit("CALL", k)?;
+        self.charge(k.len())?;
+        let mut args = vec![];
+        for e in params {
+            let v = self.eval(e)?.render();
+            self.charge(v.len())?;
+            args.push(v)
+        }
+        if k == "SEND" {
+            self.report.effects.push(Effect::Send(args))
+        } else {
+            let response = self
+                .fixture
+                .calls
+                .get(k)
+                .ok_or_else(|| format!("unknown external call {k}"))?;
+            self.report.effects.push(Effect::Call {
+                name: k.into(),
+                args,
+            });
+            self.load(response)?
+        }
+        Ok(())
+    }
+}
