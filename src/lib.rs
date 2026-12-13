@@ -57,7 +57,7 @@ pub enum Op {
     Entry(Option<String>),
     Return,
     Result(Expr),
-    Signature(Kind, Vec<(String, Kind)>),
+    Signature(Kind, Vec<(String, Kind, bool)>),
     Prototype(String, Kind, String),
     Array(String, Kind, u32),
     SetIndex(String, Expr, Expr),
@@ -175,6 +175,10 @@ fn binary(op: &str, l: Value, r: Value) -> Res<Value> {
             "+" => a + b,
             "-" => a - b,
             "*" => a * b,
+            "%DIV" if b.is_zero() => return Err("division by zero".into()),
+            "%DIV" if a.is_integer() && b.is_integer() => {
+                Number::from_integer(a.to_integer() / b.to_integer())
+            }
             "/" if b.is_zero() => return Err("division by zero".into()),
             "/" => a / b,
             _ => return Err("invalid operator".into()),
@@ -190,6 +194,7 @@ type Fields = Map<String, (Kind, Value)>;
 struct Frame {
     resume: usize,
     locals: Option<Fields>,
+    constants: Vec<String>,
 }
 struct Machine<'a> {
     fixture: &'a Fixture,
@@ -212,6 +217,13 @@ impl Machine<'_> {
             .ok_or_else(|| format!("unknown field {k}"))
     }
     fn assign(&mut self, k: &str, v: Value) -> Res<()> {
+        if self
+            .frames
+            .last()
+            .is_some_and(|f| f.constants.iter().any(|name| name == k))
+        {
+            return Err(format!("assignment to CONST {k}"));
+        }
         let (t, dest) = self
             .frames
             .last_mut()
@@ -289,6 +301,7 @@ impl Machine<'_> {
                 };
                 self.frames.push(Frame {
                     resume: p.body.len(),
+                    constants: vec![],
                     locals: Some(Map::new()),
                 });
                 return Ok(start);
@@ -371,6 +384,7 @@ impl Machine<'_> {
                 }
                 self.frames.push(Frame {
                     resume: next,
+                    constants: vec![],
                     locals: proc.then(Map::new),
                 });
                 return Ok(start);

@@ -117,7 +117,11 @@ impl Machine<'_> {
             return Err("function depth limit".into());
         }
         let mut locals = Map::new();
-        for ((name, ty), arg) in params.iter().zip(args) {
+        let mut constants = vec![];
+        for ((name, ty, readonly), arg) in params.iter().zip(args) {
+            if *readonly {
+                constants.push(name.clone())
+            }
             let value = ty.cast(self.eval(arg)?)?;
             self.charge(if let Kind::Char(w) = ty { *w } else { 64 })?;
             if locals.insert(name.clone(), (ty.clone(), value)).is_some() {
@@ -128,6 +132,7 @@ impl Machine<'_> {
         self.frames.push(Frame {
             resume: p.body.len(),
             locals: Some(locals),
+            constants,
         });
         let res = self.function_body(start + 1, depth + 1);
         self.frames.truncate(depth);

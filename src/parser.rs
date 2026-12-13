@@ -141,6 +141,15 @@ impl Tokens {
                 self.get()?;
                 Lit(Value::Text(self.get()?[1..].into()))
             }
+            "%DIV" => {
+                self.get()?;
+                self.need("(")?;
+                let left = self.expr(0)?;
+                self.need(":")?;
+                let right = self.expr(0)?;
+                self.need(")")?;
+                Binary("%DIV".into(), Box::new(left), Box::new(right))
+            }
             "%CHECK" => {
                 self.get()?;
                 self.need("(")?;
@@ -336,6 +345,7 @@ fn lex(line: &str) -> Res<Vec<String>> {
                                 | "RETURN"
                                 | "DSPLY"
                                 | "IF"
+                                | "WHEN"
                                 | "DOW"
                                 | "DOU"
                                 | ";"
@@ -397,6 +407,7 @@ pub fn parse(src: &str) -> Res<Program> {
         .is_some_and(|l| l.trim().eq_ignore_ascii_case("**free"));
     let mut free = full;
     let mut entry = None;
+    let mut selections = Vec::new();
     let mut decl = Declarations::default();
     let mut in_ds = false;
     let mut sql = None::<String>;
@@ -451,6 +462,11 @@ pub fn parse(src: &str) -> Res<Program> {
             }
             if tok == ";" {
                 let mut tokens = Tokens(std::mem::take(&mut buf));
+                if decl.block.is_none()
+                    && lower_select(&mut tokens, &mut selections, &mut body, line)?
+                {
+                    continue;
+                }
                 if tokens.eat("CTL-OPT") {
                     if !body.is_empty() || decl.block.is_some() {
                         return Err("late CTL-OPT".into());
@@ -496,6 +512,9 @@ pub fn parse(src: &str) -> Res<Program> {
     }
     if decl.block.is_some() {
         return Err("unclosed declaration".into());
+    }
+    if !selections.is_empty() {
+        return Err("missing ENDSL".into());
     }
     if entry.is_some() {
         return Err("missing module procedures".into());
@@ -587,7 +606,7 @@ fn link(mut body: Block) -> Res<Program> {
 
 enum Declaration {
     Structure(Option<String>),
-    Interface(Kind, Vec<(String, Kind)>),
+    Interface(Kind, Vec<(String, Kind, bool)>),
     Prototype(String, Kind, String),
 }
 #[derive(Default)]
@@ -614,8 +633,12 @@ impl Declarations {
                 if t.eat("END-PI") {
                     Some(Op::Signature(result, params))
                 } else {
-                    params.push((t.name()?, t.kind()?));
-                    t.need("VALUE")?;
+                    let (name, ty) = (t.name()?, t.kind()?);
+                    let readonly = t.eat("CONST");
+                    if !readonly {
+                        t.need("VALUE")?
+                    }
+                    params.push((name, ty, readonly));
                     self.block = Some(Interface(result, params));
                     None
                 }
@@ -686,4 +709,58 @@ impl Tokens {
         }
         Ok(())
     }
+}
+
+// Lower successive WHEN arms to nested IF / ELSE blocks so only the first match runs.
+#[derive(Default)]
+struct Selection {
+    arms: usize,
+    fallback: bool,
+}
+fn lower_select(
+    t: &mut Tokens,
+    stack: &mut Vec<Selection>,
+    body: &mut Block,
+    line: usize,
+) -> Res<bool> {
+    let bad = || format!("line {line}: invalid SELECT block");
+    let first = t.peek();
+    if stack.last().is_some_and(|s| s.arms == 0) && first != "WHEN" {
+        return Err(bad());
+    }
+    let mut push = |op| body.push(Statement { line, op });
+    match first {
+        "SELECT" => {
+            t.get()?;
+            stack.push(Selection::default())
+        }
+        "WHEN" | "OTHER" => {
+            let arm = stack.last_mut().ok_or_else(bad)?;
+            if arm.fallback {
+                return Err(bad());
+            }
+            if arm.arms > 0 {
+                push(Op::Else(0))
+            }
+            if t.eat("OTHER") {
+                arm.fallback = true
+            } else {
+                t.need("WHEN")?;
+                push(Op::If(t.expr(0)?, 0));
+                arm.arms += 1
+            }
+        }
+        "ENDSL" => {
+            t.get()?;
+            let selection = stack.pop().ok_or_else(bad)?;
+            for _ in 0..selection.arms {
+                push(Op::EndIf)
+            }
+        }
+        _ => return Ok(false),
+    }
+    if !t.0.is_empty() {
+        return Err(bad());
+    }
+    Ok(true)
 }
