@@ -31,6 +31,7 @@ pub enum Kind {
     Void,
     Decimal(u32, u32),
     Char(usize),
+    VarChar(usize),
     Ind,
     Pointer,
 }
@@ -39,6 +40,10 @@ pub enum Expr {
     Lit(Value),
     Var(String),
     Eof(String),
+    Found(Option<String>),
+    IoError,
+    Substring(Vec<Expr>),
+    Trim(Box<Expr>, bool),
     Date,
     AsText(Box<Expr>),
     Lookup(Vec<Expr>),
@@ -63,6 +68,9 @@ pub enum Op {
     End(bool),
     Invoke(String, bool, Vec<Expr>),
     Read(String),
+    Chain(Expr, String, bool),
+    Update(String, Vec<String>),
+    LeaveSr,
     Write(String),
     Entry(Option<String>),
     Return,
@@ -156,6 +164,7 @@ impl Kind {
             Self::Int => Value::Small(Compact::ZERO),
             Self::Decimal(_, s) if *s <= 18 => Value::Small(Compact::from_parts(0, *s).unwrap()),
             Self::Decimal(..) => Value::Num(Number::zero()),
+            Self::VarChar(_) => Value::Text(String::new()),
             Self::Char(w) => Value::Text(" ".repeat(*w)),
             Self::Pointer => Value::Proc(String::new()),
             Self::Ind => Value::Flag(false),
@@ -188,6 +197,13 @@ impl Kind {
                 }
                 Ok(Value::Num(Number::new(raw, pow(*s))))
             }
+            (Self::VarChar(w), Value::Text(mut t)) => {
+                if !t.is_ascii() {
+                    return Err("non-ASCII field".into());
+                }
+                t.truncate(*w);
+                Ok(Value::Text(t))
+            }
             (Self::Char(w), Value::Text(mut t)) => {
                 if !t.is_ascii() {
                     return Err("non-ASCII field".into());
@@ -214,6 +230,8 @@ fn binary(op: &str, l: Value, r: Value) -> Res<Value> {
             (Num(a), Num(b)) => a.cmp(b),
             (Text(a), Text(b)) => a.trim_end_matches(' ').cmp(b.trim_end_matches(' ')),
             (Proc(a), Proc(b)) => a.cmp(b),
+            (Flag(a), Text(b)) if matches!(b.as_str(), "0" | "1") => a.cmp(&(b == "1")),
+            (Text(a), Flag(b)) if matches!(a.as_str(), "0" | "1") => (a == "1").cmp(b),
             (Flag(a), Flag(b)) => a.cmp(b),
             _ => return Err("incompatible comparison".into()),
         };
@@ -231,6 +249,10 @@ fn binary(op: &str, l: Value, r: Value) -> Res<Value> {
             "+" => a + b,
             "-" => a - b,
             "*" => a * b,
+            "%REM" if b.is_zero() => return Err("division by zero".into()),
+            "%REM" if a.is_integer() && b.is_integer() => {
+                Number::from_integer(a.to_integer() % b.to_integer())
+            }
             "%DIV" if b.is_zero() => return Err("division by zero".into()),
             "%DIV" if a.is_integer() && b.is_integer() => {
                 Number::from_integer(a.to_integer() / b.to_integer())
@@ -276,6 +298,8 @@ struct Machine<'a> {
     prototypes: Prototypes,
     cursors: Map<String, usize>,
     eof: Map<String, bool>,
+    found: Map<String, bool>,
+    io_error: bool,
     vars: Fields,
     frames: Vec<Frame>,
     report: Report,
@@ -359,6 +383,42 @@ impl Machine<'_> {
         match e {
             Expr::AsText(e) => Ok(Value::Text(self.eval(e)?.render())),
             Expr::Lookup(args) => self.lookup(args),
+            Expr::Trim(e, both) => {
+                let Value::Text(t) = self.eval(e)? else {
+                    return Err("expected text".into());
+                };
+                Ok(Value::Text(
+                    if *both {
+                        t.trim_matches(' ')
+                    } else {
+                        t.trim_end_matches(' ')
+                    }
+                    .into(),
+                ))
+            }
+            Expr::Substring(args) => {
+                let Value::Text(t) = self.eval(&args[0])? else {
+                    return Err("expected text".into());
+                };
+                let start = functions::positive(self.eval(&args[1])?)? - 1;
+                let end = if args.len() == 2 {
+                    t.len()
+                } else {
+                    start
+                        .checked_add(functions::positive(self.eval(&args[2])?)?)
+                        .ok_or("substring bounds")?
+                };
+                Ok(Value::Text(
+                    t.get(start..end).ok_or("substring bounds")?.into(),
+                ))
+            }
+            Expr::Found(file) => Ok(Value::Flag(
+                self.found
+                    .get(file.as_deref().unwrap_or(""))
+                    .copied()
+                    .unwrap_or(false),
+            )),
+            Expr::IoError => Ok(Value::Flag(self.io_error)),
             Expr::Apply(k, args) => self.apply(k, args),
             Expr::Check(args) => self.check(args),
             Expr::Subdt(e, unit) => functions::subdt(&self.eval(e)?.render(), unit),
@@ -404,9 +464,7 @@ impl Machine<'_> {
             Clear(k) => self.reset(k, None)?,
             Iter(to) => return Ok(*to),
             Procedure(k, args) => {
-                if !matches!(self.apply(k, args)?, Value::Unit) {
-                    return Err("discarded function result".into());
-                }
+                self.apply(k, args)?;
             }
             Set(k, Expr::Var(src)) if matches!(self.field(k)?.0, Kind::Record(_)) => {
                 self.reset(k, Some(src))?
@@ -534,8 +592,19 @@ impl Machine<'_> {
                 Until(e) if self.test(e)? => (),
                 _ => return Ok(*to),
             },
+            Chain(key, file, handle) => {
+                let value = self.eval(key)?.render();
+                self.chain(file, value.trim_end_matches(' '), *handle)?
+            }
+            Update(file, cols) => self.output(file, Some(cols))?,
+            LeaveSr => {
+                if self.frames.last().is_none_or(|f| f.locals.is_some()) {
+                    return Err("LEAVESR outside subroutine".into());
+                }
+                return Ok(self.frames.pop().unwrap().resume);
+            }
             Read(k) => self.read(k)?,
-            Write(k) => self.write(k)?,
+            Write(k) => self.output(k, None)?,
             Invoke(k, true, args)
                 if p.routines.get(k).is_some_and(|&(start, is_proc)| {
                     is_proc && matches!(p.body[start].op, Signature(..))
@@ -610,6 +679,8 @@ impl Program {
             prototypes: Map::new(),
             cursors: Map::new(),
             eof: Map::new(),
+            found: Map::new(),
+            io_error: false,
             vars: Map::new(),
             frames: vec![],
             report: Report::default(),

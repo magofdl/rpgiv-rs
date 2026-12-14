@@ -59,8 +59,46 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                 col(50, 63),
             );
             let body = match op.as_str() {
-                "EVAL" | "IF" | "DOW" | "DOU" | "CALLP" if a.is_empty() => {
+                "EVAL" | "IF" | "WHEN" | "DOW" | "DOU" | "CALLP" if a.is_empty() => {
                     format!("{op} {}", col(36, 80))
+                }
+                "TESTN"
+                    if a.is_empty()
+                        && b.is_empty()
+                        && !r.is_empty()
+                        && col(64, 70).is_empty()
+                        && col(73, 80).is_empty() =>
+                {
+                    let hi = col(71, 72);
+                    if hi.len() != 2 || !matches!(hi.parse::<u8>(), Ok(1..=99)) {
+                        return Err("expected numeric indicator".into());
+                    }
+                    format!("*in{hi} = %check('0123456789':{r}) = 0")
+                }
+                "CHAIN"
+                    if !a.is_empty()
+                        && !b.is_empty()
+                        && r.is_empty()
+                        && col(64, 70).is_empty()
+                        && col(75, 80).is_empty() =>
+                {
+                    let (miss, err) = (col(71, 72), col(73, 74));
+                    for id in [miss, err] {
+                        if !id.is_empty()
+                            && (id.len() != 2 || !matches!(id.parse::<u8>(), Ok(1..=99)))
+                        {
+                            return Err("invalid lookup indicators".into());
+                        }
+                    }
+                    let mut stm =
+                        format!("chain{} {a} {b}", if err.is_empty() { "" } else { "(e)" });
+                    if !miss.is_empty() {
+                        stm += &format!("; *in{miss}=not %found({b}) and not %error")
+                    }
+                    if !err.is_empty() {
+                        stm += &format!("; *in{err}=%error")
+                    }
+                    stm
                 }
                 "LOOKUP"
                     if !a.is_empty()
@@ -98,9 +136,11 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                 "MOVE" if a.is_empty() && !r.is_empty() && !b.is_empty() => format!("MOVE {b} {r}"),
                 "Z-ADD" if a.is_empty() && !r.is_empty() => format!("{r} = {b}"),
                 "DSPLY" | "BEGSR" if b.is_empty() && r.is_empty() => format!("{op} {a}"),
-                "EXSR" | "READ" | "WRITE" if a.is_empty() && r.is_empty() => format!("{op} {b}"),
-                "MONITOR" | "ON-ERROR" | "ENDMON" | "LEAVE" | "ENDSR" | "ENDIF" | "ELSE"
-                | "ENDDO" | "RETURN"
+                "EXSR" | "READ" | "WRITE" | "UPDATE" if a.is_empty() && r.is_empty() => {
+                    format!("{op} {b}")
+                }
+                "SELECT" | "ENDSL" | "OTHER" | "LEAVESR" | "MONITOR" | "ON-ERROR" | "ENDMON"
+                | "LEAVE" | "ENDSR" | "ENDIF" | "ELSE" | "ENDDO" | "RETURN"
                     if a.is_empty() && b.is_empty() && r.is_empty() =>
                 {
                     op.clone()

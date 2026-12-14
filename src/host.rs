@@ -8,6 +8,7 @@ pub struct Fixture {
     pub members: Row,
     pub observe: Vec<String>,
     pub dds: Vec<String>,
+    pub indexed: Map<String, Map<String, Row>>,
     pub tables: Map<String, Vec<Row>>,
     pub outputs: Map<String, Vec<String>>,
     pub context: Row,
@@ -19,6 +20,7 @@ pub struct Fixture {
 #[serde(rename_all = "snake_case")]
 pub enum Effect {
     Display(String),
+    Update { file: String, row: Row },
     Write { file: String, row: Row },
     Call { name: String, args: Vec<String> },
     Send(Vec<String>),
@@ -73,7 +75,7 @@ impl Machine<'_> {
         for (k, raw) in row {
             let v = match self.field(k)?.0 {
                 Kind::Pointer => return Err("cannot load pointer".into()),
-                Kind::Char(_) => Value::Text(raw.clone()),
+                Kind::Char(_) | Kind::VarChar(_) => Value::Text(raw.clone()),
                 Kind::Void | Kind::Record(_) => return Err("expected scalar".into()),
                 Kind::Int | Kind::Decimal(..) => decimal(raw)?,
                 Kind::Ind => Value::Flag(match raw.as_str() {
@@ -105,16 +107,41 @@ impl Machine<'_> {
         }
         Ok(())
     }
-    pub(super) fn write(&mut self, k: &str) -> Res<()> {
-        self.permit("WRITE", k)?;
+    pub(super) fn chain(&mut self, file: &str, key: &str, handle: bool) -> Res<()> {
+        let table = self
+            .fixture
+            .indexed
+            .get(file)
+            .ok_or_else(|| format!("missing index {file}"))?;
+        self.io_error = false;
+        if let Err(e) = self.permit("CHAIN", file) {
+            if !handle {
+                return Err(e);
+            }
+            self.io_error = true;
+        }
+        let row = if self.io_error { None } else { table.get(key) };
+        self.found.insert(file.into(), row.is_some());
+        self.found.insert(String::new(), row.is_some());
+        if let Some(row) = row {
+            self.load(row)?
+        }
+        Ok(())
+    }
+    pub(super) fn output(&mut self, k: &str, update: Option<&[String]>) -> Res<()> {
+        self.permit(if update.is_some() { "UPDATE" } else { "WRITE" }, k)?;
         let fields = self
             .fixture
             .outputs
             .get(k)
             .ok_or_else(|| format!("missing output schema {k}"))?;
+        let names = update.filter(|v| !v.is_empty()).unwrap_or(fields);
         let mut row = Row::new();
         self.charge(k.len())?;
-        for name in fields {
+        for name in names {
+            if update.is_some() && !fields.contains(name) {
+                return Err("unknown update field".into());
+            }
             let (t, v) = self.field(name)?;
             let text = match (t, v) {
                 (Kind::Decimal(..), Value::Small(n)) => n.render(true),
@@ -126,9 +153,16 @@ impl Machine<'_> {
                 return Err(format!("duplicate output column {name}"));
             }
         }
-        self.report.effects.push(Effect::Write {
-            file: k.into(),
-            row,
+        self.report.effects.push(if update.is_some() {
+            Effect::Update {
+                file: k.into(),
+                row,
+            }
+        } else {
+            Effect::Write {
+                file: k.into(),
+                row,
+            }
         });
         Ok(())
     }

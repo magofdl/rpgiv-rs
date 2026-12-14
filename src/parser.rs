@@ -107,6 +107,7 @@ impl Tokens {
             "PACKED" | "ZONED" if (1..=63).contains(&p) && scale <= p => {
                 Ok(Kind::Decimal(p, scale))
             }
+            "VARCHAR" if (1..=65535).contains(&p) && scale == 0 => Ok(Kind::VarChar(p as usize)),
             "CHAR" if (1..=65535).contains(&p) && scale == 0 => Ok(Kind::Char(p as usize)),
             _ => Err(format!("unsupported type or size {t}")),
         }
@@ -187,14 +188,49 @@ impl Tokens {
                 }
                 Lookup(args)
             }
-            "%DIV" => {
+            "%SUBST" => {
                 self.get()?;
+                self.need("(")?;
+                let a = self.args()?;
+                if !(2..=3).contains(&a.len()) {
+                    return Err("invalid substring".into());
+                }
+                Substring(a)
+            }
+            "%TRIM" | "%TRIMR" => {
+                let both = self.get()? == "%TRIM";
+                self.need("(")?;
+                let e = self.expr(0)?;
+                self.need(")")?;
+                Trim(Box::new(e), both)
+            }
+            "*ZERO" | "*ZEROS" => {
+                self.get()?;
+                Lit(Value::Small(Compact::ZERO))
+            }
+            "%ERROR" => {
+                self.get()?;
+                IoError
+            }
+            "%FOUND" => {
+                self.get()?;
+                let file = if self.eat("(") {
+                    let f = self.name()?;
+                    self.need(")")?;
+                    Some(f)
+                } else {
+                    None
+                };
+                Found(file)
+            }
+            "%DIV" | "%REM" => {
+                let op = self.get()?;
                 self.need("(")?;
                 let left = self.expr(0)?;
                 self.need(":")?;
                 let right = self.expr(0)?;
                 self.need(")")?;
-                Binary("%DIV".into(), Box::new(left), Box::new(right))
+                Binary(op, Box::new(left), Box::new(right))
             }
             "%CHECK" => {
                 self.get()?;
@@ -349,6 +385,34 @@ impl Tokens {
                 self.need(")")?
             }
             Op::Invoke(k, true, args)
+        } else if self.eat("CHAIN") {
+            let handle = if self.peek() == "("
+                && self.0.get(1).is_some_and(|s| s == "E")
+                && self.0.get(2).is_some_and(|s| s == ")")
+            {
+                self.0.drain(..3);
+                true
+            } else {
+                false
+            };
+            let key = self.expr(0)?;
+            Op::Chain(key, self.name()?, handle)
+        } else if self.eat("UPDATE") {
+            let file = self.name()?;
+            let mut cols = vec![];
+            if self.eat("%FIELDS") {
+                self.need("(")?;
+                loop {
+                    cols.push(self.name()?);
+                    if !self.eat(":") {
+                        break;
+                    }
+                }
+                self.need(")")?
+            }
+            Op::Update(file, cols)
+        } else if self.eat("LEAVESR") {
+            Op::LeaveSr
         } else if self.eat("READ") {
             Op::Read(self.name()?)
         } else if self.eat("WRITE") {
@@ -542,7 +606,7 @@ pub fn parse(src: &str) -> Res<Program> {
                 && raw.get(25..35).is_some_and(|op| {
                     matches!(
                         op.trim().to_ascii_uppercase().as_str(),
-                        "IF" | "EVAL" | "DOW" | "DOU"
+                        "WHEN" | "IF" | "EVAL" | "DOW" | "DOU"
                     )
                 })
             {

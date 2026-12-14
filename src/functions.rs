@@ -51,7 +51,7 @@ impl Machine<'_> {
             return Err(format!("duplicate {k}"));
         }
         self.charge(match t {
-            Kind::Char(w) => *w,
+            Kind::Char(w) | Kind::VarChar(w) => *w,
             _ => 64,
         })?;
         let scope = self
@@ -164,7 +164,11 @@ impl Machine<'_> {
                     frame.constants.push(name.clone())
                 }
                 let value = ty.cast(self.eval(arg)?)?;
-                self.charge(if let Kind::Char(w) = ty { *w } else { 64 })?;
+                self.charge(if let Kind::Char(w) | Kind::VarChar(w) = ty {
+                    *w
+                } else {
+                    64
+                })?;
                 locals.insert(name.clone(), (ty.clone(), value));
             }
         }
