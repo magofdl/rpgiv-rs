@@ -213,6 +213,7 @@ impl Machine<'_> {
         }
         let depth = self.frames.len();
         let mut frame = Frame {
+            procedure: name.clone(),
             unit: p.owners.get(&name).copied().unwrap_or(0),
             resume: p.body.len(),
             locals: Some(Map::new()),
@@ -233,7 +234,7 @@ impl Machine<'_> {
                     let Expr::Var(src) = arg else {
                         return Err("record VALUE requires field".into());
                     };
-                    if &self.field(src)?.0 != ty {
+                    if !self.compatible_fields(&self.field(src)?.0, ty) {
                         return Err("incompatible VALUE record".into());
                     }
                     self.copy_argument(src, name, locals)?;

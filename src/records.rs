@@ -52,7 +52,7 @@ impl Machine<'_> {
         let Expr::Var(k) = expr else {
             return Err("reference requires a field".into());
         };
-        if self.field(k)?.0 != param.kind {
+        if !self.compatible_fields(&self.field(k)?.0, &param.kind) {
             return Err(format!("incompatible reference {k}"));
         }
         let mut t = self.resolve(k).unwrap_or_else(|| {
@@ -99,7 +99,7 @@ impl Machine<'_> {
     pub(super) fn reset(&mut self, k: &str, src: Option<&str>) -> Res<()> {
         let ty = &self.field(k)?.0;
         if let Some(s) = src
-            && &self.field(s)?.0 != ty
+            && !self.compatible_fields(&self.field(s)?.0, ty)
         {
             return Err("incompatible record assignment".into());
         }

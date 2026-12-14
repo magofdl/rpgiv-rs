@@ -1001,10 +1001,10 @@ pub(super) fn link(
             {
                 return Err(bad());
             }
-            File(..) | QualifiedFile(..) | ExternalDs(..) if !stack.is_empty() => {
+            File(..) | QualifiedFile(..) if !stack.is_empty() => {
                 return Err(format!("line {line}: expected global declaration"));
             }
-            Declare(..) | Like(..) | Array(..)
+            Declare(..) | Like(..) | Array(..) | ExternalDs(..)
                 if !(stack.is_empty()
                     || stack.len() == 1 && matches!(body[stack[0]].op, Begin(_, true, _))) =>
             {

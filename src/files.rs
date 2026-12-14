@@ -65,8 +65,17 @@ pub(super) fn prepare(p: &Program, f: &Fixture) -> Res<(Database, Layouts)> {
         }
     }
     let mut budget = 1_000_000usize;
+    let mut procedure = None;
     for s in &p.body {
         let id = match &s.op {
+            Op::Begin(name, true, _) => {
+                procedure = Some(name);
+                continue;
+            }
+            Op::End(true) => {
+                procedure = None;
+                continue;
+            }
             Op::ExternalDs(_, id, ..) => id,
             Op::File(spec) | Op::QualifiedFile(spec) => &spec.name,
             _ => continue,
@@ -93,7 +102,8 @@ pub(super) fn prepare(p: &Program, f: &Fixture) -> Res<(Database, Layouts)> {
                 .iter()
                 .map(|(k, t)| (k.clone(), t.clone(), 0))
                 .collect();
-            if p.templates.contains_key(name) || layouts.insert(name.clone(), fields).is_some() {
+            let key = procedure.map_or_else(|| name.clone(), |proc| format!("@{proc}:{name}"));
+            if p.templates.contains_key(&key) || layouts.insert(key, fields).is_some() {
                 return Err(format!("duplicate template {name}"));
             }
         }

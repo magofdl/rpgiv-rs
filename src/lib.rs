@@ -310,6 +310,7 @@ pub struct Parameter {
 type Prototypes = Map<String, (Kind, String, Vec<Parameter>)>;
 #[derive(Default)]
 struct Frame {
+    procedure: String,
     unit: usize,
     aliases: Map<String, records::Target>,
     prototypes: Prototypes,
@@ -541,7 +542,9 @@ impl Machine<'_> {
         use Op::*;
         let next = pc + 1;
         match &p.body[pc].op {
-            Declare(k, t @ Kind::Record(_), None) => self.declare_record(k, t, 0)?,
+            Declare(k, Kind::Record(layout), None) => {
+                self.declare_record(k, &Kind::Record(self.layout_name(layout)), 0)?
+            }
             Clear(k) => self.reset(k, None)?,
             Iter(to) => return Ok(*to),
             Procedure(k, args) => {
@@ -584,6 +587,7 @@ impl Machine<'_> {
                     return Ok(p.body.len());
                 }
                 self.frames.push(Frame {
+                    procedure: name,
                     resume: p.body.len(),
                     locals: Some(Map::new()),
                     ..Frame::default()
@@ -749,11 +753,12 @@ impl Machine<'_> {
             QualifiedFile(spec) => self.open_file(spec, true)?,
             Receive(a, k) => self.access_into(a, Some(k))?,
             ExternalDs(name, _, qualified, template) => {
+                let layout = self.layout_name(name);
                 if !template {
                     if *qualified {
-                        self.declare_record(name, &Kind::Record(name.clone()), 0)?
+                        self.declare_record(name, &Kind::Record(layout), 0)?
                     } else {
-                        for (k, t, _) in &self.layouts[name] {
+                        for (k, t, _) in &self.layouts[&layout] {
                             self.declare(k.clone(), t, t.init())?
                         }
                     }
@@ -820,6 +825,7 @@ impl Machine<'_> {
                     return Err("call depth limit".into());
                 }
                 self.frames.push(Frame {
+                    procedure: k.clone(),
                     resume: next,
                     locals: proc.then(Map::new),
                     ..Frame::default()

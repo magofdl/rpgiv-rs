@@ -1,6 +1,26 @@
 //! Synthetic fixed-width ASCII interchange. No native IBM packed bytes.
 use super::*;
 impl Machine<'_> {
+    pub(super) fn layout_name(&self, name: &str) -> String {
+        if let Some(frame) = self.frames.last() {
+            let scoped = format!("@{}:{name}", frame.procedure);
+            if self.layouts.contains_key(&scoped) {
+                return scoped;
+            }
+        }
+        name.to_owned()
+    }
+    pub(super) fn compatible_fields(&self, a: &Kind, b: &Kind) -> bool {
+        if a == b {
+            return true;
+        }
+        if let (Kind::Record(x), Kind::Record(y)) = (a, b)
+            && let (Some(left), Some(right)) = (self.layouts.get(x), self.layouts.get(y))
+        {
+            return left == right;
+        }
+        false
+    }
     pub(super) fn in_range(&mut self, k: &str, end: &Expr, down: bool) -> Res<bool> {
         let limit = self.eval(end)?;
         if !matches!(self.field(k)?.0, Kind::Int | Kind::Decimal(_, 0)) {
@@ -45,7 +65,7 @@ impl Machine<'_> {
             return Ok(t.clone());
         }
         let mut path = k.split('.');
-        let mut ty = Kind::Record(path.next().unwrap().into());
+        let mut ty = Kind::Record(self.layout_name(path.next().unwrap()));
         for field in path {
             let Kind::Record(id) = ty else {
                 return Err("LIKE requires a structure".into());

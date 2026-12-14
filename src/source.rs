@@ -132,7 +132,7 @@ pub fn link_modules(main: &str, modules: &[&str], members: &Row) -> Res<Program>
                     continue;
                 }
             }
-            Op::ExternalDs(name, id, q, true) => {
+            Op::ExternalDs(name, id, q, true) if !inside => {
                 if let Some(old) = externals.insert(name.clone(), (id.clone(), *q)) {
                     if old != (id.clone(), *q) {
                         return Err(format!("conflicting template {name}"));

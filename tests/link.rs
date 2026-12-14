@@ -247,3 +247,27 @@ fn rejects_unresolved_symbols_and_hidden_exports() {
     let r = run("dcl-s p pointer(*proc); p=%paddr(absent);");
     assert!(r.error.unwrap().contains("ABSENT"));
 }
+#[test]
+fn local_external_structures() {
+    let mut f = data();
+    f.members.insert(
+        "DDS:PAINT".into(),
+        "     A          R HUE\n     A            COLOR          4A".into(),
+    );
+    let main = "**free\nctl-opt main(start); dcl-proc start; dcl-pi *n; end-pi; dcl-ds row qualified extname('PAINT'); end-ds; row.color='blue'; work(); work(); dsply row.color; end-proc;";
+    let service = "**free\nctl-opt nomain; dcl-proc work export; dcl-pi *n; end-pi; dcl-ds row extname('BINS') qualified; end-ds; dcl-ds save likeds(row); row.qty+=1; save=row; dsply save.qty; end-proc;";
+    let p = link_modules(main, &[service], &f.members).unwrap();
+    let r = p.run(&f);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["1", "1", "blue"]);
+    assert_eq!(r, p.run(&f));
+    assert!(parse("**free\nif *on; dcl-ds row extname('BINS') qualified; end-ds; endif;").is_err());
+}
+#[test]
+fn local_extname_passed_by_reference() {
+    let r = run(
+        "dcl-ds model qualified template extname('BINS'); end-ds; make(); dcl-proc make; dcl-pi *n; end-pi; dcl-ds row qualified extname('BINS'); end-ds; change(row); dsply row.qty; end-proc; dcl-proc change; dcl-pi *n; a likeds(model); end-pi; a.qty=23; end-proc;",
+    );
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["23"]);
+}
