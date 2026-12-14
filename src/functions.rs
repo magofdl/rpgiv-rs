@@ -105,6 +105,14 @@ impl Machine<'_> {
             .last()
             .and_then(|f| f.prototypes.get(k))
             .or_else(|| self.prototypes.get(k));
+        if let Some((_, ptr, params)) = prototype
+            && let Some(name) = ptr.strip_prefix("PGM:")
+        {
+            let name = name.to_owned();
+            let params = params.clone();
+            self.by_ref(&name, args, Some(&params))?;
+            return Ok(Value::Unit);
+        }
         let name = if let Some((_, ptr, _)) = prototype {
             let Value::Proc(name) = &self.field(ptr)?.1 else {
                 return Err("expected procedure pointer".into());

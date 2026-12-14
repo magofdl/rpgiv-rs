@@ -3,6 +3,16 @@
 use super::*;
 
 pub fn parse_dds(source: &str) -> Res<(String, Vec<(String, Kind)>)> {
+    let fmt = schema(source)?;
+    Ok((fmt.name, fmt.fields))
+}
+pub(super) struct Format {
+    pub name: String,
+    pub fields: Vec<(String, Kind)>,
+    pub keys: Vec<String>,
+}
+pub(super) fn schema(source: &str) -> Res<Format> {
+    let mut keys = vec![];
     if !source.is_ascii() || source.len() > 1_000_000 {
         return Err("expected ASCII DDS <= 1 MB".into());
     }
@@ -35,7 +45,14 @@ pub fn parse_dds(source: &str) -> Res<(String, Vec<(String, Kind)>)> {
             "R" if record.is_none() && line[29..].trim().is_empty() => {
                 record = Some(name.to_owned())
             }
-            " " if record.is_some() && seen.insert(name.to_owned()) => {
+            "K" if keys.len() < 32
+                && seen.contains(name)
+                && line[29..].trim().is_empty()
+                && !keys.iter().any(|k| k == name) =>
+            {
+                keys.push(name.to_owned())
+            }
+            " " if keys.is_empty() && record.is_some() && seen.insert(name.to_owned()) => {
                 let n = line[29..34].trim().parse::<u32>().map_err(|_| bad())?;
                 let dec = line[35..37].trim();
                 let ty = match &line[34..35] {
@@ -59,5 +76,9 @@ pub fn parse_dds(source: &str) -> Res<(String, Vec<(String, Kind)>)> {
     if fields.is_empty() {
         return Err("missing DDS fields".into());
     }
-    Ok((record.ok_or("missing record")?, fields))
+    Ok(Format {
+        name: record.ok_or("missing record")?,
+        fields,
+        keys,
+    })
 }

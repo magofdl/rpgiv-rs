@@ -81,9 +81,7 @@ impl Machine<'_> {
         self.declare(k.to_owned(), t, t.init())?;
         if let Kind::Record(layout) = t {
             let fields = self
-                .program
-                .templates
-                .get(layout)
+                .layout(layout)
                 .ok_or_else(|| format!("unknown template {layout}"))?;
             for (name, ty, n) in fields {
                 let path = format!("{k}.{name}");
@@ -106,7 +104,7 @@ impl Machine<'_> {
             return Err("incompatible record assignment".into());
         }
         if let Kind::Record(layout) = ty {
-            let fields = &self.program.templates[layout];
+            let fields = self.layout(layout).ok_or("unknown template")?;
             for (name, _, n) in fields {
                 for idx in 1..=(*n).max(1) {
                     let suffix = if *n == 0 {

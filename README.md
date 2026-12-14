@@ -42,9 +42,9 @@ La dependencia local se llama `rpgiv-rs` y el módulo es `rpgiv_rs`. Se puede de
 | --- | --- |
 | `observe` | Campos globales cuyo valor final se compara además de los efectos. Por ejemplo, `["TOTAL"]`. Si falta un campo, la CLI rechaza la comparación. |
 | `members` | Texto de miembros para `/COPY` e `/INCLUDE` por clave en mayúsculas, sin abrir archivos desde el fuente. En la biblioteca se usa `parse_with_members`. Se permiten 16 niveles. La línea del diagnóstico corresponde al texto expandido. |
-| `dds` | Lista de textos DDS. Cada uno define un formato físico R y campos globales A, P o S sin palabras clave. Se admite tipo implícito según decimales. Los destinos de escritura siguen requiriendo `outputs`. |
+| `dds` | Lista de textos DDS con un formato R, campos A, P o S y claves K ascendentes opcionales. Los formatos sin referencia explícita crean campos globales. Se admite tipo implícito según decimales. Los destinos de escritura siguen requiriendo `outputs`. |
 | `entry` | Procedimiento local sin argumentos a invocar en un módulo `NOMAIN`. |
-| `tables` | `READ stock` asigna la fila siguiente a campos declarados. Todas las filas deben tener las mismas claves. Al agotarse conserva los campos y activa `%EOF(stock)`. Consultar antes del primer READ da error. |
+| `tables` | `READ stock` asigna la fila siguiente a campos declarados. Todas las filas deben tener las mismas claves. Al agotarse conserva los campos y activa `%EOF(stock)`. Sin declaración de archivo, consultar antes del primer READ da error. |
 | `outputs` | Lista de campos por destino. Cada `WRITE invoice` captura sus valores actuales con ancho y escala. No modifica las tablas de entrada. |
 | `calls` | Cada `CALLP rate(item)` registra argumentos por valor y asigna la misma fila de respuesta configurada para RATE. Una respuesta vacía se expresa con `{}`. |
 | `context`, `date` | La extensión `%CTX('channel')` consulta una clave exacta. `%DATE()` devuelve el texto configurado sin consultar el reloj ni validar calendarios. |
@@ -58,20 +58,61 @@ La dependencia local se llama `rpgiv-rs` y el módulo es `rpgiv_rs`. Se puede de
 - `DCL-S`, `INZ(expresión)`, `PACKED(p:s)`, `ZONED(p:s)`, `CHAR(n)`, `IND`. Precisión entre 1 y 63 y escala entre 0 y la precisión. Operaciones racionales exactas, truncamiento hacia cero al asignar y error por desbordamiento o división por cero. DSPLY y argumentos numéricos se muestran con hasta 63 fracciones decimales sin ceros finales. CHAR admite 1 a 65535 bytes ASCII, rellena a la derecha con espacios y trunca el extremo derecho.
 - Asignación con `EVAL` opcional, paréntesis, `+ - * /`, concatenación con `+`, `= <> < > <= >=`, `NOT AND OR` con cortocircuito. Comparación de texto por orden de bytes ignorando espacios finales. `*IN01` a `*IN99` y `*INLR` comienzan en `*OFF`. LR es un indicador ordinario en este modelo.
 - `IF/ELSE/ENDIF`, `SELECT/WHEN/OTHER/ENDSL`, `%DIV` con enteros, `DOW/ENDDO`, `DOU/ENDDO`, `EXSR` con `BEGSR/ENDSR` global, `CALLP nombre()` con `DCL-PROC/END-PROC` sin parámetros ni valor de retorno. Cada procedimiento tiene locales nuevos y acceso a globales. `RETURN` termina el programa o el procedimiento. Se rechaza RETURN en subrutinas y EXSR dentro de procedimientos.
-- En fijo se ignoran las posiciones 1 a 5. La 6 contiene D o C y un asterisco en 7 indica comentario. D admite nombre 7–21, S en 24–25, longitud 33–39, tipo A/P/S/N en 40, decimales 41–42 e inicialización desde 44. C admite factor 1 en 12–25, operación 26–35, factor 2 en 36–49 y resultado 50–63. Las expresiones extendidas usan 36–80. Véanse [fijo](examples/fixed.rpgle) y [mixto](examples/mixed.rpgle).
+- En fijo se ignoran las posiciones 1 a 5. La 6 identifica F, D o C y un asterisco en 7 indica comentario. D admite nombre 7–21, S en 24–25, longitud 33–39, tipo A/P/S/N en 40, decimales 41–42 e inicialización desde 44. C admite factor 1 en 12–25, operación 26–35, factor 2 en 36–49 y resultado 50–63. Las expresiones extendidas usan 36–80. Véanse [fijo](examples/fixed.rpgle) y [mixto](examples/mixed.rpgle).
 - Indicadores con EVAL fijo, LEAVE, MONITOR con un ON-ERROR general para división por cero, desbordamiento decimal e índice fuera de rango. MOVE admite texto a la derecha y enteros hacia un destino numérico a cero.
 - Estructuras sin superposición, subcampos fijos no cualificados, `DCL-DS` con `QUALIFIED` opcional, DIM de una dimensión desde 1, %CHECK y %SUBDT para días, meses o años de una fecha ISO.
 - Procedimientos locales con `DCL-PI *N` con o sin retorno escalar. Se admiten parámetros escalares VALUE y CONST, referencias mutables a campos y referencias a estructuras con protección CONST. Los punteros de procedimiento locales usan %PADDR y EXTPROC con comprobación de firma. Se admiten MAIN y NOMAIN, EXPORT y opciones de diagnóstico básicas sin efectos de compilación.
 - Plantillas `DCL-DS ... QUALIFIED TEMPLATE`, `LIKEDS` anidado, copia y CLEAR de estructuras del mismo tipo, %LOOKUP sobre matrices escalares, %CHAR, asignación mediante %SUBST, INT(10), ITER, ELSEIF y +=. Ejemplos en [pruebas de estructuras](tests/records.rs). Se usa una representación lógica de campos, sin superposición física, alias de elementos indexados ni serialización del registro a bytes.
-- SQL limitado a `VALUES expresión INTO :campo` en libre o bloque fijo. La expresión usa la semántica del intérprete RPG. No hay motor Db2.
+- SQL admite `VALUES expresión INTO :campo` y cursores simples en libre o bloque fijo. La expresión usa la semántica del intérprete RPG. No hay motor Db2.
 - Operaciones C implementadas en fijo — EVAL, ADD, SUB, MULT, DIV, Z-ADD, DSPLY, IF, ELSE, ENDIF, DOW, DOU, ENDDO, BEGSR, EXSR, ENDSR, CALLP, READ, WRITE y RETURN. También se admite MOVEL entre campos de texto, continuaciones de expresiones en columnas 36–80, un indicador de condición en 9–11 para operaciones simples y LOOKUP de igualdad con índice variable y resultado en columnas 75–76. La búsqueda del subconjunto probado comienza en el primer elemento. La prueba de columnas y guardas se encuentra en [cards.rs](tests/cards.rs).
 
 - En fijo también se admiten SELECT, WHEN, OTHER, ENDSL, LEAVESR y TESTN con indicador de dígitos en 71–72. En libre se admiten VARCHAR ASCII sin relleno, %TRIM, %TRIMR, lectura con %SUBST y %REM para enteros.
-- CHAIN busca una clave simple en `indexed` por archivo, sin espacios finales. %FOUND admite el nombre de archivo opcional. CHAIN(E) expone la denegación mediante %ERROR. En fijo los indicadores de ausencia y error ocupan 71–72 y 73–74. UPDATE emite un efecto con las columnas de `outputs` o el subconjunto de %FIELDS. El índice de entrada es inmutable. No se simulan persistencia, bloqueo, claves compuestas ni transacciones. Hay ejemplos de datos y errores en [dispatch.rs](tests/dispatch.rs).
+- Sin declaración de archivo, CHAIN busca una clave simple en `indexed` por archivo, sin espacios finales. %FOUND admite el nombre de archivo opcional. CHAIN(E) expone la denegación mediante %ERROR. En fijo los indicadores de ausencia y error ocupan 71–72 y 73–74. UPDATE emite un efecto con las columnas de `outputs` o el subconjunto de %FIELDS. El índice de entrada es inmutable. Para claves compuestas se usa la modalidad con declaración de archivo descrita abajo. Hay ejemplos de datos y errores en [dispatch.rs](tests/dispatch.rs).
+
+## Miembros, archivos y llamadas simuladas
+
+Los [ejemplos fijo](examples/keyed-fixed.rpgle) y [libre](examples/keyed.rpgle) comparten [un escenario JSON](examples/keyed.json). Con las dependencias ya descargadas se pueden ejecutar sin red.
+
+```sh
+cargo run --offline --locked -- diff examples/keyed-fixed.rpgle examples/keyed.rpgle examples/keyed.json
+cargo run --offline --locked -- run examples/cursor.rpgle examples/keyed.json
+cargo test --offline --locked --test data
+```
+
+El primer comando devuelve igualdad, muestra 1, actualiza la cantidad de 7 a 8, vuelve a leer 8 y retrocede hasta la cantidad 19. El [programa de cursor](examples/cursor.rpgle) recibe 7, 19 y 33, muestra 42 tras cada llamada y finalmente muestra 100 al agotar las filas.
+
+### Suministrar miembros y formatos
+
+- En `members`, la clave exacta `LAB/QRPGLESRC,KEYS` corresponde a `/copy LAB/QRPGLESRC,KEYS`. El valor es el texto fuente que se inserta en esa posición. Se aceptan nombres entre comillas simples o dobles, sin espacios, y miembros anidados. El nombre se convierte a mayúsculas. No hay búsqueda en disco ni resolución por sufijo. El miembro hereda el modo de la fuente que lo incluye. La expansión admite 16 niveles, 2 000 000 bytes de trabajo y 1 000 000 bytes de salida.
+- Para un formato cuyo nombre R coincide con el archivo se puede usar la lista `dds`. Para distinguir archivo y formato se usa el texto DDS bajo `members["DDS:BINS"]`, donde BINS es el archivo y BINREC es el formato. Usar una sola definición por identificador. El analizador DDS espera A en 6, R o K en 17 y nombre en 19–28. Los campos llevan longitud en 30–34, tipo en 35 y decimales en 36–37. Las K van después de los campos y su orden define la clave, con un máximo de 32 componentes distintos.
+- `dcl-ds model extname('BINS') qualified template; end-ds;` define el diseño sin crear variables. `dcl-ds item likeds(model);` crea campos como `item.qty`. Sin TEMPLATE se crea la instancia al declarar y sin QUALIFIED los campos quedan en el ámbito global. Los esquemas se resuelven al ejecutar. La función pública `parse_dds` conserva su resultado de nombre y campos.
+- En Rust se deserializa el JSON a `Fixture`, se llama a `parse_with_members(source, &fixture.members)` y después a `program.run(&fixture)`. La CLI hace ambos pasos. Las firmas y el informe se conservan. Quien inspeccione el AST con patrones exhaustivos debe contemplar las variantes nuevas en `Op` y `Expr`.
+
+### Acceso por clave
+
+`dcl-f bins keyed usage(*update);` abre `tables.BINS` con campos globales DDS. Se admite entrada por defecto, `*INPUT`, `*UPDATE` y `*INPUT:*UPDATE`. La F fija admite nombre 7–16, I o U en 17, E en 22, K opcional en 34 y DISK desde 36. Cada fila debe contener exactamente las columnas del formato. Los archivos con clave requieren orden ascendente según tipos DDS, con duplicados permitidos. La validación consume un paso por fila y la búsqueda binaria consume un paso por iteración. Los archivos y los campos globales deben tener nombres inequívocos.
+
+| Operación | Resultado en este modelo |
+| --- | --- |
+| `SETLL ('A':2) bins` | Posiciona antes de la primera clave mayor o igual. `%EQUAL` indica si el último SETLL halló igualdad. |
+| `SETGT 'A' bins` | Salta todas las claves del prefijo A. Los dos posicionamientos admiten `*LOVAL` y `*HIVAL` para los extremos. |
+| `READ`, `READP`, `READE` | La posición separa la fila anterior de la siguiente. READP retrocede y READ avanza. READE conserva la primera fila distinta para otro READ. Al fallar la lectura, `%EOF` se activa y se conservan los campos. |
+| `CHAIN(N) ('A':2) bins` | Carga la primera coincidencia y deja la posición después de ella. El extensor N impide actualizar esa lectura. `%FOUND` indica éxito. |
+| `UPDATE binrec %fields(qty)` | Requiere una lectura actualizable vigente. Registra las columnas seleccionadas o la fila completa si se omite %FIELDS. El cambio se ve en lecturas posteriores del mismo archivo en esa ejecución. Consume la lectura y rechaza cambios de clave. |
+
+Las búsquedas aceptan prefijos, listas entre paréntesis separadas por dos puntos, `%KDS(item:2)` para los primeros dos subcampos escalares o `KLIST` con `KFLD` consecutivos en fijo. En fijo, los resultados de SETLL usan 71–72 para ausencia, 73–74 para error y 75–76 para igualdad. Las lecturas usan 75–76 para fin. `%FOUND`, `%EOF` y `%EQUAL` admiten nombre de archivo opcional. El extensor E expone denegaciones mediante `%ERROR`, y UPDATE(E) también permite detectar falta de lectura actualizable. Los errores de esquema, tipo y límites detienen la ejecución. Ejemplos de denegación en `deny` son `CHAIN:BINS`, `READ:BINS`, `UPDATE:BINREC` y `UPDATE:BINS`.
+
+### Cursores y referencias
+
+En libre o tarjetas `C/EXEC SQL`, `C+`, `C/END-EXEC`, se admite `DECLARE c CURSOR FOR SELECT area, qty FROM bins`, `OPEN c`, `FETCH c INTO :a, :n` y `CLOSE c`. Cada cursor lee las filas originales de `tables` en orden, independientemente de las posiciones o cambios RPG. SQLCODE vale 0 tras el éxito y 100 en fin de datos, conservando los destinos. Reabrir reinicia la posición. Las denegaciones `OPEN:C`, `READ:BINS`, `FETCH:C` y `CLOSE:C`, una apertura doble o usar un cursor cerrado producen errores. No hay filtros, joins, ordenación, nulos ni transacciones.
+
+En fijo se admite CALL o CALLB con nombre estático y hasta 32 PARM consecutivos en la columna de resultado. En libre se admite un prototipo `DCL-PR ... EXTPGM('ADJUST')` con parámetros escalares por referencia y CONST. El doble `"calls":{"ADJUST":{"$2":"42"}}` registra los argumentos de entrada y escribe 42 en el segundo campo. Los parámetros omitidos conservan su valor. El simulador rechaza posiciones inexistentes, escrituras sobre CONST, tipos incompatibles y llamadas denegadas con `CALL:ADJUST`. Los dobles CALLP sin prototipo conservan las respuestas por nombre de campo. No hay enlace a servicios reales, parámetros VALUE externos ni estructuras completas como argumentos externos.
+
+Las [pruebas de datos](tests/data.rs) cubren diferencias entre fuentes, mutaciones, miembros anidados, formatos, archivos independientes, duplicados, errores, permisos, límites, reapertura SQL y referencias reenviadas. El modelo de archivos carece de bloqueo concurrente, persistencia, claves descendentes y formatos múltiples por archivo. Los efectos parciales de UPDATE contienen solo las columnas solicitadas. Para distinguir dos actualizaciones con idénticos valores parciales se puede observar también la clave o volver a leer los registros.
 
 ### Límites frente a IBM i
 
-Es un modelo parcial sin validación de conformidad contra un sistema IBM i. No implementa ciclo RPG, EBCDIC/CCSID, representación física packed/zoned, reglas completas de precisión intermedia, archivos externos reales, F-spec, DDS con claves o referencias, cursores SQL, matrices multidimensionales ni enlace binario de procedimientos externos. Los esquemas JSON sustituyen las definiciones de archivos. La gramática rechaza operaciones y diseños desconocidos. Tipos, campos y destinos de llamada se verifican al ejecutar cada ruta, por lo que una rama sin recorrer puede ocultar errores.
+Es un modelo parcial sin validación de conformidad contra un sistema IBM i. No implementa ciclo RPG, EBCDIC/CCSID, representación física packed/zoned, reglas completas de precisión intermedia, archivos externos reales, DDS con referencias, SQL general, matrices multidimensionales ni enlace binario de procedimientos externos. Los esquemas JSON sustituyen las definiciones de archivos. La gramática rechaza operaciones y diseños desconocidos. Tipos, campos y destinos de llamada se verifican al ejecutar cada ruta, por lo que una rama sin recorrer puede ocultar errores.
 
 Se aceptan instrucciones ASCII y comentarios libres UTF-8 en fuentes de hasta 1 000 000 bytes y 128 tokens por sentencia. La ejecución admite 100 000 pasos por defecto, 32 marcos de llamada (8 al evaluar funciones con retorno) y un presupuesto acumulado de 8 MiB para declaraciones y contenido de efectos. El presupuesto contabiliza 64 bytes por declaración no textual y el ancho para CHAR. No mide la memoria total del proceso, el JSON ni el tiempo de CPU. La CLI carga los archivos completos. Utilizar entradas de confianza.
 
@@ -85,7 +126,8 @@ Quien inspeccione el AST desde Rust debe contemplar la nueva variante `Value::Sm
 
 1. [fixed.rs](src/fixed.rs) normaliza columnas admitidas. [parser.rs](src/parser.rs) tokeniza, aplica precedencia y enlaza bloques y rutinas antes de ejecutar.
 2. [lib.rs](src/lib.rs) expone el AST mediante `Program::statements()`. La máquina recorre instrucciones con saltos resueltos, pila explícita y conversiones en el destino.
-3. [host.rs](src/host.rs) concentra escenarios, permisos y efectos. [main.rs](src/main.rs) adapta archivos, JSON y códigos de salida.
+3. [files.rs](src/files.rs) resuelve esquemas y mantiene posiciones y cambios por ejecución. [sql.rs](src/sql.rs) controla los cursores.
+4. [host.rs](src/host.rs) concentra escenarios, permisos y efectos. [main.rs](src/main.rs) adapta archivos, JSON y códigos de salida.
 
 Para añadir una operación, definir su variante de AST, reconocer los operandos y resolver su ejecución en la máquina. Si toca el entorno, modelar el dato en Fixture, comprobar permisos y registrar el efecto en orden. Añadir un caso con salida esperada independiente, una mutación que deba diferir y una prueba de rechazo para variantes pendientes.
 

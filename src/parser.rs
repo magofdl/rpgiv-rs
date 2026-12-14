@@ -140,12 +140,16 @@ impl Tokens {
             "*ON" | "*OFF" => Lit(Value::Flag(self.get()? == "*ON")),
             s if s.starts_with('\'') => Lit(Value::Text(self.get()?[1..].into())),
             s if s.starts_with(|c: char| c.is_ascii_digit()) => Lit(decimal(&self.get()?)?),
-            "%EOF" => {
-                self.get()?;
-                self.need("(")?;
-                let k = self.name()?;
-                self.need(")")?;
-                Eof(k)
+            "%EOF" | "%EQUAL" => {
+                let equal = self.get()? == "%EQUAL";
+                let k = if self.eat("(") {
+                    let k = self.name()?;
+                    self.need(")")?;
+                    k
+                } else {
+                    String::new()
+                };
+                if equal { Equal(k) } else { Eof(k) }
             }
             "%DATE" => {
                 self.get()?;
@@ -305,12 +309,13 @@ impl Tokens {
             };
             Op::Declare(k, t, v)
         } else if self.eat("EXEC") {
-            self.need("SQL")?;
-            self.need("VALUES")?;
-            let expr = self.expr(0)?;
-            self.need("INTO")?;
-            self.need(":")?;
-            Op::Set(self.name()?, expr)
+            self.sql()?
+        } else if self.eat("DCL-F") {
+            self.file_spec()?
+        } else if self.eat("CALL") || self.eat("CALLB") {
+            let k = self.literal_name()?;
+            let args = if self.eat("(") { self.args()? } else { vec![] };
+            Op::ExternalCall(k, args)
         } else if self.eat("MOVEL") {
             let src = self.expr(0)?;
             Op::MoveLeft(self.name()?, src)
@@ -385,19 +390,19 @@ impl Tokens {
                 self.need(")")?
             }
             Op::Invoke(k, true, args)
-        } else if self.eat("CHAIN") {
-            let handle = if self.peek() == "("
-                && self.0.get(1).is_some_and(|s| s == "E")
-                && self.0.get(2).is_some_and(|s| s == ")")
-            {
-                self.0.drain(..3);
+        } else if matches!(
+            self.peek(),
+            "CHAIN" | "SETLL" | "SETGT" | "READ" | "READE" | "READP"
+        ) {
+            self.access()?
+        } else if self.eat("UPDATE") {
+            let handle = if self.eat("(") {
+                self.need("E")?;
+                self.need(")")?;
                 true
             } else {
                 false
             };
-            let key = self.expr(0)?;
-            Op::Chain(key, self.name()?, handle)
-        } else if self.eat("UPDATE") {
             let file = self.name()?;
             let mut cols = vec![];
             if self.eat("%FIELDS") {
@@ -410,11 +415,13 @@ impl Tokens {
                 }
                 self.need(")")?
             }
-            Op::Update(file, cols)
+            if handle {
+                Op::UpdateHandled(file, cols)
+            } else {
+                Op::Update(file, cols)
+            }
         } else if self.eat("LEAVESR") {
             Op::LeaveSr
-        } else if self.eat("READ") {
-            Op::Read(self.name()?)
         } else if self.eat("WRITE") {
             Op::Write(self.name()?)
         } else if self.eat("DSPLY") {
@@ -480,6 +487,8 @@ fn lex(line: &str) -> Res<Vec<String>> {
                         matches!(
                             x.as_str(),
                             "(" | "="
+                                | "SETLL"
+                                | "SETGT"
                                 | "EVAL"
                                 | "DCL-PI"
                                 | "RETURN"
@@ -539,7 +548,7 @@ pub fn parse(src: &str) -> Res<Program> {
     if src.len() > 1_000_000 {
         return Err("expected source <= 1 MB".into());
     }
-    let mut body = vec![];
+    let mut body: Block = vec![];
     let mut buf = VecDeque::new();
 
     let full = src
@@ -551,6 +560,8 @@ pub fn parse(src: &str) -> Res<Program> {
     let mut selections = Vec::new();
     let mut chains: Vec<usize> = vec![];
     let mut decl = Declarations::default();
+    let mut lists = Map::<String, Vec<Expr>>::new();
+    let mut active = None::<String>;
     let mut in_ds = false;
     let mut sql = None::<String>;
     let mut lines = src.lines().enumerate().peekable();
@@ -640,6 +651,44 @@ pub fn parse(src: &str) -> Res<Program> {
             }
             if tok == ";" {
                 let mut tokens = Tokens(std::mem::take(&mut buf));
+                if decl.block.is_none() && tokens.eat("KLIST") {
+                    let name = tokens.name()?;
+                    if !tokens.0.is_empty() || lists.insert(name.clone(), vec![]).is_some() {
+                        return Err("invalid KLIST".into());
+                    }
+                    active = Some(name);
+                    continue;
+                }
+                if decl.block.is_none() && tokens.eat("KFLD") {
+                    let name = active.as_ref().ok_or("orphan KFLD")?;
+                    let keys = lists.get_mut(name).unwrap();
+                    if keys.len() >= 32 {
+                        return Err("KLIST limit".into());
+                    }
+                    keys.push(Expr::Var(tokens.field_name()?));
+                    if !tokens.0.is_empty() {
+                        return Err("invalid KFLD".into());
+                    }
+                    continue;
+                }
+                active = None;
+                if decl.block.is_none() && tokens.eat("PARM") {
+                    let Some(Statement {
+                        op: Op::ExternalCall(_, args),
+                        ..
+                    }) = body.last_mut()
+                    else {
+                        return Err("orphan PARM".into());
+                    };
+                    if args.len() >= 32 {
+                        return Err("PARM limit".into());
+                    }
+                    args.push(Expr::Var(tokens.field_name()?));
+                    if !tokens.0.is_empty() {
+                        return Err("invalid PARM".into());
+                    }
+                    continue;
+                }
                 if decl.block.is_none()
                     && lower_select(&mut tokens, &mut selections, &mut body, line)?
                 {
@@ -681,7 +730,14 @@ pub fn parse(src: &str) -> Res<Program> {
                     .map_err(|e| format!("line {line}: {e}"))?
                 {
                     if entry.is_some()
-                        && !matches!(op, Op::Declare(..) | Op::Array(..) | Op::Prototype(..))
+                        && !matches!(
+                            op,
+                            Op::Declare(..)
+                                | Op::Array(..)
+                                | Op::Prototype(..)
+                                | Op::File(..)
+                                | Op::ExternalDs(..)
+                        )
                     {
                         if !matches!(op, Op::Begin(_, true, _)) {
                             return Err(format!("line {line}: expected procedure"));
@@ -718,6 +774,33 @@ pub fn parse(src: &str) -> Res<Program> {
     }
     if entry.is_some() {
         return Err("missing module procedures".into());
+    }
+    if lists.values().any(Vec::is_empty) {
+        return Err("empty KLIST".into());
+    }
+    let mut expanded = 100_000usize;
+    for stmt in &mut body {
+        if let Op::Chain(Expr::Var(k), file, handle) = &stmt.op
+            && lists.contains_key(k)
+        {
+            stmt.op = Op::Access(Access {
+                op: "CHAIN".into(),
+                file: file.clone(),
+                handle: *handle,
+                keys: vec![Expr::Var(k.clone())],
+                special: None,
+                no_lock: false,
+            });
+        }
+        if let Op::Access(a) = &mut stmt.op
+            && let [Expr::Var(k)] = a.keys.as_slice()
+            && let Some(keys) = lists.get(k)
+        {
+            expanded = expanded
+                .checked_sub(keys.len())
+                .ok_or("KLIST expansion limit")?;
+            a.keys = keys.clone();
+        }
     }
     link(body, decl.templates)
 }
@@ -782,6 +865,9 @@ fn link(mut body: Block, templates: Layouts) -> Res<Program> {
             {
                 return Err(bad());
             }
+            File(..) | ExternalDs(..) if !stack.is_empty() => {
+                return Err(format!("line {line}: expected global declaration"));
+            }
             Declare(..) | Array(..)
                 if !(stack.is_empty()
                     || stack.len() == 1 && matches!(body[stack[0]].op, Begin(_, true, _))) =>
@@ -816,6 +902,7 @@ fn link(mut body: Block, templates: Layouts) -> Res<Program> {
 }
 
 enum Declaration {
+    ExternalEnd,
     Structure(Option<String>),
     Template(String, Vec<(String, Kind, u32)>),
     Interface(Kind, Vec<Parameter>),
@@ -825,11 +912,16 @@ enum Declaration {
 struct Declarations {
     block: Option<Declaration>,
     templates: Layouts,
+    external: std::collections::BTreeSet<String>,
 }
 impl Declarations {
     fn statement(&mut self, mut t: Tokens) -> Res<Option<Op>> {
         use Declaration::*;
         let op = match self.block.take() {
+            Some(ExternalEnd) => {
+                t.need("END-DS")?;
+                None
+            }
             Some(Structure(prefix)) => {
                 if t.eat("END-DS") {
                     None
@@ -852,6 +944,7 @@ impl Declarations {
                     let kind = t.kind()?;
                     if let Kind::Record(parent) = &kind
                         && !self.templates.contains_key(parent)
+                        && !self.external.contains(parent)
                     {
                         return Err("unknown template".into());
                     }
@@ -884,7 +977,11 @@ impl Declarations {
                 if t.eat("END-PR") {
                     Some(Op::Prototype(k, kind, ptr, params))
                 } else {
-                    params.push(t.parameter()?);
+                    let param = t.parameter()?;
+                    if ptr.starts_with("PGM:") && param.mode == Mode::Value {
+                        return Err("EXTPGM VALUE unsupported".into());
+                    }
+                    params.push(param);
                     self.block = Some(Prototype(k, kind, ptr, params));
                     None
                 }
@@ -896,6 +993,32 @@ impl Declarations {
                     t.eat("INZ");
                     Some(Op::Declare(name, ty, None))
                 } else {
+                    if t.0.iter().any(|x| x == "EXTNAME") {
+                        let mut qualified = false;
+                        let mut template = false;
+                        let mut external = None;
+                        while !t.0.is_empty() {
+                            if !qualified && t.eat("QUALIFIED") {
+                                qualified = true
+                            } else if !template && t.eat("TEMPLATE") {
+                                template = true
+                            } else if external.is_none() && t.eat("EXTNAME") {
+                                t.need("(")?;
+                                external = Some(t.literal_name()?);
+                                t.need(")")?
+                            } else {
+                                return Err(format!("unsupported EXTNAME keyword {}", t.peek()));
+                            }
+                        }
+                        self.external.insert(name.clone());
+                        self.block = Some(ExternalEnd);
+                        return Ok(Some(Op::ExternalDs(
+                            name,
+                            external.ok_or("missing EXTNAME")?,
+                            qualified,
+                            template,
+                        )));
+                    }
                     let qualified = t.eat("QUALIFIED");
                     self.block = Some(if qualified && t.eat("TEMPLATE") {
                         Template(name, vec![])
@@ -919,6 +1042,20 @@ impl Declarations {
             }
             None if t.eat("DCL-PR") => {
                 let name = t.name()?;
+                if t.eat("EXTPGM") {
+                    let target = if t.eat("(") {
+                        let target = t.literal_name()?;
+                        t.need(")")?;
+                        target
+                    } else {
+                        name.clone()
+                    };
+                    if !t.0.is_empty() {
+                        return Err("unsupported EXTPGM keyword".into());
+                    }
+                    self.block = Some(Prototype(name, Kind::Void, format!("PGM:{target}"), vec![]));
+                    return Ok(None);
+                }
                 let kind = if t.peek() == "EXTPROC" {
                     Kind::Void
                 } else {
@@ -1027,4 +1164,158 @@ fn lower_select(
         return Err(bad());
     }
     Ok(true)
+}
+
+impl Tokens {
+    fn literal_name(&mut self) -> Res<String> {
+        if self.peek().starts_with('\'') {
+            let k = self.get()?[1..].to_ascii_uppercase();
+            if k.is_empty() {
+                return Err("empty external name".into());
+            }
+            Ok(k)
+        } else {
+            self.name()
+        }
+    }
+    fn file_spec(&mut self) -> Res<Op> {
+        let name = self.name()?;
+        let mut keyed = false;
+        let mut usage = false;
+        let mut update = false;
+        while !self.0.is_empty() {
+            if !keyed && self.eat("KEYED") {
+                keyed = true
+            } else if !usage && self.eat("USAGE") {
+                usage = true;
+                self.need("(")?;
+                if self.eat("*INPUT") {
+                    if self.eat(":") {
+                        self.need("*UPDATE")?;
+                        update = true
+                    }
+                } else {
+                    self.need("*UPDATE")?;
+                    update = true
+                }
+                self.need(")")?
+            } else {
+                return Err(format!("unsupported file keyword {}", self.peek()));
+            }
+        }
+        Ok(Op::File(FileSpec {
+            name,
+            keyed,
+            update,
+        }))
+    }
+    fn access(&mut self) -> Res<Op> {
+        let op = self.get()?;
+        let mut no_lock = false;
+        let mut handle = false;
+        if self.peek() == "("
+            && self.0.get(2).is_some_and(|v| v == ")")
+            && self
+                .0
+                .get(1)
+                .is_some_and(|s| matches!(s.as_str(), "N" | "E" | "NE" | "EN"))
+        {
+            self.get()?;
+            let flags = self.get()?;
+            self.need(")")?;
+            no_lock = flags.contains('N');
+            handle = flags.contains('E');
+            if no_lock && op.starts_with("SET") {
+                return Err("unsupported extender".into());
+            }
+        }
+        let special = if op.starts_with("SET") && self.eat("*LOVAL") {
+            Some(Search::Low)
+        } else if op.starts_with("SET") && self.eat("*HIVAL") {
+            Some(Search::High)
+        } else if !matches!(op.as_str(), "READ" | "READP") && self.eat("%KDS") {
+            self.need("(")?;
+            let k = self.field_name()?;
+            let n = if self.eat(":") {
+                Some(self.size()? as usize)
+            } else {
+                None
+            };
+            self.need(")")?;
+            Some(Search::Structure(k, n))
+        } else {
+            None
+        };
+        let keys = if special.is_some() || matches!(op.as_str(), "READ" | "READP") {
+            vec![]
+        } else if self.eat("(") {
+            let keys = self.args()?;
+            if keys.is_empty() {
+                return Err("empty key".into());
+            }
+            keys
+        } else {
+            vec![self.expr(0)?]
+        };
+        let file = self.name()?;
+        if op == "CHAIN" && !no_lock && keys.len() == 1 {
+            return Ok(Op::Chain(keys.into_iter().next().unwrap(), file, handle));
+        }
+        if op == "READ" && !no_lock && !handle {
+            return Ok(Op::Read(file));
+        }
+        Ok(Op::Access(Access {
+            op,
+            file,
+            keys,
+            special,
+            handle,
+            no_lock,
+        }))
+    }
+    fn sql(&mut self) -> Res<Op> {
+        self.need("SQL")?;
+        if self.eat("VALUES") {
+            let expr = self.expr(0)?;
+            self.need("INTO")?;
+            self.need(":")?;
+            return Ok(Op::Set(self.field_name()?, expr));
+        }
+        let stmt = if self.eat("DECLARE") {
+            let name = self.name()?;
+            self.need("CURSOR")?;
+            self.need("FOR")?;
+            self.need("SELECT")?;
+            let mut cols = vec![self.name()?];
+            while self.eat(",") {
+                cols.push(self.name()?)
+            }
+            self.need("FROM")?;
+            Sql::Declare(name, self.name()?, cols)
+        } else if self.eat("OPEN") {
+            Sql::Open(self.name()?)
+        } else if self.eat("FETCH") {
+            if self.eat("NEXT") {
+                self.need("FROM")?;
+            } else {
+                self.eat("FROM");
+            }
+            let name = self.name()?;
+            self.need("INTO")?;
+            let mut targets = vec![];
+            loop {
+                self.need(":")?;
+                targets.push(self.field_name()?);
+                if !self.eat(",") {
+                    break;
+                }
+            }
+            Sql::Fetch(name, targets)
+        } else if self.eat("CLOSE") {
+            Sql::Close(self.name()?)
+        } else {
+            return Err("unsupported SQL".into());
+        };
+        Ok(Op::Sql(stmt))
+    }
 }

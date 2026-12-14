@@ -1,0 +1,31 @@
+{
+  "members": {
+    "LAB/QRPGLESRC,KEYS": "/include 'LAB/QRPGLESRC,ZONE'\ndcl-s slot packed(3) inz(2);",
+    "LAB/QRPGLESRC,ZONE": "dcl-s zone char(1) inz('A');",
+    "DDS:BINS": "     A          R BINREC\n     A            AREA           1A\n     A            NUM            3P 0\n     A            QTY            5P 0\n     A          K AREA\n     A          K NUM"
+  },
+  "tables": {
+    "BINS": [
+      {
+        "AREA": "A",
+        "NUM": "2",
+        "QTY": "7"
+      },
+      {
+        "AREA": "A",
+        "NUM": "10",
+        "QTY": "19"
+      },
+      {
+        "AREA": "B",
+        "NUM": "1",
+        "QTY": "33"
+      }
+    ]
+  },
+  "calls": {
+    "ADJUST": {
+      "$2": "42"
+    }
+  }
+}

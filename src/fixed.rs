@@ -19,6 +19,26 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
         *in_ds = false
     }
     match col(6, 6).to_ascii_uppercase().as_str() {
+        "F" if !col(7, 16).is_empty()
+            && col(18, 21).is_empty()
+            && col(22, 22).eq_ignore_ascii_case("E")
+            && col(23, 33).is_empty()
+            && col(35, 35).is_empty()
+            && col(36, 42).eq_ignore_ascii_case("DISK")
+            && col(43, 80).is_empty() =>
+        {
+            let usage = match col(17, 17).to_ascii_uppercase().as_str() {
+                "I" => "*input",
+                "U" => "*update",
+                _ => return Err("unsupported F usage".into()),
+            };
+            let keyed = match col(34, 34).to_ascii_uppercase().as_str() {
+                "K" => "keyed",
+                "" => "",
+                _ => return Err("unsupported F organization".into()),
+            };
+            Ok(format!("dcl-f {} {keyed} usage({usage});", col(7, 16)))
+        }
         "H" if col(7, 80).eq_ignore_ascii_case("DEBUG(*YES)")
             || col(7, 80).eq_ignore_ascii_case("DEBUG(*NO)") =>
         {
@@ -75,7 +95,7 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                     }
                     format!("*in{hi} = %check('0123456789':{r}) = 0")
                 }
-                "CHAIN"
+                "CHAIN" | "CHAIN(N)" | "CHAIN(E)" | "CHAIN(NE)"
                     if !a.is_empty()
                         && !b.is_empty()
                         && r.is_empty()
@@ -90,8 +110,16 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                             return Err("invalid lookup indicators".into());
                         }
                     }
-                    let mut stm =
-                        format!("chain{} {a} {b}", if err.is_empty() { "" } else { "(e)" });
+                    let ext = match (
+                        matches!(op.as_str(), "CHAIN(N)" | "CHAIN(NE)"),
+                        !err.is_empty() || op.contains('E'),
+                    ) {
+                        (true, true) => "(ne)",
+                        (true, false) => "(n)",
+                        (false, true) => "(e)",
+                        _ => "",
+                    };
+                    let mut stm = format!("chain{ext} {a} {b}");
                     if !miss.is_empty() {
                         stm += &format!("; *in{miss}=not %found({b}) and not %error")
                     }
@@ -118,6 +146,40 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                         "{index} = %lookup({a}:{array}:{index}); *in{ind} = {index} <> 0; if not *in{ind}; {index} = 1; endif"
                     )
                 }
+                "SETLL" | "SETGT" | "READE" | "READP" | "READ"
+                    if r.is_empty()
+                        && !b.is_empty()
+                        && col(64, 70).is_empty()
+                        && col(77, 80).is_empty() =>
+                {
+                    let (hi, lo, eq) = (col(71, 72), col(73, 74), col(75, 76));
+                    for ind in [hi, lo, eq] {
+                        if !ind.is_empty()
+                            && (ind.len() != 2 || !matches!(ind.parse::<u8>(), Ok(1..=99)))
+                        {
+                            return Err("invalid I/O indicator".into());
+                        }
+                    }
+                    let seek = op.starts_with("SET");
+                    if (a.is_empty() != matches!(op.as_str(), "READ" | "READP"))
+                        || (!seek && !hi.is_empty())
+                        || (op == "SETGT" && !eq.is_empty())
+                    {
+                        return Err("unsupported I/O operands".into());
+                    }
+                    let mut stmt =
+                        format!("{op}{} {a} {b}", if lo.is_empty() { "" } else { "(e)" });
+                    if !hi.is_empty() {
+                        stmt += &format!("; *in{hi}=not %found({b}) and not %error")
+                    }
+                    if !lo.is_empty() {
+                        stmt += &format!("; *in{lo}=%error")
+                    }
+                    if !eq.is_empty() {
+                        stmt += &format!("; *in{eq}=%{}({b})", if seek { "equal" } else { "eof" })
+                    }
+                    stmt
+                }
                 _ if !col(64, 80).is_empty() => {
                     return Err("unsupported result attributes/indicators".into());
                 }
@@ -136,7 +198,14 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                 "MOVE" if a.is_empty() && !r.is_empty() && !b.is_empty() => format!("MOVE {b} {r}"),
                 "Z-ADD" if a.is_empty() && !r.is_empty() => format!("{r} = {b}"),
                 "DSPLY" | "BEGSR" if b.is_empty() && r.is_empty() => format!("{op} {a}"),
-                "EXSR" | "READ" | "WRITE" | "UPDATE" if a.is_empty() && r.is_empty() => {
+                "CALL" | "CALLB" if a.is_empty() && !b.is_empty() && r.is_empty() => {
+                    format!("{op} {b}")
+                }
+                "KLIST" if !a.is_empty() && b.is_empty() && r.is_empty() => format!("klist {a}"),
+                "KFLD" | "PARM" if a.is_empty() && b.is_empty() && !r.is_empty() => {
+                    format!("{op} {r}")
+                }
+                "EXSR" | "WRITE" | "UPDATE" | "UPDATE(E)" if a.is_empty() && r.is_empty() => {
                     format!("{op} {b}")
                 }
                 "SELECT" | "ENDSL" | "OTHER" | "LEAVESR" | "MONITOR" | "ON-ERROR" | "ENDMON"

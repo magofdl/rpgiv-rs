@@ -8,9 +8,13 @@ mod compact;
 pub use compact::Compact;
 mod dds;
 pub use dds::parse_dds;
+mod files;
 mod fixed;
 mod host;
+mod sql;
+pub use files::{Access, FileSpec, Search};
 pub use host::*;
+pub use sql::Sql;
 mod parser;
 mod records;
 pub use parser::parse;
@@ -40,6 +44,7 @@ pub enum Expr {
     Lit(Value),
     Var(String),
     Eof(String),
+    Equal(String),
     Found(Option<String>),
     IoError,
     Substring(Vec<Expr>),
@@ -68,8 +73,14 @@ pub enum Op {
     End(bool),
     Invoke(String, bool, Vec<Expr>),
     Read(String),
+    File(FileSpec),
+    ExternalDs(String, String, bool, bool),
+    Access(Access),
+    Sql(Sql),
+    ExternalCall(String, Vec<Expr>),
     Chain(Expr, String, bool),
     Update(String, Vec<String>),
+    UpdateHandled(String, Vec<String>),
     LeaveSr,
     Write(String),
     Entry(Option<String>),
@@ -295,6 +306,9 @@ struct Machine<'a> {
     fixture: &'a Fixture,
     program: &'a Program,
     remaining: usize,
+    db: files::Database,
+    sql: sql::Cursors,
+    layouts: &'a Layouts,
     prototypes: Prototypes,
     cursors: Map<String, usize>,
     eof: Map<String, bool>,
@@ -422,6 +436,7 @@ impl Machine<'_> {
             Expr::Apply(k, args) => self.apply(k, args),
             Expr::Check(args) => self.check(args),
             Expr::Subdt(e, unit) => functions::subdt(&self.eval(e)?.render(), unit),
+            Expr::Equal(k) => Ok(Value::Flag(self.db.equal.get(k).copied().unwrap_or(false))),
             Expr::Eof(k) => {
                 Ok(Value::Flag(*self.eof.get(k).ok_or_else(|| {
                     format!("READ required before %EOF({k})")
@@ -592,19 +607,46 @@ impl Machine<'_> {
                 Until(e) if self.test(e)? => (),
                 _ => return Ok(*to),
             },
+            File(spec) => self.open_file(spec)?,
+            ExternalDs(name, _, qualified, template) => {
+                if !template {
+                    if *qualified {
+                        self.declare_record(name, &Kind::Record(name.clone()), 0)?
+                    } else {
+                        for (k, t, _) in &self.layouts[name] {
+                            self.declare(k.clone(), t, t.init())?
+                        }
+                    }
+                }
+            }
+            Access(a) => self.access(a)?,
+            Sql(s) => self.sql_step(s)?,
+            ExternalCall(k, args) => self.by_ref(k, args, None)?,
+            Chain(key, file, handle) if self.db.files.contains_key(file) => {
+                self.access(&files::Access {
+                    op: "CHAIN".into(),
+                    file: file.clone(),
+                    keys: vec![key.clone()],
+                    special: None,
+                    handle: *handle,
+                    no_lock: false,
+                })?
+            }
             Chain(key, file, handle) => {
                 let value = self.eval(key)?.render();
                 self.chain(file, value.trim_end_matches(' '), *handle)?
             }
-            Update(file, cols) => self.output(file, Some(cols))?,
+            UpdateHandled(file, cols) => self.update(file, cols, true)?,
+            Update(file, cols) => self.update(file, cols, false)?,
             LeaveSr => {
                 if self.frames.last().is_none_or(|f| f.locals.is_some()) {
                     return Err("LEAVESR outside subroutine".into());
                 }
                 return Ok(self.frames.pop().unwrap().resume);
             }
+            Read(k) if self.db.files.contains_key(k) => self.access(&files::Access::read(k))?,
             Read(k) => self.read(k)?,
-            Write(k) => self.output(k, None)?,
+            Write(k) => self.write(k)?,
             Invoke(k, true, args)
                 if p.routines.get(k).is_some_and(|&(start, is_proc)| {
                     is_proc && matches!(p.body[start].op, Signature(..))
@@ -672,7 +714,19 @@ impl Program {
         self.run_with_limit(fixture, 100_000)
     }
     pub fn run_with_limit(&self, fixture: &Fixture, limit: usize) -> Report {
+        let (db, layouts) = match files::prepare(self, fixture) {
+            Ok(v) => v,
+            Err(e) => {
+                return Report {
+                    error: Some(e),
+                    ..Default::default()
+                };
+            }
+        };
         let mut m = Machine {
+            db,
+            layouts: &layouts,
+            sql: Default::default(),
             fixture,
             program: self,
             remaining: limit,
@@ -686,17 +740,9 @@ impl Program {
             report: Report::default(),
             bytes: 0,
         };
-        for schema in &fixture.dds {
-            let loaded = parse_dds(schema).and_then(|(_, fields)| {
-                for (k, t) in fields {
-                    m.declare(k, &t, t.init())?
-                }
-                Ok(())
-            });
-            if let Err(e) = loaded {
-                m.report.error = Some(e);
-                return m.report;
-            }
+        if let Err(e) = m.global_fields() {
+            m.report.error = Some(e);
+            return m.report;
         }
         let mut pc = 0;
         loop {

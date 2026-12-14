@@ -63,7 +63,7 @@ impl Report {
     }
 }
 impl Machine<'_> {
-    fn permit(&self, action: &str, k: &str) -> Res<()> {
+    pub(super) fn permit(&self, action: &str, k: &str) -> Res<()> {
         let request = format!("{action}:{k}");
         if self.fixture.deny.contains(&request) {
             Err(format!("permission denied {request}"))
@@ -71,19 +71,24 @@ impl Machine<'_> {
             Ok(())
         }
     }
-    fn load(&mut self, row: &Row) -> Res<()> {
+    pub(super) fn convert(&self, k: &str, raw: &str) -> Res<Value> {
+        let (t, _) = self.field(k)?;
+        let v = match t {
+            Kind::Pointer => return Err("cannot load pointer".into()),
+            Kind::Char(_) | Kind::VarChar(_) => Value::Text(raw.to_owned()),
+            Kind::Void | Kind::Record(_) => return Err("expected scalar".into()),
+            Kind::Int | Kind::Decimal(..) => decimal(raw)?,
+            Kind::Ind => Value::Flag(match raw {
+                "1" => true,
+                "0" => false,
+                _ => return Err(format!("invalid indicator {k}")),
+            }),
+        };
+        t.cast(v)
+    }
+    pub(super) fn load(&mut self, row: &Row) -> Res<()> {
         for (k, raw) in row {
-            let v = match self.field(k)?.0 {
-                Kind::Pointer => return Err("cannot load pointer".into()),
-                Kind::Char(_) | Kind::VarChar(_) => Value::Text(raw.clone()),
-                Kind::Void | Kind::Record(_) => return Err("expected scalar".into()),
-                Kind::Int | Kind::Decimal(..) => decimal(raw)?,
-                Kind::Ind => Value::Flag(match raw.as_str() {
-                    "1" => true,
-                    "0" => false,
-                    _ => return Err(format!("invalid indicator {k}")),
-                }),
-            };
+            let v = self.convert(k, raw)?;
             self.assign(k, v)?
         }
         Ok(())
@@ -98,6 +103,7 @@ impl Machine<'_> {
         let index = self.cursors.entry(k.into()).or_default();
         let row = rows.get(*index);
         self.eof.insert(k.into(), row.is_none());
+        self.eof.insert(String::new(), row.is_none());
         if let Some(row) = row {
             if row.keys().ne(rows[0].keys()) {
                 return Err(format!("inconsistent columns {k}"));
@@ -128,6 +134,15 @@ impl Machine<'_> {
         }
         Ok(())
     }
+    pub(super) fn formatted(&self, name: &str) -> Res<String> {
+        let (t, v) = self.field(name)?;
+        let text = match (t, v) {
+            (Kind::Decimal(..), Value::Small(n)) => n.render(true),
+            (Kind::Decimal(_, s), Value::Num(n)) => format_num(n, *s),
+            _ => v.render(),
+        };
+        Ok(text)
+    }
     pub(super) fn output(&mut self, k: &str, update: Option<&[String]>) -> Res<()> {
         self.permit(if update.is_some() { "UPDATE" } else { "WRITE" }, k)?;
         let fields = self
@@ -142,12 +157,7 @@ impl Machine<'_> {
             if update.is_some() && !fields.contains(name) {
                 return Err("unknown update field".into());
             }
-            let (t, v) = self.field(name)?;
-            let text = match (t, v) {
-                (Kind::Decimal(..), Value::Small(n)) => n.render(true),
-                (Kind::Decimal(_, s), Value::Num(n)) => format_num(n, *s),
-                _ => v.render(),
-            };
+            let text = self.formatted(name)?;
             self.charge(name.len() + text.len())?;
             if row.insert(name.clone(), text).is_some() {
                 return Err(format!("duplicate output column {name}"));
@@ -189,6 +199,61 @@ impl Machine<'_> {
             });
             self.load(response)?
         }
+        Ok(())
+    }
+}
+
+impl Machine<'_> {
+    pub(super) fn by_ref(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        params: Option<&[Parameter]>,
+    ) -> Res<()> {
+        self.permit("CALL", name)?;
+        if params.is_some_and(|p| p.len() != args.len()) {
+            return Err("wrong argument count".into());
+        }
+        let response = self
+            .fixture
+            .calls
+            .get(name)
+            .ok_or_else(|| format!("unknown external call {name}"))?;
+        let mut inputs = vec![];
+        let mut changes = vec![];
+        for (i, e) in args.iter().enumerate() {
+            let Expr::Var(k) = e else {
+                return Err("reference requires a field".into());
+            };
+            let t = &self.field(k)?.0;
+            if matches!(t, Kind::Record(_) | Kind::Pointer | Kind::Void) {
+                return Err("expected scalar reference".into());
+            }
+            let param = params.map(|p| &p[i]);
+            if let Some(p) = param {
+                self.reference(e, p)?;
+            }
+            let v = self.formatted(k)?;
+            self.charge(v.len())?;
+            inputs.push(v);
+            if let Some(raw) = response.get(&format!("${}", i + 1)) {
+                if param.is_some_and(|p| p.mode == Mode::Const) {
+                    return Err("assignment to CONST reference".into());
+                }
+                changes.push((k, self.convert(k, raw)?))
+            }
+        }
+        if changes.len() != response.len() {
+            return Err("invalid positional response".into());
+        }
+        self.charge(name.len())?;
+        for (k, v) in changes {
+            self.assign(k, v)?
+        }
+        self.report.effects.push(Effect::Call {
+            name: name.into(),
+            args: inputs,
+        });
         Ok(())
     }
 }
