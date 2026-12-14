@@ -3,6 +3,7 @@ use super::*;
 #[derive(Debug)]
 pub enum Sql {
     Declare(String, String, Vec<String>),
+    Filtered(String, String, Vec<String>, String, String),
     Open(String),
     Fetch(String, Vec<String>),
     Close(String),
@@ -11,13 +12,15 @@ pub(super) struct Cursor {
     table: String,
     columns: Vec<String>,
     position: Option<usize>,
+    filter: Option<(String, String)>,
+    bound: Option<Value>,
 }
 pub(super) type Cursors = Map<String, Cursor>;
 impl Machine<'_> {
     pub(super) fn sql_step(&mut self, stmt: &Sql) -> Res<()> {
         use Sql::*;
         let code = match stmt {
-            Declare(name, table, cols) => {
+            Declare(name, table, cols) | Filtered(name, table, cols, ..) => {
                 self.charge(
                     name.len() + table.len() + cols.iter().map(String::len).sum::<usize>(),
                 )?;
@@ -29,6 +32,11 @@ impl Machine<'_> {
                             table: table.clone(),
                             columns: cols.clone(),
                             position: None,
+                            bound: None,
+                            filter: match stmt {
+                                Filtered(_, _, _, col, k) => Some((col.clone(), k.clone())),
+                                _ => None,
+                            },
                         },
                     )
                     .is_some()
@@ -55,7 +63,14 @@ impl Machine<'_> {
                 if !self.fixture.tables.contains_key(table) {
                     return Err(format!("missing table {table}"));
                 }
-                self.sql.get_mut(name).unwrap().position = Some(0);
+                let bound = if let Some((_, k)) = &self.sql[name].filter {
+                    Some(self.field(k)?.1.clone())
+                } else {
+                    None
+                };
+                let cursor = self.sql.get_mut(name).unwrap();
+                cursor.bound = bound;
+                cursor.position = Some(0);
                 0
             }
             Fetch(name, targets) => {
@@ -64,10 +79,29 @@ impl Machine<'_> {
                     table,
                     columns: cols,
                     position: pos,
+                    filter,
+                    bound,
                 } = self.sql.get(name).ok_or("unknown cursor")?;
-                let index = pos.ok_or("cursor not open")?;
+                let mut index = pos.ok_or("cursor not open")?;
                 if cols.len() != targets.len() {
                     return Err("FETCH arity".into());
+                }
+                if let (Some((column, _)), Some(value)) = (filter, bound) {
+                    while let Some(row) = self.fixture.tables[table].get(index) {
+                        self.remaining = self.remaining.checked_sub(1).ok_or("step limit")?;
+                        let raw = row
+                            .get(column)
+                            .ok_or_else(|| format!("missing SQL column {column}"))?;
+                        let actual = match value {
+                            Value::Text(_) => Value::Text(raw.clone()),
+                            Value::Small(_) | Value::Num(_) => decimal(raw)?,
+                            _ => return Err("unsupported SQL parameter".into()),
+                        };
+                        if matches!(binary("=", actual, value.clone())?, Value::Flag(true)) {
+                            break;
+                        }
+                        index += 1
+                    }
                 }
                 if let Some(row) = self.fixture.tables[table].get(index) {
                     let mut values = vec![];
@@ -86,6 +120,7 @@ impl Machine<'_> {
                     self.sql.get_mut(name).unwrap().position = Some(index + 1);
                     0
                 } else {
+                    self.sql.get_mut(name).unwrap().position = Some(index);
                     100
                 }
             }

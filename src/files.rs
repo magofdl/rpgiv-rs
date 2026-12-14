@@ -44,6 +44,7 @@ pub(super) struct Database {
     aliases: Map<String, String>,
 }
 pub(super) struct File {
+    prefix: String,
     keys: Vec<String>,
     columns: Vec<String>,
     update: bool,
@@ -67,7 +68,7 @@ pub(super) fn prepare(p: &Program, f: &Fixture) -> Res<(Database, Layouts)> {
     for s in &p.body {
         let id = match &s.op {
             Op::ExternalDs(_, id, ..) => id,
-            Op::File(spec) => &spec.name,
+            Op::File(spec) | Op::QualifiedFile(spec) => &spec.name,
             _ => continue,
         };
         if let Some(text) = f.members.get(&format!("DDS:{id}"))
@@ -131,12 +132,17 @@ impl<'a> Machine<'a> {
             .get(name)
             .or_else(|| self.program.templates.get(name))
     }
-    fn row_key(&self, keys: &[String], row: &Row) -> Res<Vec<Value>> {
+    fn row_key(&self, prefix: &str, keys: &[String], row: &Row) -> Res<Vec<Value>> {
         keys.iter()
-            .map(|k| self.convert(k, row.get(k).ok_or("missing key field")?))
+            .map(|k| {
+                self.convert(
+                    &format!("{prefix}{k}"),
+                    row.get(k).ok_or("missing key field")?,
+                )
+            })
             .collect()
     }
-    pub(super) fn open_file(&mut self, spec: &FileSpec) -> Res<()> {
+    pub(super) fn open_file(&mut self, spec: &FileSpec, qualified: bool) -> Res<()> {
         let k = &spec.name;
         let fmt = &self.db.formats[k];
         let keys = if spec.keyed {
@@ -147,7 +153,12 @@ impl<'a> Machine<'a> {
         } else {
             vec![]
         };
-        let record = fmt.name.clone();
+        let prefix = if qualified {
+            format!("{k}.")
+        } else {
+            String::new()
+        };
+        let record = format!("{prefix}{}", fmt.name);
         let fields = fmt.fields.clone();
         let columns: Vec<_> = fields.iter().map(|(n, _)| n.clone()).collect();
         if self.db.files.contains_key(k)
@@ -158,7 +169,7 @@ impl<'a> Machine<'a> {
             return Err("ambiguous file or format".into());
         }
         for (n, t) in fields {
-            self.declare(n, &t, t.init())?
+            self.declare(format!("{prefix}{n}"), &t, t.init())?
         }
         let rows = self
             .fixture
@@ -171,7 +182,7 @@ impl<'a> Machine<'a> {
             if row.len() != columns.len() || columns.iter().any(|c| !row.contains_key(c)) {
                 return Err(format!("inconsistent columns {k}"));
             }
-            let key = self.row_key(&keys, row)?;
+            let key = self.row_key(&prefix, &keys, row)?;
             if let Some(prev) = last
                 && compare(&prev, &key)?.is_gt()
             {
@@ -182,6 +193,7 @@ impl<'a> Machine<'a> {
         self.db.files.insert(
             k.clone(),
             File {
+                prefix,
                 keys,
                 columns,
                 update: spec.update,
@@ -218,18 +230,43 @@ impl<'a> Machine<'a> {
         }
     }
     pub(super) fn access(&mut self, a: &Access) -> Res<()> {
-        let k = &a.file;
+        self.access_into(a, None)
+    }
+    pub(super) fn access_into(&mut self, a: &Access, receiver: Option<&str>) -> Res<()> {
+        let name = self
+            .db
+            .aliases
+            .get(&a.file)
+            .cloned()
+            .unwrap_or_else(|| a.file.clone());
+        let k = &name;
         self.io_error = false;
         let Some(file) = self.db.files.get_mut(k) else {
-            if a.op == "CHAIN" && a.keys.len() == 1 {
+            if receiver.is_none() && a.op == "CHAIN" && a.keys.len() == 1 {
                 let v = self.eval(&a.keys[0])?.render();
                 return self.chain(k, v.trim_end(), a.handle);
             }
             return Err(format!("undeclared file {k}"));
         };
         file.current = None;
+        let prefix = file.prefix.clone();
         let keys = file.keys.clone();
         let mut pos = file.position;
+        if let Some(dest) = receiver {
+            let Kind::Record(id) = &self.field(dest)?.0 else {
+                return Err("expected record receiver".into());
+            };
+            let layout = self.layout(id).ok_or("unknown receiver layout")?;
+            let schema = &self.db.formats[k].fields;
+            if layout.len() != schema.len()
+                || layout
+                    .iter()
+                    .zip(schema)
+                    .any(|((n, t, d), (col, ty))| n != col || t != ty || *d != 0)
+            {
+                return Err("incompatible record receiver".into());
+            }
+        }
         let target = self.search_values(a)?;
         if target.len() > keys.len()
             || (target.is_empty()
@@ -239,7 +276,11 @@ impl<'a> Machine<'a> {
             return Err("invalid key arity".into());
         }
         for (name, v) in keys.iter().zip(&target) {
-            binary("=", self.field(name)?.0.init(), v.clone())?;
+            binary(
+                "=",
+                self.field(&format!("{prefix}{name}"))?.0.init(),
+                v.clone(),
+            )?;
         }
         let rows = &self.fixture.tables[k];
         let op = a.op.as_str();
@@ -266,7 +307,7 @@ impl<'a> Machine<'a> {
             while lo < hi {
                 self.tick()?;
                 let mid = lo + (hi - lo) / 2;
-                let cmp = compare(&self.row_key(&keys, &rows[mid])?, &target)?;
+                let cmp = compare(&self.row_key(&prefix, &keys, &rows[mid])?, &target)?;
                 if cmp.is_lt() || op == "SETGT" && cmp.is_eq() {
                     lo = mid + 1
                 } else {
@@ -274,8 +315,8 @@ impl<'a> Machine<'a> {
                 }
             }
             pos = lo;
-            equal =
-                pos < rows.len() && compare(&self.row_key(&keys, &rows[pos])?, &target)?.is_eq();
+            equal = pos < rows.len()
+                && compare(&self.row_key(&prefix, &keys, &rows[pos])?, &target)?.is_eq();
         }
         let mut idx = None;
         let (found, eof) = match op {
@@ -297,7 +338,7 @@ impl<'a> Machine<'a> {
             "READ" | "READE" => {
                 if pos < rows.len()
                     && (op == "READ"
-                        || compare(&self.row_key(&keys, &rows[pos])?, &target)?.is_eq())
+                        || compare(&self.row_key(&prefix, &keys, &rows[pos])?, &target)?.is_eq())
                 {
                     idx = Some(pos);
                     pos += 1
@@ -307,17 +348,21 @@ impl<'a> Machine<'a> {
             _ => return Err("unsupported file operation".into()),
         };
         if let Some(i) = idx {
-            if let Some(changes) = self.db.files[k].changes.get(&i) {
-                let mut row = rows[i].clone();
-                row.extend(changes.clone());
-                self.load(&row)?
-            } else {
-                self.load(&rows[i])?
+            let dest = receiver.map(|r| format!("{r}.")).unwrap_or(prefix);
+            let mut row = Row::new();
+            for (col, raw) in &rows[i] {
+                let value = self.db.files[k]
+                    .changes
+                    .get(&i)
+                    .and_then(|v| v.get(col))
+                    .unwrap_or(raw);
+                row.insert(format!("{dest}{col}"), value.clone());
             }
+            self.load(&row)?
         }
         let file = self.db.files.get_mut(k).unwrap();
         file.position = pos;
-        if file.update && !a.no_lock {
+        if file.update && !a.no_lock && receiver.is_none() {
             file.current = idx
         }
         self.flags(k, found, eof, (op == "SETLL").then_some(equal));
@@ -354,6 +399,7 @@ impl<'a> Machine<'a> {
             }
             return self.output(name, Some(cols));
         };
+        let prefix = file.prefix.clone();
         let names = if cols.is_empty() {
             file.columns.clone()
         } else {
@@ -377,13 +423,14 @@ impl<'a> Machine<'a> {
         self.charge(name.len())?;
         let mut row = Row::new();
         for n in names {
-            let v = self.formatted(&n)?;
+            let path = format!("{prefix}{n}");
+            let v = self.formatted(&path)?;
             if self.db.files[&k].keys.contains(&n)
                 && !matches!(
                     binary(
                         "=",
-                        self.convert(&n, &self.fixture.tables[&k][idx][&n])?,
-                        self.field(&n)?.1.clone()
+                        self.convert(&path, &self.fixture.tables[&k][idx][&n])?,
+                        self.field(&path)?.1.clone()
                     )?,
                     Value::Flag(true)
                 )

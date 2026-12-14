@@ -92,6 +92,68 @@ impl Machine<'_> {
         self.field(&key).map_err(|_| "array index out of bounds")?;
         Ok(key)
     }
+    pub(super) fn validate_signature(
+        &self,
+        name: &str,
+        ty: &Kind,
+        formal: &[Parameter],
+    ) -> Res<()> {
+        let Some(&(start, true)) = self.program.routines.get(name) else {
+            return Err(format!("unresolved procedure {name}"));
+        };
+        let (ret, params) = match &self.program.body[start].op {
+            Op::Signature(ret, params) => (ret, params.as_slice()),
+            _ => (&Kind::Void, &[][..]),
+        };
+        if ty != ret
+            || formal.len() != params.len()
+            || formal
+                .iter()
+                .zip(params)
+                .any(|(x, y)| x.kind != y.kind || x.mode != y.mode)
+        {
+            return Err(format!("incompatible prototype {name}"));
+        }
+        Ok(())
+    }
+    pub(super) fn private_symbol(&self, k: &str) -> Option<String> {
+        let unit = self.frames.last()?.unit;
+        if unit == 0 {
+            return None;
+        }
+        let name = format!("#{unit}:{k}");
+        self.program.owners.contains_key(&name).then_some(name)
+    }
+    pub(super) fn address(&self, k: &str) -> Res<Value> {
+        let proto = self
+            .frames
+            .last()
+            .and_then(|f| f.prototypes.get(k))
+            .or_else(|| self.prototypes.get(k));
+        let private = self.private_symbol(k);
+        let symbol = match proto {
+            Some((_, ptr, _)) if ptr.starts_with("SYM:") => &ptr[4..],
+            Some((_, ptr, _)) => {
+                let Value::Proc(name) = &self.field(ptr)?.1 else {
+                    return Err("expected procedure pointer".into());
+                };
+                name
+            }
+            None => private.as_deref().unwrap_or(k),
+        };
+        if let Some((ty, _, params)) = proto {
+            self.validate_signature(symbol, ty, params)?
+        }
+        if !self
+            .program
+            .routines
+            .get(symbol)
+            .is_some_and(|(_, proc)| *proc)
+        {
+            return Err(format!("unresolved procedure {symbol}"));
+        }
+        Ok(Value::Proc(symbol.into()))
+    }
     pub(super) fn apply(&mut self, k: &str, args: &[Expr]) -> Res<Value> {
         if self.field(&format!("{k}(1)")).is_ok() {
             let [index] = args else {
@@ -110,42 +172,48 @@ impl Machine<'_> {
         {
             let name = name.to_owned();
             let params = params.clone();
-            self.by_ref(&name, args, Some(&params))?;
+            self.by_ref(&name, args, Some(&params), &Kind::Void)?;
             return Ok(Value::Unit);
         }
-        let name = if let Some((_, ptr, _)) = prototype {
+        let name = if let Some((_, ptr, _)) = prototype
+            && let Some(symbol) = ptr.strip_prefix("SYM:")
+        {
+            symbol.to_owned()
+        } else if let Some((_, ptr, _)) = prototype {
             let Value::Proc(name) = &self.field(ptr)?.1 else {
                 return Err("expected procedure pointer".into());
             };
             name.clone()
         } else {
-            k.to_owned()
+            self.private_symbol(k).unwrap_or_else(|| k.to_owned())
         };
         let p = self.program;
         let Some(&(start, true)) = p.routines.get(&name) else {
+            if let Some((ret, target, params)) = prototype
+                && target.starts_with("SYM:")
+                && self.fixture.calls.contains_key(&name)
+            {
+                let (ret, params) = (ret.clone(), params.clone());
+                return self.by_ref(&name, args, Some(&params), &ret);
+            }
             return Err(format!("unknown function {name}"));
         };
-        let Op::Signature(ret, params) = &p.body[start].op else {
-            return Err("missing interface".into());
+        let (ret, params, offset) = match &p.body[start].op {
+            Op::Signature(ret, params) => (ret, params.as_slice(), 1),
+            _ => (&Kind::Void, &[][..], 0),
         };
         if args.len() != params.len() {
             return Err("wrong argument count".into());
         }
-        if self.frames.len() >= 8 {
+        if self.frames.len() >= 16 {
             return Err("function depth limit".into());
         }
-        if let Some((ty, _, formal)) = prototype
-            && (ty != ret
-                || formal.len() != params.len()
-                || formal
-                    .iter()
-                    .zip(params)
-                    .any(|(x, y)| x.kind != y.kind || x.mode != y.mode))
-        {
-            return Err("incompatible prototype".into());
+        if let Some((ty, _, formal)) = prototype {
+            self.validate_signature(&name, ty, formal)?
         }
         let depth = self.frames.len();
         let mut frame = Frame {
+            unit: p.owners.get(&name).copied().unwrap_or(0),
             resume: p.body.len(),
             locals: Some(Map::new()),
             ..Frame::default()
@@ -162,7 +230,14 @@ impl Machine<'_> {
             }
             if *mode == Mode::Ref || matches!(ty, Kind::Record(_)) {
                 if *mode == Mode::Value {
-                    return Err("record VALUE unsupported".into());
+                    let Expr::Var(src) = arg else {
+                        return Err("record VALUE requires field".into());
+                    };
+                    if &self.field(src)?.0 != ty {
+                        return Err("incompatible VALUE record".into());
+                    }
+                    self.copy_argument(src, name, locals)?;
+                    continue;
                 }
                 frame
                     .aliases
@@ -181,7 +256,7 @@ impl Machine<'_> {
             }
         }
         self.frames.push(frame);
-        let res = self.function_body(start + 1, depth + 1);
+        let res = self.function_body(start + offset, depth + 1);
         self.frames.truncate(depth);
         match (ret, res?) {
             (Kind::Void, Value::Unit) => Ok(Value::Unit),
@@ -210,5 +285,33 @@ impl Machine<'_> {
             }
         }
         Err("missing return value".into())
+    }
+}
+
+impl Machine<'_> {
+    pub(super) fn xlate(&mut self, args: &[Expr]) -> Res<Value> {
+        let (Value::Text(from), Value::Text(to), Value::Text(text)) = (
+            self.eval(&args[0])?,
+            self.eval(&args[1])?,
+            self.eval(&args[2])?,
+        ) else {
+            return Err("%XLATE requires text".into());
+        };
+        if !from.is_ascii() || !to.is_ascii() || !text.is_ascii() || from.len() != to.len() {
+            return Err("%XLATE requires equal ASCII alphabets".into());
+        }
+        let start = if let Some(e) = args.get(3) {
+            positive(self.eval(e)?)? - 1
+        } else {
+            0
+        };
+        if start > text.len() {
+            return Err("%XLATE start out of bounds".into());
+        }
+        let mut map = [None; 128];
+        for (x, y) in from.bytes().zip(to.bytes()) {
+            map[x as usize].get_or_insert(y);
+        }
+        Ok(Value::Text(text.bytes().enumerate().map(|(i,c)|if i<start{c}else{map[c as usize].unwrap_or(c)}as char).collect()))
     }
 }

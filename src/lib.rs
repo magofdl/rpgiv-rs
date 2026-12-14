@@ -15,6 +15,7 @@ mod sql;
 pub use files::{Access, FileSpec, Search};
 pub use host::*;
 pub use sql::Sql;
+mod layout;
 mod parser;
 mod records;
 pub use parser::parse;
@@ -42,6 +43,10 @@ pub enum Kind {
 #[derive(Debug, Clone)]
 pub enum Expr {
     Lit(Value),
+    Address(String),
+    Fill(String),
+    Size(String),
+    Elem(String),
     Var(String),
     Eof(String),
     Equal(String),
@@ -53,6 +58,8 @@ pub enum Expr {
     AsText(Box<Expr>),
     Lookup(Vec<Expr>),
     Check(Vec<Expr>),
+    Dec(Box<Expr>, u32, u32),
+    Xlate(Vec<Expr>),
     Subdt(Box<Expr>, String),
     Apply(String, Vec<Expr>),
     Context(Box<Expr>),
@@ -63,6 +70,9 @@ pub enum Op {
     Declare(String, Kind, Option<Expr>),
     Set(String, Expr),
     Display(Expr),
+    Like(String, String, Option<Expr>),
+    For(String, Expr, Expr, Expr, bool, usize),
+    EndFor(usize),
     If(Expr, usize),
     Else(usize),
     EndIf,
@@ -74,6 +84,8 @@ pub enum Op {
     Invoke(String, bool, Vec<Expr>),
     Read(String),
     File(FileSpec),
+    QualifiedFile(FileSpec),
+    Receive(Access, String),
     ExternalDs(String, String, bool, bool),
     Access(Access),
     Sql(Sql),
@@ -109,6 +121,8 @@ pub struct Statement {
 pub type Block = Vec<Statement>;
 #[derive(Debug)]
 pub struct Program {
+    exports: std::collections::BTreeSet<String>,
+    owners: Map<String, usize>,
     templates: Layouts,
     body: Block,
     routines: Map<String, (usize, bool)>,
@@ -296,6 +310,7 @@ pub struct Parameter {
 type Prototypes = Map<String, (Kind, String, Vec<Parameter>)>;
 #[derive(Default)]
 struct Frame {
+    unit: usize,
     aliases: Map<String, records::Target>,
     prototypes: Prototypes,
     resume: usize,
@@ -306,6 +321,7 @@ struct Machine<'a> {
     fixture: &'a Fixture,
     program: &'a Program,
     remaining: usize,
+    expr_depth: usize,
     db: files::Database,
     sql: sql::Cursors,
     layouts: &'a Layouts,
@@ -329,6 +345,11 @@ static OFF: (Kind, Value) = (Kind::Ind, Value::Flag(false));
 impl Machine<'_> {
     #[inline]
     fn field(&self, k: &str) -> Res<&(Kind, Value)> {
+        let k = if k == "SQLCOD" && self.vars.contains_key("SQLCODE") {
+            "SQLCODE"
+        } else {
+            k
+        };
         if let Some(target) = self.resolve(k) {
             return self.bound(&target);
         }
@@ -348,6 +369,11 @@ impl Machine<'_> {
         {
             return Err(format!("assignment to CONST {k}"));
         }
+        let k = if k == "SQLCOD" && self.vars.contains_key("SQLCODE") {
+            "SQLCODE"
+        } else {
+            k
+        };
         if let Some(target) = self.resolve(k) {
             return self.store_bound(&target, v);
         }
@@ -394,7 +420,30 @@ impl Machine<'_> {
         }
     }
     fn eval(&mut self, e: &Expr) -> Res<Value> {
+        if self.expr_depth >= 128 {
+            return Err("expression depth limit".into());
+        }
+        self.expr_depth += 1;
+        let result = self.evaluate(e);
+        self.expr_depth -= 1;
+        result
+    }
+    fn evaluate(&mut self, e: &Expr) -> Res<Value> {
         match e {
+            Expr::Size(k) => decimal(&self.size(k)?.to_string()),
+            Expr::Elem(k) => {
+                let mut n = 0;
+                while n < 65535 && self.field(&format!("{k}({})", n + 1)).is_ok() {
+                    self.tick()?;
+                    n += 1
+                }
+                if n == 0 {
+                    return Err(format!("expected array {k}"));
+                }
+                decimal(&n.to_string())
+            }
+            Expr::Fill(_) => Err("figurative constant requires a destination".into()),
+            Expr::Address(k) => self.address(k),
             Expr::AsText(e) => Ok(Value::Text(self.eval(e)?.render())),
             Expr::Lookup(args) => self.lookup(args),
             Expr::Trim(e, both) => {
@@ -434,6 +483,20 @@ impl Machine<'_> {
             )),
             Expr::IoError => Ok(Value::Flag(self.io_error)),
             Expr::Apply(k, args) => self.apply(k, args),
+            Expr::Dec(e, p, s) => {
+                let v = match self.eval(e)? {
+                    Value::Text(text) => {
+                        let trimmed = text.trim_matches(' ');
+                        if trimmed.starts_with("+-") {
+                            return Err("invalid decimal".into());
+                        }
+                        decimal(trimmed.strip_prefix('+').unwrap_or(trimmed))?
+                    }
+                    v => v,
+                };
+                Kind::Decimal(*p, *s).cast(v)
+            }
+            Expr::Xlate(args) => self.xlate(args),
             Expr::Check(args) => self.check(args),
             Expr::Subdt(e, unit) => functions::subdt(&self.eval(e)?.render(), unit),
             Expr::Equal(k) => Ok(Value::Flag(self.db.equal.get(k).copied().unwrap_or(false))),
@@ -456,6 +519,9 @@ impl Machine<'_> {
                 ))
             }
             Expr::Lit(v) => Ok(v.clone()),
+            Expr::Var(k) if matches!(self.field(k)?.0, Kind::Record(_)) => {
+                Ok(Value::Text(self.pack(k)?))
+            }
             Expr::Var(k) => Ok(self.field(k)?.1.clone()),
             Expr::Binary(op, l, r) if op == "AND" => {
                 Ok(Value::Flag(self.test(l)? && self.test(r)?))
@@ -481,12 +547,24 @@ impl Machine<'_> {
             Procedure(k, args) => {
                 self.apply(k, args)?;
             }
-            Set(k, Expr::Var(src)) if matches!(self.field(k)?.0, Kind::Record(_)) => {
+            Set(k, Expr::Var(src))
+                if matches!(self.field(k)?.0, Kind::Record(_))
+                    && matches!(self.field(src)?.0, Kind::Record(_)) =>
+            {
                 self.reset(k, Some(src))?
+            }
+            Like(k, src, init) => {
+                let t = self.like_kind(src)?;
+                let v = if let Some(e) = init {
+                    t.cast(self.for_target(&t, e)?)?
+                } else {
+                    t.init()
+                };
+                self.declare(k.clone(), &t, v)?
             }
             Declare(k, t, e) => {
                 let v = if let Some(e) = e {
-                    t.cast(self.eval(e)?)?
+                    t.cast(self.for_target(t, e)?)?
                 } else {
                     t.init()
                 };
@@ -501,6 +579,10 @@ impl Machine<'_> {
                 let Some(&(start, true)) = p.routines.get(&name) else {
                     return Err(format!("unknown entry {name}"));
                 };
+                if matches!(p.body[start].op, Signature(..)) {
+                    self.apply(&name, &[])?;
+                    return Ok(p.body.len());
+                }
                 self.frames.push(Frame {
                     resume: p.body.len(),
                     locals: Some(Map::new()),
@@ -558,7 +640,12 @@ impl Machine<'_> {
                 let Value::Text(replacement) = self.eval(rhs)? else {
                     return Err("expected text".into());
                 };
-                let Value::Text(mut text) = self.field(k)?.1.clone() else {
+                let record = matches!(self.field(k)?.0, Kind::Record(_));
+                let mut text = if record {
+                    self.pack(k)?
+                } else if let Value::Text(s) = &self.field(k)?.1 {
+                    s.clone()
+                } else {
                     return Err("expected text".into());
                 };
                 if end > text.len() {
@@ -568,7 +655,11 @@ impl Machine<'_> {
                     unreachable!()
                 };
                 text.replace_range(pos..end, &piece);
-                self.assign(k, Value::Text(text))?
+                if record {
+                    self.unpack(k, &text)?
+                } else {
+                    self.assign(k, Value::Text(text))?
+                }
             }
             SetIndex(k, index, e) => {
                 let key = self.element(k, index)?;
@@ -576,6 +667,14 @@ impl Machine<'_> {
                 self.assign(&key, v)?
             }
             Prototype(name, t, ptr, params) => {
+                if let Some(sym) = ptr.strip_prefix("SYM:")
+                    && p.routines.contains_key(sym)
+                {
+                    if !p.exports.contains(sym) {
+                        return Err(format!("procedure requires EXPORT: {sym}"));
+                    }
+                    self.validate_signature(sym, t, params)?
+                }
                 let map = self
                     .frames
                     .last_mut()
@@ -588,6 +687,17 @@ impl Machine<'_> {
                 }
             }
             Signature(..) | Result(_) => return Err("expected value invocation".into()),
+            Set(k, e) if matches!(self.field(k)?.0, Kind::Record(_)) => {
+                let Value::Text(text) = self.eval(e)? else {
+                    return Err("record requires text".into());
+                };
+                self.unpack(k, &text)?
+            }
+            Set(k, e @ Expr::Fill(_)) => {
+                let t = self.field(k)?.0.clone();
+                let v = self.for_target(&t, e)?;
+                self.assign(k, v)?
+            }
             Set(k, e) => {
                 let v = if let Some(value) = self.simple_binary(e) {
                     value
@@ -601,13 +711,43 @@ impl Machine<'_> {
                 self.charge(s.len())?;
                 self.report.effects.push(Effect::Display(s))
             }
+            For(k, init, limit, _, down, to) => {
+                let start = self.eval(init)?;
+                self.assign(k, start)?;
+                if !self.in_range(k, limit, *down)? {
+                    return Ok(*to);
+                }
+            }
+            EndFor(start) => {
+                let For(k, _, limit, step, down, _) = &p.body[*start].op else {
+                    unreachable!()
+                };
+                let delta = self.eval(step)?;
+                if !matches!(
+                    binary(">", delta.clone(), Value::Small(Compact::ZERO))?,
+                    Value::Flag(true)
+                ) {
+                    return Err("FOR step must be positive".into());
+                }
+                let v = binary(
+                    if *down { "-" } else { "+" },
+                    self.field(k)?.1.clone(),
+                    delta,
+                )?;
+                self.assign(k, v)?;
+                if self.in_range(k, limit, *down)? {
+                    return Ok(start + 1);
+                }
+            }
             If(e, to) | While(e, to) if !self.test(e)? => return Ok(*to),
             Else(to) | Begin(_, _, to) => return Ok(*to),
             EndDo(to) => match &p.body[*to].op {
                 Until(e) if self.test(e)? => (),
                 _ => return Ok(*to),
             },
-            File(spec) => self.open_file(spec)?,
+            File(spec) => self.open_file(spec, false)?,
+            QualifiedFile(spec) => self.open_file(spec, true)?,
+            Receive(a, k) => self.access_into(a, Some(k))?,
             ExternalDs(name, _, qualified, template) => {
                 if !template {
                     if *qualified {
@@ -621,7 +761,9 @@ impl Machine<'_> {
             }
             Access(a) => self.access(a)?,
             Sql(s) => self.sql_step(s)?,
-            ExternalCall(k, args) => self.by_ref(k, args, None)?,
+            ExternalCall(k, args) => {
+                self.by_ref(k, args, None, &Kind::Void)?;
+            }
             Chain(key, file, handle) if self.db.files.contains_key(file) => {
                 self.access(&files::Access {
                     op: "CHAIN".into(),
@@ -648,9 +790,12 @@ impl Machine<'_> {
             Read(k) => self.read(k)?,
             Write(k) => self.write(k)?,
             Invoke(k, true, args)
-                if p.routines.get(k).is_some_and(|&(start, is_proc)| {
-                    is_proc && matches!(p.body[start].op, Signature(..))
-                }) || self.prototypes.contains_key(k)
+                if self.private_symbol(k).is_some()
+                    || p.owners.contains_key(k)
+                    || p.routines.get(k).is_some_and(|&(start, is_proc)| {
+                        is_proc && matches!(p.body[start].op, Signature(..))
+                    })
+                    || self.prototypes.contains_key(k)
                     || self
                         .frames
                         .last()
@@ -698,7 +843,10 @@ impl Program {
     fn handler(&self, pc: usize, error: &str) -> Option<usize> {
         if !matches!(
             error,
-            "division by zero" | "decimal overflow" | "array index out of bounds"
+            "division by zero"
+                | "decimal overflow"
+                | "invalid decimal"
+                | "array index out of bounds"
         ) {
             return None;
         }
@@ -714,6 +862,25 @@ impl Program {
         self.run_with_limit(fixture, 100_000)
     }
     pub fn run_with_limit(&self, fixture: &Fixture, limit: usize) -> Report {
+        if self.routines.values().any(|(_, proc)| *proc) {
+            return std::thread::scope(|scope| {
+                let worker = std::thread::Builder::new()
+                    .stack_size(16 * 1024 * 1024)
+                    .spawn_scoped(scope, || self.execute(fixture, limit));
+                match worker {
+                    Ok(handle) => handle
+                        .join()
+                        .unwrap_or_else(|e| std::panic::resume_unwind(e)),
+                    Err(e) => Report {
+                        error: Some(format!("procedure stack: {e}")),
+                        ..Default::default()
+                    },
+                }
+            });
+        }
+        self.execute(fixture, limit)
+    }
+    fn execute(&self, fixture: &Fixture, limit: usize) -> Report {
         let (db, layouts) = match files::prepare(self, fixture) {
             Ok(v) => v,
             Err(e) => {
@@ -730,6 +897,7 @@ impl Program {
             fixture,
             program: self,
             remaining: limit,
+            expr_depth: 0,
             prototypes: Map::new(),
             cursors: Map::new(),
             eof: Map::new(),
@@ -765,6 +933,11 @@ impl Program {
         }
         for key in &fixture.observe {
             let k = key.to_ascii_uppercase();
+            let k = if k == "SQLCOD" && m.vars.contains_key("SQLCODE") {
+                "SQLCODE".to_owned()
+            } else {
+                k
+            };
             if let Some((_, v)) = m.vars.get(&k).or_else(|| indicator(&k).then_some(&OFF)) {
                 m.report.observed.insert(key.clone(), v.render());
             } else if m.report.error.is_none() {
@@ -776,4 +949,4 @@ impl Program {
 }
 mod functions;
 mod source;
-pub use source::parse_with_members;
+pub use source::{link_modules, parse_with_members};

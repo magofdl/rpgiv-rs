@@ -137,6 +137,22 @@ impl Tokens {
                     Box::new(Lit(Value::Flag(false))),
                 )
             }
+            "*HIVAL" | "*LOVAL" => Fill(self.get()?),
+            "*ALL" => {
+                self.get()?;
+                let s = self.get()?;
+                if !s.starts_with(char::from(39)) || s.len() < 2 {
+                    return Err("expected *ALL literal".into());
+                }
+                Fill(s)
+            }
+            "%SIZE" | "%ELEM" => {
+                let op = self.get()?;
+                self.need("(")?;
+                let k = self.field_name()?;
+                self.need(")")?;
+                if op == "%SIZE" { Size(k) } else { Elem(k) }
+            }
             "*ON" | "*OFF" => Lit(Value::Flag(self.get()? == "*ON")),
             s if s.starts_with('\'') => Lit(Value::Text(self.get()?[1..].into())),
             s if s.starts_with(|c: char| c.is_ascii_digit()) => Lit(decimal(&self.get()?)?),
@@ -236,6 +252,29 @@ impl Tokens {
                 self.need(")")?;
                 Binary(op, Box::new(left), Box::new(right))
             }
+            "%DEC" => {
+                self.get()?;
+                self.need("(")?;
+                let e = self.expr(0)?;
+                self.need(":")?;
+                let p = self.size()?;
+                self.need(":")?;
+                let s = self.size()?;
+                self.need(")")?;
+                if !(1..=63).contains(&p) || s > p {
+                    return Err("invalid %DEC precision".into());
+                }
+                Dec(Box::new(e), p, s)
+            }
+            "%XLATE" => {
+                self.get()?;
+                self.need("(")?;
+                let args = self.args()?;
+                if !(3..=4).contains(&args.len()) {
+                    return Err("invalid %XLATE arguments".into());
+                }
+                Xlate(args)
+            }
             "%CHECK" => {
                 self.get()?;
                 self.need("(")?;
@@ -259,7 +298,7 @@ impl Tokens {
                 self.need("(")?;
                 let name = self.name()?;
                 self.need(")")?;
-                Lit(Value::Proc(name))
+                Address(name)
             }
             _ => {
                 let name = self.field_name()?;
@@ -290,6 +329,22 @@ impl Tokens {
     fn op(&mut self) -> Res<Op> {
         let op = if self.eat("DCL-S") {
             let k = self.name()?;
+            if self.eat("LIKE") {
+                self.need("(")?;
+                let src = self.field_name()?;
+                self.need(")")?;
+                let init = if self.eat("INZ") && self.eat("(") {
+                    let e = self.expr(0)?;
+                    self.need(")")?;
+                    Some(e)
+                } else {
+                    None
+                };
+                if !self.0.is_empty() {
+                    return Err("unsupported LIKE keywords".into());
+                }
+                return Ok(Op::Like(k, src, init));
+            }
             let t = self.kind()?;
             if self.eat("DIM") {
                 self.need("(")?;
@@ -350,6 +405,33 @@ impl Tokens {
             Op::Else(0)
         } else if self.eat("ENDIF") {
             Op::EndIf
+        } else if self.eat("FOR") {
+            let k = self.field_name()?;
+            self.need("=")?;
+            let init = self.expr(0)?;
+            let mut step = if self.eat("BY") {
+                Some(self.expr(0)?)
+            } else {
+                None
+            };
+            let down = self.eat("DOWNTO");
+            if !down {
+                self.need("TO")?
+            }
+            let limit = self.expr(0)?;
+            if step.is_none() && self.eat("BY") {
+                step = Some(self.expr(0)?)
+            }
+            Op::For(
+                k,
+                init,
+                limit,
+                step.unwrap_or(Expr::Lit(decimal("1")?)),
+                down,
+                0,
+            )
+        } else if self.eat("ENDFOR") {
+            Op::EndFor(0)
         } else if self.eat("DOW") {
             Op::While(self.expr(0)?, 0)
         } else if self.eat("DOU") {
@@ -403,7 +485,7 @@ impl Tokens {
             } else {
                 false
             };
-            let file = self.name()?;
+            let file = self.field_name()?;
             let mut cols = vec![];
             if self.eat("%FIELDS") {
                 self.need("(")?;
@@ -556,6 +638,7 @@ pub fn parse(src: &str) -> Res<Program> {
         .next()
         .is_some_and(|l| l.trim().eq_ignore_ascii_case("**free"));
     let mut free = full;
+    let mut exports = std::collections::BTreeSet::new();
     let mut entry = None;
     let mut selections = Vec::new();
     let mut chains: Vec<usize> = vec![];
@@ -563,6 +646,7 @@ pub fn parse(src: &str) -> Res<Program> {
     let mut lists = Map::<String, Vec<Expr>>::new();
     let mut active = None::<String>;
     let mut in_ds = false;
+    let mut fixed_proc = None::<String>;
     let mut sql = None::<String>;
     let mut lines = src.lines().enumerate().peekable();
     while let Some((i, raw)) = lines.next() {
@@ -592,6 +676,19 @@ pub fn parse(src: &str) -> Res<Program> {
             raw
         } else {
             let card = raw.get(5..).unwrap_or("").trim_end();
+            if card.starts_with(['P', 'p']) && raw.len() >= 24 {
+                let name = raw[6..21].trim().to_ascii_uppercase();
+                match raw.as_bytes()[23].to_ascii_uppercase() {
+                    b'B' => fixed_proc = Some(name),
+                    b'E' => {
+                        let start = fixed_proc.take().ok_or("unmatched procedure card")?;
+                        if !name.is_empty() && start != name {
+                            return Err("mismatched procedure name".into());
+                        }
+                    }
+                    _ => (),
+                }
+            }
             if let Some(stmt) = sql.as_mut() {
                 if let Some(part) = card.strip_prefix("C+").or_else(|| card.strip_prefix("c+")) {
                     stmt.push(' ');
@@ -605,6 +702,25 @@ pub fn parse(src: &str) -> Res<Program> {
             } else if card.eq_ignore_ascii_case("C/EXEC SQL") {
                 sql = Some(String::new());
                 continue;
+            } else if card.starts_with(['D', 'd'])
+                && raw
+                    .get(23..25)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("PI") || s.eq_ignore_ascii_case("PR"))
+            {
+                in_ds = false;
+                let kind = raw[23..25].to_ascii_uppercase();
+                let mut joined = crate::fixed::interface(raw, false)?;
+                while let Some((_, next)) = lines.peek() {
+                    if !next.is_ascii()
+                        || !next.get(5..6).is_some_and(|c| c.eq_ignore_ascii_case("D"))
+                        || !next.get(23..25).is_some_and(|d| d.trim().is_empty())
+                    {
+                        break;
+                    }
+                    joined += &crate::fixed::interface(next, true)?;
+                    lines.next();
+                }
+                fixed = format!("{joined} end-{kind};");
             } else {
                 fixed = crate::fixed::normalize(raw, &mut in_ds)
                     .map_err(|e| format!("line {line}: {e}"))?;
@@ -725,6 +841,16 @@ pub fn parse(src: &str) -> Res<Program> {
                         .map_err(|e| format!("line {line}: {e}"))?;
                     continue;
                 }
+                if tokens.peek() == "DCL-PI"
+                    && let Some(id) = tokens.0.get(1)
+                    && id != "*N"
+                    && !matches!(body.last(),Some(Statement{op:Op::Begin(k,true,_),..}) if k==id)
+                {
+                    return Err(format!("line {line}: mismatched interface name"));
+                }
+                if tokens.peek() == "DCL-PROC" && tokens.0.get(2).is_some_and(|x| x == "EXPORT") {
+                    exports.insert(tokens.0[1].clone());
+                }
                 if let Some(op) = decl
                     .statement(tokens)
                     .map_err(|e| format!("line {line}: {e}"))?
@@ -733,8 +859,10 @@ pub fn parse(src: &str) -> Res<Program> {
                         && !matches!(
                             op,
                             Op::Declare(..)
+                                | Op::Like(..)
                                 | Op::Array(..)
                                 | Op::Prototype(..)
+                                | Op::QualifiedFile(..)
                                 | Op::File(..)
                                 | Op::ExternalDs(..)
                         )
@@ -792,7 +920,7 @@ pub fn parse(src: &str) -> Res<Program> {
                 no_lock: false,
             });
         }
-        if let Op::Access(a) = &mut stmt.op
+        if let Op::Access(a) | Op::Receive(a, _) = &mut stmt.op
             && let [Expr::Var(k)] = a.keys.as_slice()
             && let Some(keys) = lists.get(k)
         {
@@ -802,10 +930,14 @@ pub fn parse(src: &str) -> Res<Program> {
             a.keys = keys.clone();
         }
     }
-    link(body, decl.templates)
+    link(body, decl.templates, exports)
 }
 // Resolve forward jumps once, including branches that will never execute.
-fn link(mut body: Block, templates: Layouts) -> Res<Program> {
+pub(super) fn link(
+    mut body: Block,
+    templates: Layouts,
+    exports: std::collections::BTreeSet<String>,
+) -> Res<Program> {
     use Op::*;
     let mut stack: Vec<usize> = vec![];
     let mut routines = Map::new();
@@ -823,7 +955,7 @@ fn link(mut body: Block, templates: Layouts) -> Res<Program> {
                 let start = *stack
                     .iter()
                     .rev()
-                    .find(|&&j| matches!(body[j].op, While(..) | Until(..)))
+                    .find(|&&j| matches!(body[j].op, While(..) | Until(..) | For(..)))
                     .ok_or_else(bad)?;
                 body[i].op = if matches!(body[i].op, Iter(_)) {
                     Iter(start)
@@ -831,8 +963,8 @@ fn link(mut body: Block, templates: Layouts) -> Res<Program> {
                     Leave(start)
                 };
             }
-            Monitor(..) | If(..) | While(..) | Until(..) => stack.push(i),
-            OnError(_) | EndMon | Else(_) | EndIf | EndDo(_) | End(_) => {
+            Monitor(..) | If(..) | While(..) | Until(..) | For(..) => stack.push(i),
+            OnError(_) | EndMon | Else(_) | EndIf | EndDo(_) | EndFor(_) | End(_) => {
                 let start = stack.pop().ok_or_else(bad)?;
                 let (before, after) = body.split_at_mut(i);
                 match (&mut before[start].op, &mut after[0].op) {
@@ -847,6 +979,10 @@ fn link(mut body: Block, templates: Layouts) -> Res<Program> {
                     }
                     (If(_, target) | Else(target), EndIf) => *target = i + 1,
                     (While(_, target), EndDo(back)) => {
+                        *target = i + 1;
+                        *back = start
+                    }
+                    (For(_, _, _, _, _, target), EndFor(back)) => {
                         *target = i + 1;
                         *back = start
                     }
@@ -865,10 +1001,10 @@ fn link(mut body: Block, templates: Layouts) -> Res<Program> {
             {
                 return Err(bad());
             }
-            File(..) | ExternalDs(..) if !stack.is_empty() => {
+            File(..) | QualifiedFile(..) | ExternalDs(..) if !stack.is_empty() => {
                 return Err(format!("line {line}: expected global declaration"));
             }
-            Declare(..) | Array(..)
+            Declare(..) | Like(..) | Array(..)
                 if !(stack.is_empty()
                     || stack.len() == 1 && matches!(body[stack[0]].op, Begin(_, true, _))) =>
             {
@@ -882,7 +1018,7 @@ fn link(mut body: Block, templates: Layouts) -> Res<Program> {
     }
     let mut ends = Map::new();
     for (i, s) in body.iter().enumerate() {
-        if let EndDo(start) = s.op {
+        if let EndDo(start) | EndFor(start) = s.op {
             ends.insert(start, i + 1);
         }
     }
@@ -895,6 +1031,8 @@ fn link(mut body: Block, templates: Layouts) -> Res<Program> {
         }
     }
     Ok(Program {
+        owners: Map::new(),
+        exports,
         body,
         routines,
         templates,
@@ -1029,7 +1167,9 @@ impl Declarations {
                 }
             }
             None if t.eat("DCL-PI") => {
-                t.need("*N")?;
+                if !t.eat("*N") {
+                    t.name()?;
+                }
                 self.block = Some(Interface(
                     if t.0.is_empty() {
                         Kind::Void
@@ -1063,7 +1203,11 @@ impl Declarations {
                 };
                 t.need("EXTPROC")?;
                 t.need("(")?;
-                let ptr = t.name()?;
+                let ptr = if t.peek().starts_with(char::from(39)) {
+                    format!("SYM:{}", t.literal_name()?)
+                } else {
+                    t.name()?
+                };
                 t.need(")")?;
                 self.block = Some(Prototype(name, kind, ptr, vec![]));
                 None
@@ -1180,11 +1324,14 @@ impl Tokens {
     }
     fn file_spec(&mut self) -> Res<Op> {
         let name = self.name()?;
+        let mut qualified = false;
         let mut keyed = false;
         let mut usage = false;
         let mut update = false;
         while !self.0.is_empty() {
-            if !keyed && self.eat("KEYED") {
+            if !qualified && self.eat("QUALIFIED") {
+                qualified = true
+            } else if !keyed && self.eat("KEYED") {
                 keyed = true
             } else if !usage && self.eat("USAGE") {
                 usage = true;
@@ -1203,11 +1350,16 @@ impl Tokens {
                 return Err(format!("unsupported file keyword {}", self.peek()));
             }
         }
-        Ok(Op::File(FileSpec {
+        let spec = FileSpec {
             name,
             keyed,
             update,
-        }))
+        };
+        Ok(if qualified {
+            Op::QualifiedFile(spec)
+        } else {
+            Op::File(spec)
+        })
     }
     fn access(&mut self) -> Res<Op> {
         let op = self.get()?;
@@ -1257,11 +1409,25 @@ impl Tokens {
         } else {
             vec![self.expr(0)?]
         };
-        let file = self.name()?;
-        if op == "CHAIN" && !no_lock && keys.len() == 1 {
+        let file = self.field_name()?;
+        if !self.0.is_empty() && !op.starts_with("SET") {
+            let receiver = self.field_name()?;
+            return Ok(Op::Receive(
+                Access {
+                    op,
+                    file,
+                    keys,
+                    special,
+                    handle,
+                    no_lock,
+                },
+                receiver,
+            ));
+        }
+        if op == "CHAIN" && !file.contains('.') && !no_lock && keys.len() == 1 {
             return Ok(Op::Chain(keys.into_iter().next().unwrap(), file, handle));
         }
-        if op == "READ" && !no_lock && !handle {
+        if op == "READ" && !file.contains('.') && !no_lock && !handle {
             return Ok(Op::Read(file));
         }
         Ok(Op::Access(Access {
@@ -1291,7 +1457,16 @@ impl Tokens {
                 cols.push(self.name()?)
             }
             self.need("FROM")?;
-            Sql::Declare(name, self.name()?, cols)
+            let table = self.name()?;
+            if self.eat("WHERE") {
+                let column = self.name()?;
+                self.need("=")?;
+                self.need(":")?;
+                let param = self.field_name()?;
+                Sql::Filtered(name, table, cols, column, param)
+            } else {
+                Sql::Declare(name, table, cols)
+            }
         } else if self.eat("OPEN") {
             Sql::Open(self.name()?)
         } else if self.eat("FETCH") {

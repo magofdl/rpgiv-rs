@@ -165,3 +165,29 @@ impl Machine<'_> {
         Ok(Value::Small(Compact::ZERO))
     }
 }
+
+impl Machine<'_> {
+    pub(super) fn copy_argument(&mut self, src: &str, dest: &str, out: &mut Fields) -> Res<()> {
+        let (ty, value) = self.field(src)?.clone();
+        self.charge(match ty {
+            Kind::Char(w) | Kind::VarChar(w) => w,
+            _ => 64,
+        })?;
+        if out.insert(dest.to_owned(), (ty.clone(), value)).is_some() {
+            return Err("duplicate argument".into());
+        }
+        if let Kind::Record(layout) = ty {
+            for (field, _, n) in self.layout(&layout).ok_or("unknown record layout")? {
+                for i in 1..=(*n).max(1) {
+                    let suffix = if *n == 0 {
+                        format!(".{field}")
+                    } else {
+                        format!(".{field}({i})")
+                    };
+                    self.copy_argument(&format!("{src}{suffix}"), &format!("{dest}{suffix}"), out)?
+                }
+            }
+        }
+        Ok(())
+    }
+}

@@ -72,7 +72,9 @@ impl Machine<'_> {
         }
     }
     pub(super) fn convert(&self, k: &str, raw: &str) -> Res<Value> {
-        let (t, _) = self.field(k)?;
+        Self::convert_as(&self.field(k)?.0, k, raw)
+    }
+    pub(super) fn convert_as(t: &Kind, k: &str, raw: &str) -> Res<Value> {
         let v = match t {
             Kind::Pointer => return Err("cannot load pointer".into()),
             Kind::Char(_) | Kind::VarChar(_) => Value::Text(raw.to_owned()),
@@ -209,7 +211,8 @@ impl Machine<'_> {
         name: &str,
         args: &[Expr],
         params: Option<&[Parameter]>,
-    ) -> Res<()> {
+        ret: &Kind,
+    ) -> Res<Value> {
         self.permit("CALL", name)?;
         if params.is_some_and(|p| p.len() != args.len()) {
             return Err("wrong argument count".into());
@@ -221,39 +224,83 @@ impl Machine<'_> {
             .ok_or_else(|| format!("unknown external call {name}"))?;
         let mut inputs = vec![];
         let mut changes = vec![];
+        let mut consumed = 0;
         for (i, e) in args.iter().enumerate() {
+            let position = format!("${}", i + 1);
+            let param = params.map(|p| &p[i]);
+            if let Some(p) = param
+                && p.mode != Mode::Ref
+                && !matches!(p.kind, Kind::Record(_))
+            {
+                if response.contains_key(&position) {
+                    return Err("assignment to CONST or VALUE argument".into());
+                }
+                let v = p.kind.cast(self.eval(e)?)?.render();
+                self.charge(v.len())?;
+                inputs.push(v);
+                continue;
+            }
             let Expr::Var(k) = e else {
                 return Err("reference requires a field".into());
             };
-            let t = &self.field(k)?.0;
-            if matches!(t, Kind::Record(_) | Kind::Pointer | Kind::Void) {
-                return Err("expected scalar reference".into());
-            }
-            let param = params.map(|p| &p[i]);
+            let ty = self.field(k)?.0.clone();
             if let Some(p) = param {
-                self.reference(e, p)?;
-            }
-            let v = self.formatted(k)?;
-            self.charge(v.len())?;
-            inputs.push(v);
-            if let Some(raw) = response.get(&format!("${}", i + 1)) {
-                if param.is_some_and(|p| p.mode == Mode::Const) {
-                    return Err("assignment to CONST reference".into());
+                if p.mode != Mode::Value {
+                    self.reference(e, p)?;
+                } else if p.kind != ty {
+                    return Err("incompatible VALUE argument".into());
                 }
-                changes.push((k, self.convert(k, raw)?))
             }
+            let mut paths = vec![];
+            self.leaves(k, &mut paths)?;
+            let mut object = Row::new();
+            let mut scalar = None;
+            for path in paths {
+                let suffix = &path[k.len()..];
+                let v = self.formatted(&path)?;
+                self.charge(path.len() + v.len())?;
+                if suffix.is_empty() {
+                    scalar = Some(v)
+                } else {
+                    object.insert(suffix[1..].to_owned(), v);
+                }
+                if let Some(raw) = response.get(&format!("{position}{suffix}")) {
+                    if param.is_some_and(|p| p.mode != Mode::Ref) {
+                        return Err("assignment to CONST or VALUE argument".into());
+                    }
+                    let dest = Parameter {
+                        name: String::new(),
+                        kind: self.field(&path)?.0.clone(),
+                        mode: Mode::Ref,
+                    };
+                    let target = self.reference(&Expr::Var(path.clone()), &dest)?;
+                    changes.push((target, self.convert(&path, raw)?));
+                    consumed += 1;
+                }
+            }
+            inputs.push(scalar.unwrap_or_else(|| serde_json::to_string(&object).unwrap()));
         }
-        if changes.len() != response.len() {
+        let result = if *ret == Kind::Void {
+            Value::Unit
+        } else {
+            consumed += 1;
+            Self::convert_as(
+                ret,
+                "$RETURN",
+                response.get("$RETURN").ok_or("missing external return")?,
+            )?
+        };
+        if consumed != response.len() {
             return Err("invalid positional response".into());
         }
         self.charge(name.len())?;
-        for (k, v) in changes {
-            self.assign(k, v)?
+        for (target, value) in changes {
+            self.store_bound(&target, value)?
         }
         self.report.effects.push(Effect::Call {
             name: name.into(),
             args: inputs,
         });
-        Ok(())
+        Ok(result)
     }
 }

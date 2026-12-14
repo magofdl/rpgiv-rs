@@ -1,0 +1,15 @@
+dcl-ds cell qualified template;
+  n int(10);
+end-ds;
+dcl-ds packet qualified template;
+  first likeds(cell);
+end-ds;
+dcl-pr bump extproc('BUMP');
+  p likeds(packet);
+end-pr;
+dcl-pr amount int(10) extproc('TOTAL');
+  p likeds(packet) const;
+end-pr;
+dcl-pr valid ind extproc('VALID');
+  p likeds(packet) value;
+end-pr;

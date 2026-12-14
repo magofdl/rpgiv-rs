@@ -25,7 +25,8 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
             && col(23, 33).is_empty()
             && col(35, 35).is_empty()
             && col(36, 42).eq_ignore_ascii_case("DISK")
-            && col(43, 80).is_empty() =>
+            && (col(43, 80).is_empty()
+                || col(44, 80).eq_ignore_ascii_case("qualified") && col(43, 43).is_empty()) =>
         {
             let usage = match col(17, 17).to_ascii_uppercase().as_str() {
                 "I" => "*input",
@@ -37,12 +38,29 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                 "" => "",
                 _ => return Err("unsupported F organization".into()),
             };
-            Ok(format!("dcl-f {} {keyed} usage({usage});", col(7, 16)))
+            Ok(format!(
+                "dcl-f {} {keyed} usage({usage}) {};",
+                col(7, 16),
+                col(44, 80)
+            ))
         }
-        "H" if col(7, 80).eq_ignore_ascii_case("DEBUG(*YES)")
-            || col(7, 80).eq_ignore_ascii_case("DEBUG(*NO)") =>
+        "H" => Ok(format!("ctl-opt {};", col(7, 80))),
+        "P" if col(22, 23).is_empty() && col(25, 43).is_empty() => {
+            match col(24, 24).to_ascii_uppercase().as_str() {
+                "B" if !col(7, 21).is_empty() => {
+                    Ok(format!("dcl-proc {} {};", col(7, 21), col(44, 80)))
+                }
+                "E" if col(44, 80).is_empty() => Ok("end-proc;".into()),
+                _ => Err("unsupported procedure card".into()),
+            }
+        }
+        "I" | "O" => Err("fixed I/O cycle specifications unsupported".into()),
+        "D" if col(24, 25).eq_ignore_ascii_case("DS")
+            && col(22, 23).is_empty()
+            && col(26, 43).is_empty()
+            && col(44, 80).to_ascii_uppercase().contains("EXTNAME(") =>
         {
-            Ok(format!("ctl-opt {};", col(7, 80)))
+            Ok(format!("dcl-ds {} {}; end-ds;", col(7, 21), col(44, 80)))
         }
         "D" if col(22, 23).is_empty()
             && (col(24, 25).eq_ignore_ascii_case("s") || *in_ds && col(24, 25).is_empty())
@@ -51,6 +69,13 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
         {
             let (name, len, d) = (col(7, 21), col(33, 39), col(41, 42));
             let kind = match col(40, 40).to_ascii_uppercase().as_str() {
+                "I" if len == "10" && matches!(d, "" | "0") => "int(10)".into(),
+                "" if len.is_empty()
+                    && d.is_empty()
+                    && col(44, 80).to_ascii_uppercase().starts_with("LIKE(") =>
+                {
+                    String::new()
+                }
                 "A" | "" if d.is_empty() => format!("char({len})"),
                 "P" | "S" | "" => format!("packed({len}:{})", if d.is_empty() { "0" } else { d }),
                 "N" if d.is_empty() && matches!(len, "" | "1") => "ind".into(),
@@ -79,7 +104,9 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                 col(50, 63),
             );
             let body = match op.as_str() {
-                "EVAL" | "IF" | "WHEN" | "DOW" | "DOU" | "CALLP" if a.is_empty() => {
+                "FOR" | "RETURN" | "EVAL" | "IF" | "WHEN" | "DOW" | "DOU" | "CALLP"
+                    if a.is_empty() =>
+                {
                     format!("{op} {}", col(36, 80))
                 }
                 "TESTN"
@@ -98,7 +125,6 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                 "CHAIN" | "CHAIN(N)" | "CHAIN(E)" | "CHAIN(NE)"
                     if !a.is_empty()
                         && !b.is_empty()
-                        && r.is_empty()
                         && col(64, 70).is_empty()
                         && col(75, 80).is_empty() =>
                 {
@@ -119,7 +145,7 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                         (false, true) => "(e)",
                         _ => "",
                     };
-                    let mut stm = format!("chain{ext} {a} {b}");
+                    let mut stm = format!("chain{ext} {a} {b} {r}");
                     if !miss.is_empty() {
                         stm += &format!("; *in{miss}=not %found({b}) and not %error")
                     }
@@ -208,8 +234,8 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                 "EXSR" | "WRITE" | "UPDATE" | "UPDATE(E)" if a.is_empty() && r.is_empty() => {
                     format!("{op} {b}")
                 }
-                "SELECT" | "ENDSL" | "OTHER" | "LEAVESR" | "MONITOR" | "ON-ERROR" | "ENDMON"
-                | "LEAVE" | "ENDSR" | "ENDIF" | "ELSE" | "ENDDO" | "RETURN"
+                "ENDFOR" | "ITER" | "SELECT" | "ENDSL" | "OTHER" | "LEAVESR" | "MONITOR"
+                | "ON-ERROR" | "ENDMON" | "LEAVE" | "ENDSR" | "ENDIF" | "ELSE" | "ENDDO"
                     if a.is_empty() && b.is_empty() && r.is_empty() =>
                 {
                     op.clone()
@@ -227,4 +253,37 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
         }
         _ => Err("unsupported fixed layout".into()),
     }
+}
+
+pub fn interface(raw: &str, parameter: bool) -> Res<String> {
+    if !raw.is_ascii() || raw.contains('\t') || raw.len() > 80 {
+        return Err("invalid interface card".into());
+    }
+    let line = format!("{raw:<80}");
+    let decl = line[23..25].trim().to_ascii_uppercase();
+    let name = line[6..21].trim();
+    let keywords = line[43..].trim();
+    if !line[21..23].trim().is_empty()
+        || !line[25..32].trim().is_empty()
+        || !line[42..43].trim().is_empty()
+    {
+        return Err("unsupported interface attributes".into());
+    }
+    let prefix = match decl.as_str() {
+        "PI" if !parameter => "dcl-pi *n".into(),
+        "PR" if !parameter && !name.is_empty() => format!("dcl-pr {name}"),
+        "" if parameter && !name.is_empty() => name.to_owned(),
+        _ => return Err("invalid interface".into()),
+    };
+    let len = line[32..39].trim();
+    let d = line[40..42].trim();
+    let kind = match line[39..40].to_ascii_uppercase().as_str() {
+        " " if len.is_empty() && d.is_empty() => String::new(),
+        "I" if len == "10" && matches!(d, "" | "0") => "int(10)".into(),
+        "N" if matches!(len, "" | "1") && d.is_empty() => "ind".into(),
+        "A" | " " if d.is_empty() => format!("char({len})"),
+        "P" | "S" | " " => format!("packed({len}:{})", if d.is_empty() { "0" } else { d }),
+        _ => return Err("unsupported fixed interface type".into()),
+    };
+    Ok(format!("{prefix} {kind} {keywords};"))
 }

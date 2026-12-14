@@ -62,3 +62,98 @@ pub fn parse_with_members(src: &str, members: &Row) -> Res<Program> {
     expand(src, members, &mut out, 0, &mut 2_000_000)?;
     parse(&out)
 }
+
+/// Assemble one main source and up to 31 NOMAIN service sources in memory.
+/// Service helpers are scoped by unit. Global fields share a namespace.
+pub fn link_modules(main: &str, modules: &[&str], members: &Row) -> Res<Program> {
+    if modules.len() > 31 {
+        return Err("module count limit".into());
+    }
+    let mut root = parse_with_members(main, members)?;
+    let mut owners = Map::new();
+    let mut private = std::collections::BTreeSet::new();
+    let mut globals = vec![];
+    let mut services = vec![];
+    let mut prototypes = Map::new();
+    let mut externals = Map::new();
+    for (unit, src) in modules.iter().enumerate() {
+        let mut p =
+            parse_with_members(src, members).map_err(|e| format!("module {}: {e}", unit + 1))?;
+        let entry = p
+            .body
+            .iter()
+            .position(|s| matches!(s.op, Op::Entry(None)))
+            .ok_or("service requires NOMAIN")?;
+        for s in &mut p.body {
+            if let Op::Begin(name, proc, _) = &mut s.op {
+                if !*proc {
+                    return Err("service subroutines unsupported".into());
+                }
+                if !p.exports.contains(name) {
+                    private.insert(name.clone());
+                    *name = format!("#{}:{name}", unit + 1)
+                }
+                owners.insert(name.clone(), unit + 1);
+            }
+        }
+        for (name, layout) in p.templates {
+            if let Some(old) = root.templates.insert(name.clone(), layout.clone())
+                && old != layout
+            {
+                return Err(format!("conflicting template {name}"));
+            }
+        }
+        root.exports.extend(p.exports);
+        services.extend(p.body.drain(entry + 1..));
+        p.body.pop();
+        globals.extend(p.body);
+    }
+    globals.extend(root.body);
+    globals.extend(services);
+    let mut body = vec![];
+    let mut inside = false;
+    for s in globals {
+        match &s.op {
+            Op::Begin(..) => inside = true,
+            Op::End(..) => inside = false,
+            Op::Prototype(name, ty, target, params) if !inside => {
+                let signature = (
+                    ty.clone(),
+                    target.clone(),
+                    params
+                        .iter()
+                        .map(|p| (p.kind.clone(), p.mode.clone()))
+                        .collect::<Vec<_>>(),
+                );
+                if let Some(old) = prototypes.insert(name.clone(), signature.clone()) {
+                    if old != signature {
+                        return Err(format!("conflicting prototype {name}"));
+                    }
+                    continue;
+                }
+            }
+            Op::ExternalDs(name, id, q, true) => {
+                if let Some(old) = externals.insert(name.clone(), (id.clone(), *q)) {
+                    if old != (id.clone(), *q) {
+                        return Err(format!("conflicting template {name}"));
+                    }
+                    continue;
+                }
+            }
+            _ => (),
+        }
+        body.push(s)
+    }
+    for s in &body {
+        if let Op::Prototype(_, _, ptr, _) = &s.op
+            && let Some(symbol) = ptr.strip_prefix("SYM:")
+            && private.contains(symbol)
+            && !root.exports.contains(symbol)
+        {
+            return Err(format!("procedure requires EXPORT: {symbol}"));
+        }
+    }
+    let mut p = parser::link(body, root.templates, root.exports)?;
+    p.owners = owners;
+    Ok(p)
+}
