@@ -136,7 +136,13 @@ fn pow(n: u32) -> BigInt {
 fn decimal(s: &str) -> Res<Value> {
     let (a, b) = s.split_once('.').unwrap_or((s, ""));
     let integral = a.strip_prefix('-').unwrap_or(a);
-    if integral.len() + b.len() > 63
+    // In 0.xxx the leading zero is a placeholder, not a precision digit.
+    let whole = if integral == "0" && !b.is_empty() {
+        0
+    } else {
+        integral.len()
+    };
+    if whole + b.len() > 63
         || integral.is_empty()
         || !integral.bytes().all(|x| x.is_ascii_digit())
         || (s.contains('.') && b.is_empty())
@@ -960,3 +966,6 @@ impl Program {
 mod functions;
 mod source;
 pub use source::{link_modules, parse_with_members};
+
+#[cfg(test)]
+mod properties;

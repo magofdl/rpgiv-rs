@@ -179,6 +179,28 @@ Quien inspeccione el AST desde Rust debe contemplar la nueva variante `Value::Sm
 
 Para añadir una operación, definir su variante de AST, reconocer los operandos y resolver su ejecución en la máquina. Si toca el entorno, modelar el dato en Fixture, comprobar permisos y registrar el efecto en orden. Añadir un caso con salida esperada independiente, una mutación que deba diferir y una prueba de rechazo para variantes pendientes.
 
+## Pirámide de pruebas y propiedades
+
+La suite combina pruebas unitarias del motor, integración en memoria y pruebas de extremo a extremo que ejecutan la CLI. Predominan las pruebas de integración por número de funciones. Las propiedades aumentan la variedad de entradas de la base y complementan los casos con resultados conocidos.
+
+| Nivel | Comprobaciones | Ejecución offline |
+| --- | --- | --- |
+| Unitario | [Decimales y CHAR](src/properties.rs), [operaciones compactas frente a racionales](src/compact.rs) | `cargo test --locked --offline --lib` |
+| Integración | [EVAL-CORR y cursores generados](tests/properties.rs), programas RPG sintéticos, formatos DDS, firmas y errores | `cargo test --locked --offline --test properties` para las propiedades |
+| Extremo a extremo | CLI real, argumentos, JSON, códigos de salida y diferencias | `cargo test --locked --offline cli` |
+| Suite completa | Todos los niveles y ejemplos de documentación | `cargo test --locked --offline` |
+
+Las tres propiedades unitarias ejecutan 1024 casos cada una. Comprueban la ida y vuelta de decimales hasta escala 63, el truncamiento y desbordamiento con un cálculo independiente en i128, y la conservación del prefijo y el relleno de CHAR. Las dos propiedades de integración ejecutan 256 casos cada una por defecto. Una comprueba que repetir EVAL-CORR produzca el mismo resultado y conserve los campos exclusivos. La otra compara dos aperturas del mismo cursor con filas filtradas y ordenadas directamente en Rust, incluidos blancos, duplicados y resultados vacíos.
+
+Se usan semillas fijas en la ejecución normal. Para variar la generación de forma reproducible se puede ejecutar lo siguiente.
+
+```sh
+PROPTEST_RNG_SEED=20261213 PROPTEST_CASES=4096 cargo test --locked --offline --lib properties
+PROPTEST_RNG_SEED=20261213 PROPTEST_CASES=4096 cargo test --locked --offline --test properties
+```
+
+Cuando una propiedad falla, proptest reduce la entrada y guarda su semilla en [proptest-regressions](proptest-regressions). El caso de escala 63 detectó que el cero anterior al punto consumía indebidamente un dígito de precisión. Los casos generados cubren rangos acotados y no certifican equivalencia completa frente a IBM i.
+
 ## Pruebas de compatibilidad
 
 Los [36 programas sintéticos](tests/cases) se comprueban contra [resultados numéricos conocidos](tests/compat.rs). Son 17 fijos, 2 mixtos y 17 libres. Los bucles miden orden y límites mediante acumuladores. Los casos SQL usan valores escalares. El alcance de esta batería no permite inferir compatibilidad con cualquier programa RPG.
