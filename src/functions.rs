@@ -1,6 +1,6 @@
 //! Indexed fields, built-ins and local function calls share the caller's budgets.
 use super::*;
-fn positive(v: Value) -> Res<usize> {
+pub(super) fn positive(v: Value) -> Res<usize> {
     if let Value::Num(n) = v.promote()
         && n.is_integer()
         && let Ok(i) = usize::try_from(n.to_integer())
@@ -42,7 +42,12 @@ impl Machine<'_> {
         Ok(())
     }
     pub(super) fn declare(&mut self, k: String, t: &Kind, v: Value) -> Res<()> {
-        if indicator(&k) && self.frames.is_empty() {
+        if indicator(&k) && self.frames.is_empty()
+            || self
+                .frames
+                .last()
+                .is_some_and(|f| f.aliases.contains_key(&k))
+        {
             return Err(format!("duplicate {k}"));
         }
         self.charge(match t {
@@ -95,16 +100,18 @@ impl Machine<'_> {
             let key = self.element(k, index)?;
             return Ok(self.field(&key)?.1.clone());
         }
-        let (name, expected) = if let Some((ty, ptr)) = self.prototypes.get(k) {
+        let prototype = self
+            .frames
+            .last()
+            .and_then(|f| f.prototypes.get(k))
+            .or_else(|| self.prototypes.get(k));
+        let name = if let Some((_, ptr, _)) = prototype {
             let Value::Proc(name) = &self.field(ptr)?.1 else {
                 return Err("expected procedure pointer".into());
             };
-            if !args.is_empty() {
-                return Err("prototype expects no parameters".into());
-            }
-            (name.clone(), Some(ty.clone()))
+            name.clone()
         } else {
-            (k.to_owned(), None)
+            k.to_owned()
         };
         let p = self.program;
         let Some(&(start, true)) = p.routines.get(&name) else {
@@ -119,31 +126,56 @@ impl Machine<'_> {
         if self.frames.len() >= 8 {
             return Err("function depth limit".into());
         }
-        let mut locals = Map::new();
-        let mut constants = vec![];
-        for ((name, ty, readonly), arg) in params.iter().zip(args) {
-            if *readonly {
-                constants.push(name.clone())
-            }
-            let value = ty.cast(self.eval(arg)?)?;
-            self.charge(if let Kind::Char(w) = ty { *w } else { 64 })?;
-            if locals.insert(name.clone(), (ty.clone(), value)).is_some() {
-                return Err("duplicate parameter".into());
-            }
+        if let Some((ty, _, formal)) = prototype
+            && (ty != ret
+                || formal.len() != params.len()
+                || formal
+                    .iter()
+                    .zip(params)
+                    .any(|(x, y)| x.kind != y.kind || x.mode != y.mode))
+        {
+            return Err("incompatible prototype".into());
         }
         let depth = self.frames.len();
-        self.frames.push(Frame {
+        let mut frame = Frame {
             resume: p.body.len(),
-            locals: Some(locals),
-            constants,
-        });
+            locals: Some(Map::new()),
+            ..Frame::default()
+        };
+        for (param, arg) in params.iter().zip(args) {
+            let Parameter {
+                name,
+                kind: ty,
+                mode,
+            } = param;
+            let locals = frame.locals.as_mut().unwrap();
+            if locals.contains_key(name) || frame.aliases.contains_key(name) {
+                return Err("duplicate parameter".into());
+            }
+            if *mode == Mode::Ref || matches!(ty, Kind::Record(_)) {
+                if *mode == Mode::Value {
+                    return Err("record VALUE unsupported".into());
+                }
+                frame
+                    .aliases
+                    .insert(name.clone(), self.reference(arg, param)?);
+            } else {
+                if *mode == Mode::Const {
+                    frame.constants.push(name.clone())
+                }
+                let value = ty.cast(self.eval(arg)?)?;
+                self.charge(if let Kind::Char(w) = ty { *w } else { 64 })?;
+                locals.insert(name.clone(), (ty.clone(), value));
+            }
+        }
+        self.frames.push(frame);
         let res = self.function_body(start + 1, depth + 1);
         self.frames.truncate(depth);
-        let value = ret.cast(res?)?;
-        if let Some(ty) = expected {
-            ty.cast(value)
-        } else {
-            Ok(value)
+        match (ret, res?) {
+            (Kind::Void, Value::Unit) => Ok(Value::Unit),
+            (Kind::Void, _) => Err("unexpected return value".into()),
+            (_, Value::Unit) => Err("missing return value".into()),
+            (_, v) => ret.cast(v),
         }
     }
     fn function_body(&mut self, mut pc: usize, depth: usize) -> Res<Value> {
@@ -156,7 +188,7 @@ impl Machine<'_> {
                     Err(e) => Err(e),
                 },
                 Op::Return | Op::End(_) if self.frames.len() == depth => {
-                    return Err("missing return value".into());
+                    return Ok(Value::Unit);
                 }
                 _ => self.step(p, pc),
             };

@@ -12,18 +12,23 @@ mod fixed;
 mod host;
 pub use host::*;
 mod parser;
+mod records;
 pub use parser::parse;
 type Res<T> = Result<T, String>;
 #[derive(Debug, Clone)]
 pub enum Value {
+    Unit,
     Num(Number),
     Small(Compact),
     Text(String),
     Flag(bool),
     Proc(String),
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Kind {
+    Record(String),
+    Int,
+    Void,
     Decimal(u32, u32),
     Char(usize),
     Ind,
@@ -35,6 +40,8 @@ pub enum Expr {
     Var(String),
     Eof(String),
     Date,
+    AsText(Box<Expr>),
+    Lookup(Vec<Expr>),
     Check(Vec<Expr>),
     Subdt(Box<Expr>, String),
     Apply(String, Vec<Expr>),
@@ -60,10 +67,14 @@ pub enum Op {
     Entry(Option<String>),
     Return,
     Result(Expr),
-    Signature(Kind, Vec<(String, Kind, bool)>),
-    Prototype(String, Kind, String),
+    Signature(Kind, Vec<Parameter>),
+    Prototype(String, Kind, String, Vec<Parameter>),
+    Clear(String),
+    Iter(usize),
+    Procedure(String, Vec<Expr>),
     Array(String, Kind, u32),
     SetIndex(String, Expr, Expr),
+    Substring(String, Box<[Expr; 3]>),
     Move(String, Expr),
     Leave(usize),
     Monitor(usize),
@@ -78,6 +89,7 @@ pub struct Statement {
 pub type Block = Vec<Statement>;
 #[derive(Debug)]
 pub struct Program {
+    templates: Layouts,
     body: Block,
     routines: Map<String, (usize, bool)>,
 }
@@ -124,6 +136,7 @@ fn format_num(n: &Number, scale: u32) -> String {
 impl Value {
     fn render(&self) -> String {
         match self {
+            Self::Unit => String::new(),
             Self::Proc(s) => s.clone(),
             Self::Text(s) => s.clone(),
             Self::Flag(b) => u8::from(*b).to_string(),
@@ -138,6 +151,8 @@ impl Value {
 impl Kind {
     fn init(&self) -> Value {
         match self {
+            Self::Record(_) | Self::Void => Value::Unit,
+            Self::Int => Value::Small(Compact::ZERO),
             Self::Decimal(_, s) if *s <= 18 => Value::Small(Compact::from_parts(0, *s).unwrap()),
             Self::Decimal(..) => Value::Num(Number::zero()),
             Self::Char(w) => Value::Text(" ".repeat(*w)),
@@ -147,6 +162,16 @@ impl Kind {
     }
     fn cast(&self, v: Value) -> Res<Value> {
         match (self, v) {
+            (Self::Int, v) => {
+                let i = Kind::Decimal(10, 0).cast(v)?;
+                if let Value::Small(n) = i
+                    && n.integer().is_some_and(|x| i32::try_from(x).is_ok())
+                {
+                    Ok(i)
+                } else {
+                    Err("decimal overflow".into())
+                }
+            }
             (Self::Decimal(p, s), Value::Small(n)) => n
                 .cast(*p, *s)
                 .unwrap_or_else(|| self.cast(Value::Num(n.rational()))),
@@ -187,6 +212,7 @@ fn binary(op: &str, l: Value, r: Value) -> Res<Value> {
         let ord = match (&l, &r) {
             (Num(a), Num(b)) => a.cmp(b),
             (Text(a), Text(b)) => a.trim_end_matches(' ').cmp(b.trim_end_matches(' ')),
+            (Proc(a), Proc(b)) => a.cmp(b),
             (Flag(a), Flag(b)) => a.cmp(b),
             _ => return Err("incompatible comparison".into()),
         };
@@ -220,7 +246,24 @@ fn binary(op: &str, l: Value, r: Value) -> Res<Value> {
     }
 }
 type Fields = Map<String, (Kind, Value)>;
+type Layouts = Map<String, Vec<(String, Kind, u32)>>;
+#[derive(Clone, Debug, PartialEq)]
+pub enum Mode {
+    Value,
+    Const,
+    Ref,
+}
+#[derive(Clone, Debug)]
+pub struct Parameter {
+    pub name: String,
+    pub kind: Kind,
+    pub mode: Mode,
+}
+type Prototypes = Map<String, (Kind, String, Vec<Parameter>)>;
+#[derive(Default)]
 struct Frame {
+    aliases: Map<String, records::Target>,
+    prototypes: Prototypes,
     resume: usize,
     locals: Option<Fields>,
     constants: Vec<String>,
@@ -229,7 +272,7 @@ struct Machine<'a> {
     fixture: &'a Fixture,
     program: &'a Program,
     remaining: usize,
-    prototypes: Map<String, (Kind, String)>,
+    prototypes: Prototypes,
     cursors: Map<String, usize>,
     eof: Map<String, bool>,
     vars: Fields,
@@ -247,6 +290,9 @@ static OFF: (Kind, Value) = (Kind::Ind, Value::Flag(false));
 impl Machine<'_> {
     #[inline]
     fn field(&self, k: &str) -> Res<&(Kind, Value)> {
+        if let Some(target) = self.resolve(k) {
+            return self.bound(&target);
+        }
         self.frames
             .last()
             .and_then(|f| f.locals.as_ref()?.get(k))
@@ -262,6 +308,9 @@ impl Machine<'_> {
             .is_some_and(|f| f.constants.iter().any(|name| name == k))
         {
             return Err(format!("assignment to CONST {k}"));
+        }
+        if let Some(target) = self.resolve(k) {
+            return self.store_bound(&target, v);
         }
         if indicator(k) && !self.vars.contains_key(k) {
             self.vars.insert(k.to_owned(), OFF.clone());
@@ -307,6 +356,8 @@ impl Machine<'_> {
     }
     fn eval(&mut self, e: &Expr) -> Res<Value> {
         match e {
+            Expr::AsText(e) => Ok(Value::Text(self.eval(e)?.render())),
+            Expr::Lookup(args) => self.lookup(args),
             Expr::Apply(k, args) => self.apply(k, args),
             Expr::Check(args) => self.check(args),
             Expr::Subdt(e, unit) => functions::subdt(&self.eval(e)?.render(), unit),
@@ -348,6 +399,17 @@ impl Machine<'_> {
         use Op::*;
         let next = pc + 1;
         match &p.body[pc].op {
+            Declare(k, t @ Kind::Record(_), None) => self.declare_record(k, t, 0)?,
+            Clear(k) => self.reset(k, None)?,
+            Iter(to) => return Ok(*to),
+            Procedure(k, args) => {
+                if !matches!(self.apply(k, args)?, Value::Unit) {
+                    return Err("discarded function result".into());
+                }
+            }
+            Set(k, Expr::Var(src)) if matches!(self.field(k)?.0, Kind::Record(_)) => {
+                self.reset(k, Some(src))?
+            }
             Declare(k, t, e) => {
                 let v = if let Some(e) = e {
                     t.cast(self.eval(e)?)?
@@ -367,8 +429,8 @@ impl Machine<'_> {
                 };
                 self.frames.push(Frame {
                     resume: p.body.len(),
-                    constants: vec![],
                     locals: Some(Map::new()),
+                    ..Frame::default()
                 });
                 return Ok(start);
             }
@@ -400,15 +462,38 @@ impl Machine<'_> {
                     self.declare(format!("{k}({index})"), t, t.init())?;
                 }
             }
+            Substring(k, parts) => {
+                let [start, len, rhs] = parts.as_ref();
+                let pos = functions::positive(self.eval(start)?)? - 1;
+                let count = functions::positive(self.eval(len)?)?;
+                let end = pos.checked_add(count).ok_or("substring bounds")?;
+                let Value::Text(replacement) = self.eval(rhs)? else {
+                    return Err("expected text".into());
+                };
+                let Value::Text(mut text) = self.field(k)?.1.clone() else {
+                    return Err("expected text".into());
+                };
+                if end > text.len() {
+                    return Err("substring bounds".into());
+                }
+                let Value::Text(piece) = Kind::Char(count).cast(Value::Text(replacement))? else {
+                    unreachable!()
+                };
+                text.replace_range(pos..end, &piece);
+                self.assign(k, Value::Text(text))?
+            }
             SetIndex(k, index, e) => {
                 let key = self.element(k, index)?;
                 let v = self.eval(e)?;
                 self.assign(&key, v)?
             }
-            Prototype(name, t, ptr) => {
-                if self
-                    .prototypes
-                    .insert(name.clone(), (t.clone(), ptr.clone()))
+            Prototype(name, t, ptr, params) => {
+                let map = self
+                    .frames
+                    .last_mut()
+                    .map_or(&mut self.prototypes, |f| &mut f.prototypes);
+                if map
+                    .insert(name.clone(), (t.clone(), ptr.clone(), params.clone()))
                     .is_some()
                 {
                     return Err("duplicate prototype".into());
@@ -436,6 +521,17 @@ impl Machine<'_> {
             },
             Read(k) => self.read(k)?,
             Write(k) => self.write(k)?,
+            Invoke(k, true, args)
+                if p.routines.get(k).is_some_and(|&(start, is_proc)| {
+                    is_proc && matches!(p.body[start].op, Signature(..))
+                }) || self.prototypes.contains_key(k)
+                    || self
+                        .frames
+                        .last()
+                        .is_some_and(|frame| frame.prototypes.contains_key(k)) =>
+            {
+                self.apply(k, args)?;
+            }
             Invoke(k, proc, args) if *proc && !p.routines.contains_key(k) => {
                 self.external(k, args)?
             }
@@ -454,8 +550,8 @@ impl Machine<'_> {
                 }
                 self.frames.push(Frame {
                     resume: next,
-                    constants: vec![],
                     locals: proc.then(Map::new),
+                    ..Frame::default()
                 });
                 return Ok(start);
             }

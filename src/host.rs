@@ -74,7 +74,8 @@ impl Machine<'_> {
             let v = match self.field(k)?.0 {
                 Kind::Pointer => return Err("cannot load pointer".into()),
                 Kind::Char(_) => Value::Text(raw.clone()),
-                Kind::Decimal(..) => decimal(raw)?,
+                Kind::Void | Kind::Record(_) => return Err("expected scalar".into()),
+                Kind::Int | Kind::Decimal(..) => decimal(raw)?,
                 Kind::Ind => Value::Flag(match raw.as_str() {
                     "1" => true,
                     "0" => false,

@@ -1,0 +1,169 @@
+//! Record fields use qualified names. References point at an existing frame,
+//! including when forwarded through several procedure calls.
+use super::*;
+pub(super) struct Target {
+    depth: usize,
+    key: String,
+    readonly: bool,
+}
+impl Machine<'_> {
+    pub(super) fn resolve(&self, k: &str) -> Option<Target> {
+        let frame = self.frames.last()?;
+        if frame.aliases.is_empty() {
+            return None;
+        }
+        let root = k.split(['.', '(']).next()?;
+        let t = frame.aliases.get(root)?;
+        Some(Target {
+            depth: t.depth,
+            key: format!("{}{}", t.key, &k[root.len()..]),
+            readonly: t.readonly,
+        })
+    }
+    pub(super) fn bound(&self, t: &Target) -> Res<&(Kind, Value)> {
+        let vars = if t.depth == 0 {
+            &self.vars
+        } else {
+            self.frames[t.depth - 1]
+                .locals
+                .as_ref()
+                .ok_or("invalid reference scope")?
+        };
+        vars.get(&t.key)
+            .ok_or_else(|| format!("unknown target {}", t.key))
+    }
+    pub(super) fn store_bound(&mut self, t: &Target, v: Value) -> Res<()> {
+        if t.readonly {
+            return Err("assignment to CONST reference".into());
+        }
+        let vars = if t.depth == 0 {
+            &mut self.vars
+        } else {
+            self.frames[t.depth - 1]
+                .locals
+                .as_mut()
+                .ok_or("invalid reference scope")?
+        };
+        let (ty, target) = vars.get_mut(&t.key).ok_or("unknown target")?;
+        *target = ty.cast(v)?;
+        Ok(())
+    }
+    pub(super) fn reference(&self, expr: &Expr, param: &Parameter) -> Res<Target> {
+        let Expr::Var(k) = expr else {
+            return Err("reference requires a field".into());
+        };
+        if self.field(k)?.0 != param.kind {
+            return Err(format!("incompatible reference {k}"));
+        }
+        let mut t = self.resolve(k).unwrap_or_else(|| {
+            let local = self
+                .frames
+                .last()
+                .is_some_and(|f| f.locals.as_ref().is_some_and(|l| l.contains_key(k)));
+            Target {
+                depth: if local { self.frames.len() } else { 0 },
+                key: k.clone(),
+                readonly: local && self.frames.last().unwrap().constants.contains(k),
+            }
+        });
+        if param.mode == Mode::Const {
+            t.readonly = true
+        } else if t.readonly {
+            return Err("mutable reference to CONST".into());
+        }
+        self.bound(&t)?;
+        Ok(t)
+    }
+    pub(super) fn declare_record(&mut self, k: &str, t: &Kind, level: u8) -> Res<()> {
+        if level > 16 {
+            return Err("record depth limit".into());
+        }
+        self.declare(k.to_owned(), t, t.init())?;
+        if let Kind::Record(layout) = t {
+            let fields = self
+                .program
+                .templates
+                .get(layout)
+                .ok_or_else(|| format!("unknown template {layout}"))?;
+            for (name, ty, n) in fields {
+                let path = format!("{k}.{name}");
+                if *n == 0 {
+                    self.declare_record(&path, ty, level + 1)?
+                } else {
+                    for i in 1..=*n {
+                        self.declare_record(&format!("{path}({i})"), ty, level + 1)?
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn reset(&mut self, k: &str, src: Option<&str>) -> Res<()> {
+        let ty = &self.field(k)?.0;
+        if let Some(s) = src
+            && &self.field(s)?.0 != ty
+        {
+            return Err("incompatible record assignment".into());
+        }
+        if let Kind::Record(layout) = ty {
+            let fields = &self.program.templates[layout];
+            for (name, _, n) in fields {
+                for idx in 1..=(*n).max(1) {
+                    let suffix = if *n == 0 {
+                        format!(".{name}")
+                    } else {
+                        format!(".{name}({idx})")
+                    };
+                    self.reset(
+                        &format!("{k}{suffix}"),
+                        src.map(|s| format!("{s}{suffix}")).as_deref(),
+                    )?
+                }
+            }
+            Ok(())
+        } else {
+            let v = if let Some(from) = src {
+                self.field(from)?.1.clone()
+            } else {
+                ty.init()
+            };
+            self.assign(k, v)
+        }
+    }
+    pub(super) fn lookup(&mut self, args: &[Expr]) -> Res<Value> {
+        let target = self.eval(&args[0])?;
+        let Expr::Var(k) = &args[1] else {
+            return Err("expected array".into());
+        };
+        let start = if let Some(e) = args.get(2) {
+            functions::positive(self.eval(e)?)?
+        } else {
+            1
+        };
+        let count = if let Some(e) = args.get(3) {
+            Some(functions::positive(self.eval(e)?)?)
+        } else {
+            None
+        };
+        let end = count
+            .map_or(Some(65535), |n| start.checked_add(n - 1))
+            .ok_or("array index out of bounds")?;
+        if end > 65535
+            || start > end
+            || self.field(&format!("{k}({start})")).is_err()
+            || count.is_some() && self.field(&format!("{k}({end})")).is_err()
+        {
+            return Err("array index out of bounds".into());
+        }
+        for idx in start..=end {
+            self.tick()?;
+            let Ok((_, val)) = self.field(&format!("{k}({idx})")) else {
+                break;
+            };
+            if matches!(binary("=", val.clone(), target.clone())?, Value::Flag(true)) {
+                return decimal(&idx.to_string());
+            }
+        }
+        Ok(Value::Small(Compact::ZERO))
+    }
+}
