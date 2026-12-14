@@ -38,7 +38,20 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
             };
             Ok(format!("dcl-s {name} {kind} {};", col(44, 80)))
         }
-        "C" if col(7, 11).is_empty() => {
+        "C" if col(7, 8).is_empty() => {
+            let cond = col(9, 11).to_ascii_uppercase();
+            let guard = if cond.is_empty() {
+                String::new()
+            } else {
+                let number = cond.strip_prefix('N').unwrap_or(&cond);
+                if number.len() != 2 || !matches!(number.parse::<u8>(), Ok(1..=99)) {
+                    return Err("invalid condition indicator".into());
+                }
+                format!(
+                    "if {}*in{number};",
+                    if cond.starts_with('N') { "not " } else { "" }
+                )
+            };
             let (a, op, b, r) = (
                 col(12, 25),
                 col(26, 35).to_ascii_uppercase(),
@@ -48,6 +61,24 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
             let body = match op.as_str() {
                 "EVAL" | "IF" | "DOW" | "DOU" | "CALLP" if a.is_empty() => {
                     format!("{op} {}", col(36, 80))
+                }
+                "LOOKUP"
+                    if !a.is_empty()
+                        && r.is_empty()
+                        && col(64, 74).is_empty()
+                        && col(77, 80).is_empty() =>
+                {
+                    let ind = col(75, 76);
+                    let (array, index) = b
+                        .strip_suffix(')')
+                        .and_then(|s| s.split_once('('))
+                        .ok_or("expected indexed array")?;
+                    if ind.len() != 2 || !matches!(ind.parse::<u8>(), Ok(1..=99)) {
+                        return Err("expected EQ indicator".into());
+                    }
+                    format!(
+                        "{index} = %lookup({a}:{array}:{index}); *in{ind} = {index} <> 0; if not *in{ind}; {index} = 1; endif"
+                    )
                 }
                 _ if !col(64, 80).is_empty() => {
                     return Err("unsupported result attributes/indicators".into());
@@ -61,6 +92,9 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                     };
                     format!("{r} = {} {sign} {b}", if a.is_empty() { r } else { a })
                 }
+                "MOVEL" if a.is_empty() && !r.is_empty() && !b.is_empty() => {
+                    format!("MOVEL {b} {r}")
+                }
                 "MOVE" if a.is_empty() && !r.is_empty() && !b.is_empty() => format!("MOVE {b} {r}"),
                 "Z-ADD" if a.is_empty() && !r.is_empty() => format!("{r} = {b}"),
                 "DSPLY" | "BEGSR" if b.is_empty() && r.is_empty() => format!("{op} {a}"),
@@ -69,11 +103,18 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                 | "ENDDO" | "RETURN"
                     if a.is_empty() && b.is_empty() && r.is_empty() =>
                 {
-                    op
+                    op.clone()
                 }
                 _ => return Err(format!("unsupported fixed C operation or operands {op}")),
             };
-            Ok(format!("{body};"))
+            if !guard.is_empty() {
+                if !matches!(op.as_str(), "Z-ADD" | "LOOKUP" | "EVAL" | "MOVEL" | "MOVE") {
+                    return Err("unsupported guarded operation".into());
+                }
+                Ok(format!("{guard} {body}; endif;"))
+            } else {
+                Ok(format!("{body};"))
+            }
         }
         _ => Err("unsupported fixed layout".into()),
     }

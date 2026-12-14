@@ -76,6 +76,7 @@ pub enum Op {
     SetIndex(String, Expr, Expr),
     Substring(String, Box<[Expr; 3]>),
     Move(String, Expr),
+    MoveLeft(String, Expr),
     Leave(usize),
     Monitor(usize),
     OnError(usize),
@@ -433,6 +434,20 @@ impl Machine<'_> {
                     ..Frame::default()
                 });
                 return Ok(start);
+            }
+            MoveLeft(k, e) => {
+                let Value::Text(src) = self.eval(e)? else {
+                    return Err("MOVEL requires text".into());
+                };
+                let Value::Text(mut text) = self.field(k)?.1.clone() else {
+                    return Err("MOVEL requires text".into());
+                };
+                if !src.is_ascii() {
+                    return Err("non-ASCII MOVEL".into());
+                }
+                let len = text.len().min(src.len());
+                text.replace_range(..len, &src[..len]);
+                self.assign(k, Value::Text(text))?
             }
             Move(k, e) => {
                 let source = self.eval(e)?;

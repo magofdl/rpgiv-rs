@@ -275,6 +275,9 @@ impl Tokens {
             self.need("INTO")?;
             self.need(":")?;
             Op::Set(self.name()?, expr)
+        } else if self.eat("MOVEL") {
+            let src = self.expr(0)?;
+            Op::MoveLeft(self.name()?, src)
         } else if self.eat("MOVE") {
             let e = self.expr(0)?;
             Op::Move(self.name()?, e)
@@ -486,7 +489,8 @@ pub fn parse(src: &str) -> Res<Program> {
     let mut decl = Declarations::default();
     let mut in_ds = false;
     let mut sql = None::<String>;
-    for (i, raw) in src.lines().enumerate() {
+    let mut lines = src.lines().enumerate().peekable();
+    while let Some((i, raw)) = lines.next() {
         let line = i + 1;
         if full && i == 0 || raw.trim().is_empty() {
             continue;
@@ -508,6 +512,7 @@ pub fn parse(src: &str) -> Res<Program> {
             return Err(format!("line {line}: non-ASCII fixed card"));
         }
         let fixed;
+        let continued;
         let l = if free {
             raw
         } else {
@@ -529,7 +534,41 @@ pub fn parse(src: &str) -> Res<Program> {
                 fixed = crate::fixed::normalize(raw, &mut in_ds)
                     .map_err(|e| format!("line {line}: {e}"))?;
             }
-            &fixed
+            if raw
+                .as_bytes()
+                .get(5)
+                .is_some_and(|ch| ch.eq_ignore_ascii_case(&b'C'))
+                && raw.get(6..25).is_some_and(|x| x.trim().is_empty())
+                && raw.get(25..35).is_some_and(|op| {
+                    matches!(
+                        op.trim().to_ascii_uppercase().as_str(),
+                        "IF" | "EVAL" | "DOW" | "DOU"
+                    )
+                })
+            {
+                let mut joined = fixed;
+                while let Some((_, part)) = lines.peek() {
+                    if !part.is_ascii()
+                        || part.len() <= 35
+                        || !part.as_bytes()[5].eq_ignore_ascii_case(&b'C')
+                        || !part[6..35].trim().is_empty()
+                    {
+                        break;
+                    }
+                    if part.len() > 80 || part.contains('\t') {
+                        return Err("invalid continuation".into());
+                    }
+                    joined.pop();
+                    joined.push(' ');
+                    joined.push_str(part[35..].trim());
+                    joined.push(';');
+                    lines.next();
+                }
+                continued = joined;
+                &continued
+            } else {
+                &fixed
+            }
         };
         for tok in lex(l).map_err(|e| format!("line {line}: {e}"))? {
             if !tok.is_ascii() {
