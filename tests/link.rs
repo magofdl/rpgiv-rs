@@ -207,11 +207,7 @@ fn sql_parameters() {
     let r = run(src);
     assert_eq!(r.error, None);
     assert_eq!(r.output(), ["7", "19", "100", "33"]);
-    for extra in [
-        "order by case when qty=1 then 1 end",
-        "and exists(select x from t)",
-        "between 1 and 2",
-    ] {
+    for extra in ["into :x", ";exec sql commit", ";exec sql delete from bins"] {
         assert!(parse(&format!("**free\nexec sql declare c cursor for select qty from bins where area=:zone {extra};")).is_err())
     }
 }

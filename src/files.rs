@@ -37,7 +37,7 @@ impl Access {
 }
 #[derive(Default)]
 pub(super) struct Database {
-    formats: Map<String, dds::Format>,
+    pub(super) formats: Map<String, dds::Format>,
     globals: Vec<(String, Kind)>,
     pub files: Map<String, File>,
     pub equal: Map<String, bool>,

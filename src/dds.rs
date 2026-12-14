@@ -6,6 +6,7 @@ pub fn parse_dds(source: &str) -> Res<(String, Vec<(String, Kind)>)> {
     let fmt = schema(source)?;
     Ok((fmt.name, fmt.fields))
 }
+#[derive(Clone)]
 pub(super) struct Format {
     pub name: String,
     pub fields: Vec<(String, Kind)>,

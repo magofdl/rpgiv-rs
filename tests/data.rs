@@ -165,7 +165,7 @@ fn invalid_inputs() {
         "kfld x;",
         "klist y;",
         "parm x;",
-        "exec sql declare c cursor for select qty from bins where num=1;",
+        "exec sql declare c cursor for delete from bins where num=1;",
         "exec sql fetch c into qty;",
         "exec sql commit;",
     ] {

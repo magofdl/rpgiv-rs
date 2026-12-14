@@ -191,3 +191,36 @@ impl Machine<'_> {
         Ok(())
     }
 }
+
+impl Machine<'_> {
+    /// Stage all conversions before writing. A failed cast cannot leave half a record.
+    pub(super) fn correspond(&mut self, dest: &str, src: &str) -> Res<()> {
+        for name in [dest, src] {
+            if !matches!(self.field(name)?.0, Kind::Record(_)) {
+                return Err(format!("EVAL-CORR requires a record: {name}"));
+            }
+        }
+        let mut fields = vec![];
+        self.leaves(dest, &mut fields)?;
+        let mut writes = vec![];
+        for field in fields {
+            self.tick()?;
+            let source = format!("{src}{}", &field[dest.len()..]);
+            let Ok((_, value)) = self.field(&source) else {
+                continue;
+            };
+            let kind = &self.field(&field)?.0;
+            let converted = kind
+                .cast(value.clone())
+                .map_err(|e| format!("EVAL-CORR {field}: {e}"))?;
+            writes.push((field, converted))
+        }
+        if writes.is_empty() {
+            return Err("EVAL-CORR has no common fields".into());
+        }
+        for (field, value) in writes {
+            self.assign(&field, value)?
+        }
+        Ok(())
+    }
+}

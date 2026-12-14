@@ -11,9 +11,11 @@ pub use dds::parse_dds;
 mod files;
 mod fixed;
 mod host;
+mod query;
 mod sql;
 pub use files::{Access, FileSpec, Search};
 pub use host::*;
+pub use query::Query;
 pub use sql::Sql;
 mod layout;
 mod parser;
@@ -69,6 +71,7 @@ pub enum Expr {
 pub enum Op {
     Declare(String, Kind, Option<Expr>),
     Set(String, Expr),
+    Correspond(String, String),
     Display(Expr),
     Like(String, String, Option<Expr>),
     For(String, Expr, Expr, Expr, bool, usize),
@@ -550,6 +553,7 @@ impl Machine<'_> {
             Procedure(k, args) => {
                 self.apply(k, args)?;
             }
+            Correspond(dest, src) => self.correspond(dest, src)?,
             Set(k, Expr::Var(src))
                 if matches!(self.field(k)?.0, Kind::Record(_))
                     && matches!(self.field(src)?.0, Kind::Record(_)) =>
@@ -765,7 +769,7 @@ impl Machine<'_> {
                 }
             }
             Access(a) => self.access(a)?,
-            Sql(s) => self.sql_step(s)?,
+            Sql(s) => self.sql_step(pc, s)?,
             ExternalCall(k, args) => {
                 self.by_ref(k, args, None, &Kind::Void)?;
             }

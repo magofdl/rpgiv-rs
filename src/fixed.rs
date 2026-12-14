@@ -104,7 +104,8 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                 col(50, 63),
             );
             let body = match op.as_str() {
-                "FOR" | "RETURN" | "EVAL" | "IF" | "WHEN" | "DOW" | "DOU" | "CALLP"
+                "FOR" | "RETURN" | "EVAL-CORR" | "EVAL" | "IF" | "WHEN" | "DOW" | "DOU"
+                | "CALLP"
                     if a.is_empty() =>
                 {
                     format!("{op} {}", col(36, 80))

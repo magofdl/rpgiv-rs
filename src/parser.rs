@@ -506,6 +506,10 @@ impl Tokens {
             Op::LeaveSr
         } else if self.eat("WRITE") {
             Op::Write(self.name()?)
+        } else if self.eat("EVAL-CORR") {
+            let dest = self.field_name()?;
+            self.need("=")?;
+            Op::Correspond(dest, self.field_name()?)
         } else if self.eat("DSPLY") {
             Op::Display(self.expr(0)?)
         } else {
@@ -596,7 +600,8 @@ fn lex(line: &str) -> Res<Vec<String>> {
                 while let Some(ch) = it.next_if(|x| x.is_ascii_alphanumeric() || *x == '_') {
                     s.push(ch)
                 }
-                if (s.eq_ignore_ascii_case("dcl")
+                if (s.eq_ignore_ascii_case("eval")
+                    || s.eq_ignore_ascii_case("dcl")
                     || s.eq_ignore_ascii_case("end")
                     || s.eq_ignore_ascii_case("on")
                     || s.eq_ignore_ascii_case("ctl"))
@@ -733,7 +738,7 @@ pub fn parse(src: &str) -> Res<Program> {
                 && raw.get(25..35).is_some_and(|op| {
                     matches!(
                         op.trim().to_ascii_uppercase().as_str(),
-                        "WHEN" | "IF" | "EVAL" | "DOW" | "DOU"
+                        "WHEN" | "IF" | "EVAL" | "EVAL-CORR" | "DOW" | "DOU"
                     )
                 })
             {
@@ -879,7 +884,14 @@ pub fn parse(src: &str) -> Res<Program> {
                 }
             } else {
                 buf.push_back(tok);
-                if buf.len() > 128 {
+                let max = if buf.front().is_some_and(|t| t == "EXEC")
+                    && buf.get(1).is_some_and(|t| t == "SQL")
+                {
+                    2048
+                } else {
+                    128
+                };
+                if buf.len() > max {
                     return Err(format!("line {line}: statement too long"));
                 }
             }
@@ -1451,22 +1463,25 @@ impl Tokens {
             let name = self.name()?;
             self.need("CURSOR")?;
             self.need("FOR")?;
-            self.need("SELECT")?;
-            let mut cols = vec![self.name()?];
-            while self.eat(",") {
-                cols.push(self.name()?)
+            if self.0.make_contiguous().ends_with(&[
+                "FOR".to_owned(),
+                "READ".to_owned(),
+                "ONLY".to_owned(),
+            ]) {
+                self.0.truncate(self.0.len() - 3);
             }
-            self.need("FROM")?;
-            let table = self.name()?;
-            if self.eat("WHERE") {
-                let column = self.name()?;
-                self.need("=")?;
-                self.need(":")?;
-                let param = self.field_name()?;
-                Sql::Filtered(name, table, cols, column, param)
+            let mut simple = Tokens(self.0.clone());
+            if let Ok(s) = simple.simple_query(name.clone())
+                && simple.0.is_empty()
+            {
+                self.0.clear();
+                s
             } else {
-                Sql::Declare(name, table, cols)
+                Sql::Query(name, self.query_text(false)?.0)
             }
+        } else if matches!(self.peek(), "SELECT" | "WITH") {
+            let (q, fields) = self.query_text(true)?;
+            Sql::Into(q, fields)
         } else if self.eat("OPEN") {
             Sql::Open(self.name()?)
         } else if self.eat("FETCH") {
@@ -1492,5 +1507,71 @@ impl Tokens {
             return Err("unsupported SQL".into());
         };
         Ok(Op::Sql(stmt))
+    }
+}
+
+impl Tokens {
+    fn simple_query(&mut self, name: String) -> Res<Sql> {
+        self.need("SELECT")?;
+        let mut cols = vec![self.name()?];
+        while self.eat(",") {
+            cols.push(self.name()?)
+        }
+        self.need("FROM")?;
+        let table = self.name()?;
+        let op = if self.eat("WHERE") {
+            let column = self.name()?;
+            self.need("=")?;
+            self.need(":")?;
+            let param = self.field_name()?;
+            Sql::Filtered(name, table, cols, column, param)
+        } else {
+            Sql::Declare(name, table, cols)
+        };
+        Ok(op)
+    }
+    fn query_text(&mut self, single: bool) -> Res<(Query, Vec<String>)> {
+        if !matches!(self.peek(), "SELECT" | "WITH") {
+            return Err("expected SELECT or WITH".into());
+        }
+        let mut params = vec![];
+        let mut targets = vec![];
+        let mut sql = vec![];
+        while !self.0.is_empty() {
+            let tok = self.get()?;
+            match tok.as_str() {
+                "INTO" if single && targets.is_empty() => loop {
+                    self.need(":")?;
+                    targets.push(self.field_name()?);
+                    if !self.eat(",") {
+                        break;
+                    }
+                },
+                ":" => {
+                    params.push(self.field_name()?);
+                    sql.push("(? COLLATE RTRIM)".to_owned())
+                }
+                "?" | "$" | "@" | "#" | "INTO" | "UPDATE" | "DELETE" | "INSERT" | "DROP"
+                | "CREATE" | "PRAGMA" | "ATTACH" | "DETACH" | "ALTER" | "VACUUM" | "REINDEX"
+                | "ANALYZE" | "CURRENT_TIME" | "CURRENT_DATE" | "CURRENT_TIMESTAMP" => {
+                    return Err(format!("unsupported SQL token {tok}"));
+                }
+                "|" if self.eat("|") => sql.push("||".into()),
+                _ if tok.starts_with(char::from(39)) => {
+                    sql.push(format!("'{}'", tok[1..].replace("'", "''")))
+                }
+                _ => sql.push(tok),
+            }
+        }
+        if single && targets.is_empty() {
+            return Err("SELECT requires INTO".into());
+        }
+        Ok((
+            Query {
+                text: sql.join(" "),
+                params,
+            },
+            targets,
+        ))
     }
 }
