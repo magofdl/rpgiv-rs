@@ -372,3 +372,32 @@ fn cursor_example_and_cli() {
     assert_eq!(v["equal"], true);
     assert_eq!(v["left"]["error"], serde_json::Value::Null);
 }
+
+#[test]
+fn key_order_follows_dds_priority_and_typed_values() {
+    let mut f = fixture();
+    let dds = f.members.get_mut("DDS:BINS").unwrap();
+    *dds = dds.replace(
+        "K AREA\n     A          K NUM",
+        "K NUM\n     A          K AREA",
+    );
+    let program = parse("**free\ndcl-f bins keyed usage(*input); read bins; dsply area;").unwrap();
+    let run = |f: &Fixture| program.run(f);
+    let rows = f.tables.get_mut("BINS").unwrap();
+    rows[0].insert("NUM".into(), "002".into());
+    rows[0].insert("AREA".into(), "ZY".into());
+    rows[2].insert("NUM".into(), "10".into());
+    assert_eq!(run(&f).output(), ["Z"]);
+    f.tables.get_mut("BINS").unwrap().swap(1, 2);
+    assert_eq!(run(&f).error.as_deref(), Some("unsorted table BINS"));
+    let rows = f.tables.get_mut("BINS").unwrap();
+    rows[2].insert("AREA".into(), "B".into());
+    rows[0].insert("NUM".into(), "-1".into());
+    assert_eq!(run(&f).output(), ["Z"]);
+    f.tables.get_mut("BINS").unwrap()[0].insert("NUM".into(), "1000".into());
+    assert_eq!(run(&f).error.as_deref(), Some("decimal overflow"));
+    assert_eq!(
+        program.run_with_limit(&f, 1).error.as_deref(),
+        Some("step limit")
+    );
+}

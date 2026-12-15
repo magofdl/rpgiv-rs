@@ -1,5 +1,6 @@
 //! A file position is the gap before the next forward record.
 use super::*;
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 #[derive(Debug)]
@@ -178,8 +179,95 @@ pub(super) fn prepare(p: &Program, f: &Fixture) -> Res<(Database, Layouts)> {
     }
     Ok((db, layouts))
 }
+// Validate common DDS keys without constructing owned Values for every row.
+// On any unsupported value or invalid row, replay the general validator so
+// conversion errors, sort errors and the step limit retain their exact order.
+fn ordered_rows(rows: &[Row], keys: &[String], fields: &[(String, Kind)]) -> bool {
+    enum Column<'a> {
+        Other,
+        Byte(u8),
+        Text(usize, &'a str),
+        Integer(usize, u64),
+    }
+    let mut plan = Vec::with_capacity(fields.len());
+    for (name, kind) in fields {
+        let rank = keys.iter().position(|k| k == name);
+        let column = match (rank, kind) {
+            (None, _) => Column::Other,
+            (Some(_), Kind::Char(1)) => Column::Byte(0),
+            (Some(_), Kind::Char(w)) => Column::Text(*w, ""),
+            (Some(_), Kind::Decimal(p, 0)) if *p <= 18 => Column::Integer(*p as usize, 0),
+            _ => return false,
+        };
+        plan.push((name, rank.unwrap_or(keys.len()), column));
+    }
+    plan.sort_unstable_by_key(|(name, ..)| *name);
+    for row in rows {
+        if row.len() != plan.len() {
+            return false;
+        }
+        // Row iterates in column-name order. The earliest differing DDS
+        // key takes precedence, even if its column sorts last.
+        let mut first = keys.len();
+        let mut order = Ordering::Equal;
+        for ((name, raw), (expected, rank, column)) in row.iter().zip(&mut plan) {
+            if name != *expected {
+                return false;
+            }
+            let cmp = match column {
+                Column::Other => continue,
+                Column::Byte(previous) => {
+                    if !raw.is_ascii() {
+                        return false;
+                    }
+                    // A blank compares as the empty string, below even NUL.
+                    let value = match raw.as_bytes().first() {
+                        None | Some(b' ') => 0,
+                        Some(b) => b + 1,
+                    };
+                    value.cmp(&std::mem::replace(previous, value))
+                }
+                Column::Text(width, previous) => {
+                    if !raw.is_ascii() {
+                        return false;
+                    }
+                    let text = raw[..raw.len().min(*width)].trim_end_matches(' ');
+                    text.cmp(std::mem::replace(previous, text))
+                }
+                Column::Integer(width, previous) => {
+                    if raw.len() > *width || raw.is_empty() {
+                        return false;
+                    }
+                    let mut value = 0u64;
+                    for b in raw.bytes() {
+                        if !b.is_ascii_digit() {
+                            return false;
+                        }
+                        value = value * 10 + u64::from(b - b'0');
+                    }
+                    value.cmp(&std::mem::replace(previous, value))
+                }
+            };
+            if *rank < first && !cmp.is_eq() {
+                first = *rank;
+                order = cmp;
+            }
+        }
+        if order.is_lt() {
+            return false;
+        }
+    }
+    true
+}
 fn compare(a: &[Value], b: &[Value]) -> Res<Ordering> {
     for (x, y) in a.iter().zip(b) {
+        if let (Value::Text(x), Value::Text(y)) = (x, y) {
+            let cmp = x.trim_end_matches(' ').cmp(y.trim_end_matches(' '));
+            if cmp.is_eq() {
+                continue;
+            }
+            return Ok(cmp);
+        }
         if matches!(binary("=", x.clone(), y.clone())?, Value::Flag(true)) {
             continue;
         }
@@ -205,13 +293,14 @@ impl<'a> Machine<'a> {
             .get(name)
             .or_else(|| self.program.templates.get(name))
     }
-    fn disk_path(&self, file: &str, prefix: &str, col: &str) -> String {
-        self.db
-            .renames
-            .get(file)
-            .and_then(|map| map.get(col))
-            .cloned()
-            .unwrap_or_else(|| format!("{prefix}{col}"))
+    fn disk_path<'b>(&'b self, file: &str, prefix: &str, col: &'b str) -> Cow<'b, str> {
+        if let Some(path) = self.db.renames.get(file).and_then(|map| map.get(col)) {
+            Cow::Borrowed(path)
+        } else if prefix.is_empty() {
+            Cow::Borrowed(col)
+        } else {
+            Cow::Owned(format!("{prefix}{col}"))
+        }
     }
     fn row_key(&self, file: &str, prefix: &str, keys: &[String], row: &Row) -> Res<Vec<Value>> {
         keys.iter()
@@ -250,7 +339,7 @@ impl<'a> Machine<'a> {
             return Err("ambiguous file or format".into());
         }
         for (n, t) in fields {
-            let path = self.disk_path(k, &prefix, &n);
+            let path = self.disk_path(k, &prefix, &n).into_owned();
             if self.terminal.declared.remove(&path) {
                 if self.field(&path)?.0 != t {
                     return Err(format!("incompatible display field {path}"));
@@ -264,19 +353,23 @@ impl<'a> Machine<'a> {
             .tables
             .get(k)
             .ok_or_else(|| format!("missing table {k}"))?;
-        let mut last = None::<Vec<Value>>;
-        for row in rows {
-            self.tick()?;
-            if row.len() != columns.len() || columns.iter().any(|c| !row.contains_key(c)) {
-                return Err(format!("inconsistent columns {k}"));
+        if rows.len() <= self.remaining && ordered_rows(rows, &keys, &self.db.formats[k].fields) {
+            self.remaining -= rows.len();
+        } else {
+            let mut last = None::<Vec<Value>>;
+            for row in rows {
+                self.tick()?;
+                if row.len() != columns.len() || columns.iter().any(|c| !row.contains_key(c)) {
+                    return Err(format!("inconsistent columns {k}"));
+                }
+                let key = self.row_key(k, &prefix, &keys, row)?;
+                if let Some(prev) = last
+                    && compare(&prev, &key)?.is_gt()
+                {
+                    return Err(format!("unsorted table {k}"));
+                }
+                last = Some(key);
             }
-            let key = self.row_key(k, &prefix, &keys, row)?;
-            if let Some(prev) = last
-                && compare(&prev, &key)?.is_gt()
-            {
-                return Err(format!("unsorted table {k}"));
-            }
-            last = Some(key);
         }
         self.db.files.insert(
             k.clone(),
@@ -348,7 +441,11 @@ impl<'a> Machine<'a> {
         };
         file.current = None;
         let prefix = file.prefix.clone();
-        let keys = file.keys.clone();
+        let keys = if a.keys.is_empty() && a.special.is_none() {
+            vec![]
+        } else {
+            file.keys.clone()
+        };
         let mut pos = file.position;
         if let Some(dest) = receiver {
             let Kind::Record(id) = &self.field(dest)?.0 else {
@@ -456,7 +553,16 @@ impl<'a> Machine<'a> {
             }
             _ => return Err("unsupported file operation".into()),
         };
-        if let Some(i) = idx {
+        if let Some(i) = idx
+            && receiver.is_none()
+            && prefix.is_empty()
+            && !self.db.renames.contains_key(k)
+            && let id = self.db.files[k].order[i]
+            && let Some(row) = self.fixture.tables[k].get(id)
+            && !self.db.files[k].changes.contains_key(&id)
+        {
+            self.load(row)?;
+        } else if let Some(i) = idx {
             let dest = receiver.map(|r| format!("{r}.")).unwrap_or(prefix);
             let mut row = Row::new();
             for (col, raw) in self.stored(k, i) {
@@ -469,7 +575,7 @@ impl<'a> Machine<'a> {
                     if receiver.is_some() {
                         format!("{dest}{col}")
                     } else {
-                        self.disk_path(k, &dest, col)
+                        self.disk_path(k, &dest, col).into_owned()
                     },
                     value.clone(),
                 );
@@ -486,23 +592,19 @@ impl<'a> Machine<'a> {
     }
     fn flags(&mut self, k: &str, found: bool, eof: bool, equal: Option<bool>) {
         for name in [k, ""] {
-            self.eof.insert(name.into(), eof);
-            self.found.insert(name.into(), found);
+            host::set_flag(&mut self.eof, name, eof);
+            host::set_flag(&mut self.found, name, found);
             if let Some(value) = equal {
                 self.db.equal.insert(name.into(), value);
             }
         }
     }
     pub(super) fn write(&mut self, name: &str) -> Res<()> {
-        let k = self
-            .db
-            .aliases
-            .get(name)
-            .map_or(name, String::as_str)
-            .to_owned();
-        let Some(file) = self.db.files.get(&k) else {
+        let k = self.db.aliases.get(name).map_or(name, String::as_str);
+        let Some(file) = self.db.files.get(k) else {
             return self.output(name, None);
         };
+        let k = k.to_owned();
         if !file.add {
             return Err("file not declared for output".into());
         }

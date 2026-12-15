@@ -11,7 +11,7 @@ const POW10: [i64; 19] = {
     }
     powers
 };
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Compact {
     raw: i64,
     scale: u32,
@@ -29,6 +29,25 @@ impl Compact {
         } else {
             Some(self.raw / POW10[(self.scale - target) as usize])
         }
+    }
+    // Only truncate at a storage boundary. The destination cast still checks
+    // precision and INT range. Wider intermediates use exact rational division.
+    pub(super) fn divide_for(self, rhs: Self, target: &Kind) -> Option<Value> {
+        let scale = match target {
+            Kind::Int => 0,
+            Kind::Decimal(_, s) if *s <= 18 => *s,
+            _ => return None,
+        };
+        let shift = scale + rhs.scale;
+        let mut numerator = i128::from(self.raw);
+        let mut denominator = i128::from(rhs.raw);
+        if shift >= self.scale {
+            numerator *= i128::from(*POW10.get((shift - self.scale) as usize)?);
+        } else {
+            denominator *= i128::from(POW10[(self.scale - shift) as usize]);
+        }
+        let raw = i64::try_from(numerator.checked_div(denominator)?).ok()?;
+        Some(Value::Small(Self { raw, scale }))
     }
     pub(super) fn integer(self) -> Option<i64> {
         let unit = POW10[self.scale as usize];
@@ -52,24 +71,38 @@ impl Compact {
         if self.scale == 0 {
             return self.raw.to_string();
         }
-        let mut text = format!(
-            "{:0>width$}",
-            self.raw.unsigned_abs(),
-            width = self.scale as usize + 1
-        );
-        text.insert(text.len() - self.scale as usize, '.');
-        if !fixed {
-            while text.ends_with('0') {
-                text.pop();
-            }
-            if text.ends_with('.') {
-                text.pop();
+        // At most 19 digits plus a decimal point and a sign. Build backwards
+        // so leading fractional zeros and the sign need no string inserts.
+        let mut buf = [b'0'; 21];
+        let mut start = buf.len();
+        let mut raw = self.raw.unsigned_abs();
+        let mut scale = self.scale;
+        while !fixed && scale > 0 && raw.is_multiple_of(10) {
+            raw /= 10;
+            scale -= 1;
+        }
+        for _ in 0..scale {
+            start -= 1;
+            buf[start] += (raw % 10) as u8;
+            raw /= 10;
+        }
+        if scale > 0 {
+            start -= 1;
+            buf[start] = b'.';
+        }
+        loop {
+            start -= 1;
+            buf[start] += (raw % 10) as u8;
+            raw /= 10;
+            if raw == 0 {
+                break;
             }
         }
         if self.raw < 0 {
-            text.insert(0, '-')
+            start -= 1;
+            buf[start] = b'-';
         }
-        text
+        String::from_utf8(buf[start..].to_vec()).unwrap()
     }
     #[inline]
     pub(super) fn binary(self, op: &str, rhs: Self) -> Option<Value> {
@@ -126,6 +159,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn stored_division_matches_exact_conversion() {
+        let amount = Compact { raw: 100, scale: 2 };
+        let divisor = Compact { raw: 117, scale: 2 };
+        let stored = amount.divide_for(divisor, &Kind::Decimal(3, 2)).unwrap();
+        assert_eq!(stored.render(), "0.85");
+
+        let inputs: Vec<_> = [i64::MIN, -117, -1, 0, 1, 3, i64::MAX]
+            .into_iter()
+            .flat_map(|raw| [0, 2, 18].map(|scale| Compact { raw, scale }))
+            .collect();
+        for &a in &inputs {
+            for &b in &inputs {
+                for kind in [Kind::Int, Kind::Decimal(3, 2), Kind::Decimal(19, 18)] {
+                    if let Some(value) = a.divide_for(b, &kind) {
+                        let expected = kind.cast(Value::Num(a.rational() / b.rational()));
+                        assert_eq!(
+                            kind.cast(value).map(exact),
+                            expected.map(exact),
+                            "{a:?} / {b:?} as {kind:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn division_truncates_only_on_assignment() {
+        let run = |expr: &str| {
+            parse(&format!(
+                "**free\ndcl-s x packed(3:2); x = {expr}; dsply x;"
+            ))
+            .unwrap()
+            .run(&Fixture::default())
+        };
+        assert_eq!(run("1 / 3").output(), ["0.33"]);
+        assert_eq!(run("1 / 3 * 3").output(), ["1"]);
+        assert_eq!(run("1 / 0").error.as_deref(), Some("division by zero"));
+        assert_eq!(run("100 / 3").error.as_deref(), Some("decimal overflow"));
+    }
+
     // Force the existing arbitrary-precision path as an independent arithmetic
     // oracle. Compare rationals, not just the strings rounded for presentation.
     #[test]
@@ -136,6 +211,8 @@ mod tests {
             .flat_map(|raw| [0, 1, 2, 18].map(|scale| Compact { raw, scale }))
             .collect();
         for &a in &inputs {
+            assert_eq!(a.render(true), format_num(&a.rational(), a.scale));
+            assert_eq!(a.render(false), Value::Num(a.rational()).render());
             for &b in &inputs {
                 for op in ["+", "-", "*", "/", "%DIV", "=", "<>", "<", "<=", ">", ">="] {
                     let actual = binary(op, Value::Small(a), Value::Small(b)).map(exact);

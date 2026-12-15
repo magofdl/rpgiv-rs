@@ -18,7 +18,7 @@ pub struct Fixture {
     pub calls: Map<String, Row>,
     pub deny: Vec<String>,
 }
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Effect {
     Delete {
@@ -57,7 +57,7 @@ pub enum Effect {
 pub struct Report {
     #[serde(skip_serializing_if = "Row::is_empty")]
     pub observed: Row,
-    pub effects: Vec<Effect>,
+    pub effects: Effects,
     pub error: Option<String>,
     pub line: Option<usize>,
 }
@@ -90,8 +90,18 @@ impl Report {
             .collect()
     }
 }
+pub(super) fn set_flag(flags: &mut Map<String, bool>, name: &str, value: bool) {
+    if let Some(slot) = flags.get_mut(name) {
+        *slot = value;
+    } else {
+        flags.insert(name.into(), value);
+    }
+}
 impl Machine<'_> {
     pub(super) fn permit(&self, action: &str, k: &str) -> Res<()> {
+        if self.fixture.deny.is_empty() {
+            return Ok(());
+        }
         let request = format!("{action}:{k}");
         if self.fixture.deny.contains(&request) {
             Err(format!("permission denied {request}"))
@@ -118,22 +128,47 @@ impl Machine<'_> {
     }
     pub(super) fn load(&mut self, row: &Row) -> Res<()> {
         for (k, raw) in row {
-            let v = self.convert(k, raw)?;
-            self.assign(k, v)?
+            // convert_as already casts to the destination type. Only direct
+            // globals can skip the alias, view and CONST handling in assign.
+            if self.frames.is_empty()
+                && self.views.owner.is_empty()
+                && k != "SQLCOD"
+                && let Some((kind, dest)) = self.vars.get_mut(k)
+            {
+                if let (Kind::Char(width), Value::Text(text)) = (&*kind, &mut *dest) {
+                    if !raw.is_ascii() {
+                        return Err("non-ASCII field".into());
+                    }
+                    text.clear();
+                    text.push_str(&raw[..raw.len().min(*width)]);
+                    text.extend(std::iter::repeat_n(' ', *width - text.len()));
+                } else {
+                    *dest = Self::convert_as(kind, k, raw)?;
+                }
+            } else {
+                let v = self.convert(k, raw)?;
+                self.assign(k, v)?
+            }
         }
         Ok(())
     }
-    pub(super) fn read(&mut self, k: &str) -> Res<()> {
+    pub(super) fn read(&mut self, pc: usize, k: &str) -> Res<()> {
         self.permit("READ", k)?;
         let rows = self
             .fixture
             .tables
             .get(k)
             .ok_or_else(|| format!("missing table {k}"))?;
-        let index = self.cursors.entry(k.into()).or_default();
+        let pos = self.cursors.get(k).copied().unwrap_or_default();
+        let skipped = self.replay(pc, k, rows, pos);
+        let index = match self.cursors.get_mut(k) {
+            Some(index) => index,
+            None => self.cursors.entry(k.into()).or_default(),
+        };
+        *index += skipped;
         let row = rows.get(*index);
-        self.eof.insert(k.into(), row.is_none());
-        self.eof.insert(String::new(), row.is_none());
+        set_flag(&mut self.eof, k, row.is_none());
+        set_flag(&mut self.eof, "", row.is_none());
         if let Some(row) = row {
             if row.keys().ne(rows[0].keys()) {
                 return Err(format!("inconsistent columns {k}"));
@@ -209,9 +244,12 @@ impl Machine<'_> {
     pub(super) fn external(&mut self, k: &str, params: &[Expr]) -> Res<()> {
         self.permit("CALL", k)?;
         self.charge(k.len())?;
-        let mut args = vec![];
+        let mut args = Vec::with_capacity(params.len());
         for e in params {
-            let v = self.eval(e)?.render();
+            let v = match self.eval(e)? {
+                Value::Text(s) => s,
+                value => value.render(),
+            };
             self.charge(v.len())?;
             args.push(v)
         }
