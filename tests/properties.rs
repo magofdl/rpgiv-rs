@@ -21,6 +21,16 @@ proptest! {
     #![proptest_config(config())]
 
     #[test]
+    fn legacy_division_and_remainder_match_signed_integer_arithmetic(
+        a in -99999i32..=99999, b in prop_oneof![-999i32..=-1,1i32..=999],
+    ) {
+        let src=format!("     C           {a:10}DIV  {b:10}WHOLE   60\n     C                     MVR            REST    60\n     C           WHOLE     DSPLY\n     C           REST      DSPLY");
+        let r=rpgiv_rs::parse_rpg3(&src).unwrap().run(&Fixture::default());
+        prop_assert_eq!(&r.error,&None);
+        prop_assert_eq!(r.output(),[(a/b).to_string(),(a%b).to_string()]);
+    }
+
+    #[test]
     fn changed_rows_match_an_independent_edit_list(
         edits in prop::collection::btree_map(1usize..=3, -99999i32..=99999, 0..=3),
     ) {

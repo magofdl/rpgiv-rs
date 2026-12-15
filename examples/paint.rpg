@@ -1,0 +1,5 @@
+     C           *ENTRY    PLIST
+     C                     PARM           SHADE   3
+     C                     CALL 'TINT'
+     C           SHADE     PARM SHADE     SAMPLE  3
+     C           SHADE     DSPLY

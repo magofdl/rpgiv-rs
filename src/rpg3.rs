@@ -5,6 +5,19 @@ use super::{Map, Program, Res, parse};
 #[derive(Default)]
 struct Draft {
     structure: Option<Structure>,
+    date_order: String,
+    input_format: Option<String>,
+    defs: Map<String, String>,
+    areas: Map<String, String>,
+    pending: Option<Call>,
+    entry_seen: bool,
+    guard: String,
+    case_open: bool,
+    guarded_blocks: std::collections::BTreeSet<usize>,
+    likes: Vec<(usize, String)>,
+    area_expansion: usize,
+    after_div: bool,
+    indexed: Map<String, String>,
     arrays: Option<CompileData>,
     initial: Vec<(usize, String)>,
     data: bool,
@@ -26,6 +39,15 @@ struct Draft {
     ends: Vec<&'static str>,
 }
 
+struct Call {
+    line: usize,
+    target: String,
+    error: String,
+    before: String,
+    after: String,
+    args: Vec<String>,
+    guard: String,
+}
 struct Structure {
     name: String,
     line: usize,
@@ -81,6 +103,9 @@ fn indicator(s: &str) -> Res<String> {
 fn operand(s: &str) -> bool {
     let n = s.strip_prefix('-').unwrap_or(s);
     name(s)
+        || s.strip_suffix(')')
+            .and_then(|v| v.split_once('('))
+            .is_some_and(|(k, i)| name(k) && matches!(i.parse::<usize>(), Ok(1..=65535)))
         || (s.len() >= 2
             && s.starts_with('\'')
             && s.ends_with('\'')
@@ -114,8 +139,8 @@ impl Draft {
                 &[(59, 67)]
             }
             'F' if chars[52] == 'K' => &[(46, 52)],
-            'I' if chars[16] == 'E' => &[(6, 14)],
-            'I' => &[(6, 14), (52, 58)],
+            'I' if chars[16] == 'E' => &[(6, 14), (20, 30)],
+            'I' => &[(6, 14), (20, 30), (52, 58)],
             'E' => {
                 chars[57..].fill(' ');
                 &[(26, 32), (45, 51)]
@@ -125,7 +150,20 @@ impl Draft {
         };
         for &(start, end) in ranges {
             let token: String = chars[start..end].iter().collect();
-            let k = token.trim();
+            let text = token.trim();
+            if text.starts_with('!') {
+                return Err("invalid operand".into());
+            }
+            let (base, suffix) = if !text.starts_with(char::from(39))
+                && text.contains(',')
+                && !text.starts_with("*IN,")
+            {
+                let (base, idx) = text.split_once(',').unwrap();
+                (base, Some(idx))
+            } else {
+                (text, None)
+            };
+            let k = base;
             if name(k) {
                 let id = k.to_ascii_uppercase();
                 if id.starts_with("Q_") && self.aliases.values().any(|n| n == &id) {
@@ -155,6 +193,31 @@ impl Draft {
                     *dest = c
                 }
             }
+            if let Some(index) = suffix {
+                let (index, spacing) = index
+                    .split_once(':')
+                    .map_or((index, String::new()), |(i, s)| (i, format!(":{s}")));
+                if !matches!(index.parse::<usize>(), Ok(1..=65535)) {
+                    return Err("invalid array subscript".into());
+                }
+                let id = self
+                    .aliases
+                    .get(&base.to_uppercase())
+                    .map_or(base, String::as_str);
+                if !name(id) {
+                    return Err("invalid array".into());
+                }
+                let marker = format!("!{:05}", self.indexed.len());
+                if marker.len() > end - start {
+                    return Err("array reference limit".into());
+                }
+                self.indexed
+                    .insert(marker.clone(), format!("{id}({index}){spacing}"));
+                chars[start..end].fill(' ');
+                for (dest, c) in chars[start..end].iter_mut().zip(marker.chars()) {
+                    *dest = c
+                }
+            }
         }
         if !chars.iter().all(char::is_ascii) {
             return Err("unsupported non-ASCII literal or external name".into());
@@ -164,6 +227,11 @@ impl Draft {
     fn finish_structure(&mut self) -> Res<()> {
         if let Some(st) = self.structure.take() {
             let len = st.len.unwrap_or(st.end);
+            if len > 0 && st.fields.is_empty() {
+                self.fields
+                    .push((st.line, format!("dcl-s {} char({len});", st.name)));
+                return Ok(());
+            }
             if len == 0 || st.end > len || st.fields.is_empty() {
                 return Err("invalid positional structure".into());
             }
@@ -171,6 +239,37 @@ impl Draft {
                 .push((st.line, format!("dcl-ds {} len({len});", st.name)));
             self.fields.extend(st.fields);
             self.fields.push((st.line, "end-ds;".into()));
+        }
+        Ok(())
+    }
+    fn finish_call(&mut self) -> Res<()> {
+        if let Some(call) = self.pending.take() {
+            if call.target.is_empty() {
+                if call.args.is_empty() {
+                    return Err("empty entry PLIST".into());
+                }
+                for k in call.args {
+                    self.initial.push((
+                        call.line,
+                        format!("r3 input({k}:'ENTRY:{}');", k.to_ascii_uppercase()),
+                    ))
+                }
+            } else {
+                let mut stmt = format!(
+                    "{} call {}({}); {}",
+                    call.before,
+                    call.target,
+                    call.args.join(":"),
+                    call.after
+                );
+                if !call.error.is_empty() {
+                    stmt = handled(stmt, &call.error)?
+                }
+                if !call.guard.is_empty() {
+                    stmt = format!("if {}; {stmt} endif;", call.guard)
+                }
+                self.code.push((call.line, stmt))
+            }
         }
         Ok(())
     }
@@ -199,9 +298,34 @@ impl Draft {
         {
             return Ok(());
         }
+        self.indexed.clear();
         let padded = self.columns(raw)?;
         let col = |i: usize, j: usize| padded[i - 1..j].trim();
         let spec = col(6, 6).to_ascii_uppercase();
+        if spec != "C" || !col(28, 32).eq_ignore_ascii_case("PARM") {
+            self.finish_call()?
+        }
+        if spec == "I" && name(col(7, 14)) && col(15, 74).is_empty() && self.primary.is_none() {
+            self.input_format = Some(col(7, 14).into());
+            self.fields
+                .push((line, format!("r3 format({});", col(7, 14))));
+            return Ok(());
+        }
+        if spec == "I"
+            && col(7, 20).is_empty()
+            && name(col(21, 30))
+            && col(31, 52).is_empty()
+            && name(col(53, 58))
+            && col(59, 74).is_empty()
+        {
+            let fmt = self.input_format.as_ref().ok_or("missing input format")?;
+            self.fields.push((
+                line,
+                format!("r3 rename({fmt}:{}:{});", col(21, 30), col(53, 58)),
+            ));
+            return Ok(());
+        }
+        self.input_format = None;
         if spec == "E"
             && self.arrays.is_none()
             && col(7, 26).is_empty()
@@ -309,6 +433,7 @@ impl Draft {
             && matches!(col(19, 19), "" | "Y" | "M" | "D")
         {
             self.header = true;
+            self.date_order = col(19, 19).into();
             if !col(19, 19).is_empty() {
                 self.files.push((
                     line,
@@ -323,10 +448,16 @@ impl Draft {
         if spec == "I"
             && name(col(7, 14))
             && col(15, 16).is_empty()
-            && col(17, 20) == "E DS"
+            && matches!(col(17, 20), "E DS" | "ESDS")
             && name(col(21, 30))
             && col(31, 74).is_empty()
         {
+            self.fields
+                .push((line, format!("r3 layout({});", col(7, 14))));
+            if col(18, 18) == "S" {
+                self.initial
+                    .push((line, format!("r3 status({});", col(7, 14))))
+            }
             self.fields.push((
                 line,
                 format!("dcl-ds {} extname('{}'); end-ds;", col(7, 14), col(21, 30)),
@@ -453,7 +584,12 @@ impl Draft {
             return Ok(());
         }
         self.station = false;
-        if spec != "C" || !col(7, 8).is_empty() {
+        if spec != "C"
+            || !matches!(
+                (col(7, 8), col(28, 32)),
+                ("", _) | ("SR", "BEGSR" | "ENDSR") | ("OR" | "AN", _)
+            )
+        {
             return Err(format!("unsupported specification or control level {spec}"));
         }
         let (a, op, b, r) = (
@@ -463,6 +599,15 @@ impl Draft {
             col(43, 48),
         );
         let op = op.as_str();
+        let resolve = |v: &str| self.indexed.get(v).cloned().unwrap_or_else(|| v.to_owned());
+        let (a, b, r) = (resolve(a), resolve(b), resolve(r));
+        let (a, b, r) = (a.as_str(), b.as_str(), r.as_str());
+        let order = if self.date_order.is_empty() {
+            "M"
+        } else {
+            &self.date_order
+        };
+        let after_div = std::mem::replace(&mut self.after_div, op == "DIV");
         if matches!(op, "EXFMT" | "READC") && !self.has_station {
             return Err("missing WORKSTN file".into());
         }
@@ -488,15 +633,46 @@ impl Draft {
                 guards.push(format!("{negate}{}", indicator(col(i + 1, i + 2))?));
             }
         }
-        if !guards.is_empty()
+        let mut guard = guards.join(" and ");
+        if !self.guard.is_empty() {
+            let logic = match col(7, 8) {
+                "OR" => "or",
+                "AN" => "and",
+                _ => return Err("incomplete indicator continuation".into()),
+            };
+            if guard.is_empty() || self.guard.len() > 1024 {
+                return Err("invalid continued guard".into());
+            }
+            guard = format!("{} {logic} {guard}", std::mem::take(&mut self.guard));
+        } else if matches!(col(7, 8), "OR" | "AN") {
+            return Err("orphan guard continuation".into());
+        }
+        if op.is_empty() && !guard.is_empty() && col(18, 59).is_empty() {
+            self.guard = guard;
+            return Ok(());
+        }
+        if !guard.is_empty()
             && matches!(
                 op,
-                "KLIST" | "KFLD" | "BEGSR" | "ENDSR" | "ELSE" | "END" | "ENDIF" | "ENDDO"
+                "KLIST"
+                    | "KFLD"
+                    | "BEGSR"
+                    | "ENDSR"
+                    | "ELSE"
+                    | "ENDIF"
+                    | "ENDDO"
+                    | "PARM"
+                    | "PLIST"
+                    | "TAG"
+                    | "DEFN"
             )
         {
-            return Err("unsupported guarded block or definition".into());
+            return Err("unsupported guarded definition".into());
         }
-        if !(ext.is_empty() || op == "CHAIN" && ext.eq_ignore_ascii_case("N")) {
+        if !matches!(
+            (op, ext),
+            (_, "") | ("CHAIN", "N" | "n") | ("MOVE" | "MOVEL" | "CAT", "P")
+        ) {
             return Err(format!("unsupported extender {ext} on {op}"));
         }
         if !col(54, 59).is_empty()
@@ -511,40 +687,239 @@ impl Draft {
                     | "CHAIN"
                     | "SETLL"
                     | "SETGT"
+                    | "COMP"
+                    | "Z-ADD"
+                    | "ADD"
+                    | "SUB"
+                    | "MULT"
+                    | "DIV"
+                    | "MOVE"
+                    | "MOVEL"
+                    | "CALL"
+                    | "WRITE"
+                    | "UNLCK"
+                    | "DELET"
+                    | "UPDAT"
             )
         {
             return Err(format!("unsupported result indicators on {op}"));
         }
-        if matches!(op, "MOVE" | "MOVEL") && !col(49, 52).is_empty() {
-            // Equal-width literal moves overwrite every byte, unlike partial moves.
-            if !a.is_empty()
-                || !name(r)
-                || !scale.is_empty()
-                || !operand(b)
-                || !b.starts_with('\'')
-                || !len.bytes().all(|v| v.is_ascii_digit())
-                || len.parse::<usize>().ok() != Some(b[1..b.len() - 1].replace("''", "'").len())
-            {
-                return Err("MOVE requires a literal matching the declared CHAR width".into());
+        if matches!(op, "CALL" | "WRITE" | "UNLCK" | "DELET" | "UPDAT")
+            && (!flags[0].is_empty() || !flags[2].is_empty())
+        {
+            return Err("invalid error indicator".into());
+        }
+        if !col(49, 52).is_empty() {
+            let w = len.parse::<usize>().map_err(|_| "invalid result width")?;
+            if !name(r) || !(1..=999).contains(&w) {
+                return Err("invalid result name or width".into());
             }
-            self.fields.push((line, format!("dcl-s {r} char({len});")));
-        } else if !col(49, 52).is_empty() {
-            if !matches!(op, "Z-ADD" | "ADD" | "SUB" | "MULT" | "DIV")
-                || !name(r)
-                || !len.bytes().all(|b| b.is_ascii_digit())
-                || !matches!(len.parse::<usize>(), Ok(1..=15))
-                || !matches!(scale.parse::<usize>(), Ok(0..=9))
+            let ty = if scale.is_empty()
+                && matches!(
+                    op,
+                    "MOVE" | "MOVEL" | "MOVEA" | "CAT" | "SUBST" | "PARM" | "DEFN"
+                ) {
+                if matches!(op, "MOVE" | "MOVEL")
+                    && b.starts_with(char::from(39))
+                    && operand(b)
+                    && b[1..b.len() - 1].replace("''", "'").len() > w
+                {
+                    return Err("literal exceeds declared width".into());
+                }
+                format!("char({w})")
+            } else if matches!(
+                op,
+                "Z-ADD"
+                    | "ADD"
+                    | "SUB"
+                    | "MULT"
+                    | "DIV"
+                    | "DO"
+                    | "MVR"
+                    | "TIME"
+                    | "MOVE"
+                    | "MOVEL"
+                    | "PARM"
+            ) && w <= 15
+                && scale.parse::<usize>().is_ok_and(|d| d <= w)
             {
+                format!("packed({w}:{scale})")
+            } else {
                 return Err("unsupported result definition".into());
+            };
+            match self.defs.insert(r.to_ascii_uppercase(), ty.clone()) {
+                Some(old) if old != ty => return Err("incompatible result definitions".into()),
+                None => self.fields.push((line, format!("dcl-s {r} {ty};"))),
+                _ => (),
             }
-            self.fields
-                .push((line, format!("dcl-s {r} packed({len}:{scale});")));
+        }
+        if self.case_open && !op.starts_with("CAS") && op != "END" {
+            return Err("expected CAS or END".into());
         }
         if op != "KFLD" {
             self.active = None
         }
         let empty = a.is_empty() && b.is_empty() && r.is_empty();
-        let stmt = match op {
+        let mut stmt = match op {
+            "PLIST" | "CALL"
+                if r.is_empty()
+                    && ((op == "PLIST" && a == "*ENTRY" && b.is_empty())
+                        || (op == "CALL"
+                            && a.is_empty()
+                            && b.starts_with(char::from(39))
+                            && operand(b))) =>
+            {
+                if op == "PLIST" && std::mem::replace(&mut self.entry_seen, true) {
+                    return Err("duplicate entry PLIST".into());
+                }
+                self.pending = Some(Call {
+                    line,
+                    target: b.into(),
+                    error: flags[1].into(),
+                    before: String::new(),
+                    after: String::new(),
+                    args: vec![],
+                    guard,
+                });
+                return Ok(());
+            }
+            "PARM" if name(r) && (a.is_empty() || name(a)) && (b.is_empty() || operand(b)) => {
+                let call = self.pending.as_mut().ok_or("orphan PARM")?;
+                if call.args.len() >= 32
+                    || call.target.is_empty() && (!a.is_empty() || !b.is_empty())
+                {
+                    return Err("unsupported parameter list".into());
+                }
+                if !b.is_empty() {
+                    call.before += &format!("{r}={b}; ")
+                }
+                if !a.is_empty() {
+                    call.after += &format!("{a}={r}; ")
+                }
+                call.args.push(r.into());
+                return Ok(());
+            }
+            "DEFN" if a == "*LIKE" && name(b) && name(r) && len.is_empty() => {
+                self.likes.push((line, format!("dcl-s {r} like({b});")));
+                return Ok(());
+            }
+            "DEFN" if a == "*NAMVAR" && name(b) && name(r) => {
+                if self
+                    .areas
+                    .insert(r.to_ascii_uppercase(), b.to_ascii_uppercase())
+                    .is_some()
+                {
+                    return Err("duplicate named data area".into());
+                }
+                return Ok(());
+            }
+            "IN" if a.is_empty() && r.is_empty() => {
+                let mut inputs = String::new();
+                self.area_expansion += self.areas.len();
+                if self.area_expansion > 32768 {
+                    return Err("area expansion limit".into());
+                }
+                for (k, area) in &self.areas {
+                    if b == "*NAMVAR" || b.eq_ignore_ascii_case(k) {
+                        inputs += &format!("r3 input({k}:'DTAARA:{area}');")
+                    }
+                }
+                if inputs.is_empty() {
+                    return Err("undefined named data area".into());
+                }
+                inputs
+            }
+            "TIME" if a.is_empty() && b.is_empty() && name(r) => format!("r3 time({r}:'{order}');"),
+            "MVR" if after_div && a.is_empty() && b.is_empty() && name(r) => {
+                format!("r3 mvr({r});")
+            }
+            "MOVEA" if a.is_empty() && b == "*IN" && name(r) => format!("r3 save({r});"),
+            "MOVEA" if a.is_empty() && name(b) && (r == "*IN" || r.starts_with("*IN,")) => {
+                let n = r
+                    .strip_prefix("*IN,")
+                    .unwrap_or("1")
+                    .parse::<usize>()
+                    .map_err(|_| "invalid indicator start")?;
+                if !(1..=99).contains(&n) {
+                    return Err("invalid indicator start".into());
+                }
+                format!("r3 flags({b}:{n});")
+            }
+            "SUBST" if operand(a) && name(r) => {
+                let (src, pos) = b.split_once(':').unwrap_or((b, "1"));
+                if !name(src) || !operand(pos) {
+                    return Err("invalid SUBST".into());
+                }
+                format!("r3 movel({r}:%subst({src}:{pos}:{a}));")
+            }
+            "CAT" if operand(a) && name(r) => {
+                let (value, space) = if b.starts_with(char::from(39)) {
+                    (b, "'0'")
+                } else {
+                    b.split_once(':').unwrap_or((b, "'0'"))
+                };
+                if !operand(value) || !operand(space) {
+                    return Err("invalid CAT".into());
+                }
+                format!("r3 cat{ext}({r}:{a}:{value}:{space});")
+            }
+            "COMP" if operand(a) && operand(b) && r.is_empty() && !col(54, 59).is_empty() => {
+                comparisons(a, b, flags)?
+            }
+            "TAG" if name(a) && b.is_empty() && r.is_empty() => format!("r3 tag {a};"),
+            "GOTO" if a.is_empty() && name(b) && r.is_empty() => format!("r3 goto {b};"),
+            _ if op.starts_with("CAB") && operand(a) && operand(b) && name(r) => {
+                format!("if {a} {} {b}; r3 goto {r}; endif;", comparison(&op[3..])?)
+            }
+            _ if op.starts_with("CAS") && name(r) => {
+                let test = if op == "CAS" && a.is_empty() && b.is_empty() {
+                    "*on".into()
+                } else if operand(a) && operand(b) {
+                    format!("{a} {} {b}", comparison(&op[3..])?)
+                } else {
+                    return Err("invalid CAS".into());
+                };
+                let test = if guard.is_empty() {
+                    test
+                } else {
+                    format!("({guard}) and ({test})")
+                };
+                let keyword = if !self.case_open {
+                    self.ends.push("CASE");
+                    "if"
+                } else {
+                    "elseif"
+                };
+                self.case_open = true;
+                self.code
+                    .push((line, format!("{keyword} {test}; exsr {r};")));
+                return Ok(());
+            }
+            "DO" if (a.is_empty() || operand(a))
+                && operand(b)
+                && b != "*HIVAL"
+                && (r.is_empty() || name(r)) =>
+            {
+                let start = if a.is_empty() { "1" } else { a };
+                let counter = if r.is_empty() {
+                    let k = format!("RpgCounter{line}");
+                    self.fields.push((line, format!("dcl-s {k} packed(15);")));
+                    k
+                } else {
+                    r.to_owned()
+                };
+                self.ends.push("ENDFOR");
+                format!("for {counter} = {start} to {b};")
+            }
+            "DO" if a.is_empty() && r.is_empty() && matches!(b, "" | "*HIVAL") => {
+                if b.is_empty() {
+                    self.ends.push("ENDIF");
+                    "if *on;".into()
+                } else {
+                    self.ends.push("ENDDO");
+                    "dow *on;".into()
+                }
+            }
             "KLIST" if name(a) && b.is_empty() && r.is_empty() => {
                 let key = a.to_ascii_uppercase();
                 if self.lists.insert(key.clone(), vec![]).is_some() {
@@ -572,10 +947,22 @@ impl Draft {
             }
             "END" | "ENDDO" | "ENDIF" if empty => {
                 let end = self.ends.pop().ok_or("unmatched END")?;
-                if op != "END" && op != end {
+                if op != "END" && op != end && !(op == "ENDDO" && end == "ENDFOR") {
                     return Err("mismatched END".into());
                 }
-                format!("{end};")
+                if end == "CASE" {
+                    if !guard.is_empty() {
+                        return Err("guarded case end unsupported".into());
+                    }
+                    self.case_open = false;
+                    "endif;".into()
+                } else if !guard.is_empty() && matches!(end, "ENDDO" | "ENDFOR") {
+                    format!("if not ({guard}); leave; endif; {end};")
+                } else if !guard.is_empty() {
+                    return Err("guard requires loop end".into());
+                } else {
+                    format!("{end};")
+                }
             }
             _ if ["IF", "DOW", "DOU", "AND", "OR"]
                 .iter()
@@ -584,22 +971,14 @@ impl Draft {
                 && operand(b)
                 && r.is_empty() =>
             {
-                if !guards.is_empty() {
-                    return Err("guarded block unsupported".into());
+                if !guard.is_empty() && ["AND", "OR", "DOU"].iter().any(|s| op.starts_with(s)) {
+                    return Err("unsupported guarded continuation".into());
                 }
                 let (kind, test) = op.split_at(op.len() - 2);
                 if !matches!(kind, "IF" | "DOW" | "DOU" | "AND" | "OR") {
                     return Err(format!("unsupported comparison {op}"));
                 }
-                let cmp = match test {
-                    "EQ" => "=",
-                    "NE" => "<>",
-                    "GT" => ">",
-                    "GE" => ">=",
-                    "LT" => "<",
-                    "LE" => "<=",
-                    _ => return Err(format!("unsupported comparison {op}")),
-                };
+                let cmp = comparison(test)?;
                 self.condition = true;
                 if matches!(kind, "AND" | "OR") {
                     if !continuing {
@@ -638,46 +1017,43 @@ impl Draft {
             }
             "MOVE" | "MOVEL"
                 if a.is_empty()
-                    && name(r)
-                    && len.is_empty()
-                    && (name(b) || (operand(b) && b.starts_with('\''))) =>
+                    && (name(r) || super::indicator(r) || operand(r) && r.ends_with(')')) =>
             {
-                let width = if name(b) {
-                    format!("%size({b})")
-                } else {
-                    b[1..b.len() - 1].replace("''", "'").len().to_string()
-                };
-                if op == "MOVEL" {
-                    format!(
-                        "if {width} < %size({r}); %subst({r}:1:{width})={b}; else; {r}={b}; endif;"
-                    )
-                } else {
-                    format!(
-                        "if {width} < %size({r}); %subst({r}:%size({r})-{width}+1:{width})={b}; else; {r}=%subst({b}:{width}-%size({r})+1:%size({r})); endif;"
-                    )
+                match b {
+                    "*BLANK" | "*BLANKS" | "*ZERO" | "*ZEROS" | "*ON" | "*OFF" => {
+                        format!("{r}={b};")
+                    }
+                    "*DATE" => format!("r3 date({r}:'{order}');"),
+                    _ if b
+                        .strip_prefix("*ALL")
+                        .is_some_and(|s| s.starts_with(char::from(39)) && operand(s)) =>
+                    {
+                        format!("{r}={b};")
+                    }
+                    _ if operand(b)
+                        && b.starts_with(char::from(39))
+                        && scale.is_empty()
+                        && len.parse::<usize>().ok()
+                            == Some(b[1..b.len() - 1].replace("''", "'").len()) =>
+                    {
+                        format!("{r}={b};")
+                    }
+                    _ if operand(b) && r.ends_with(')') => format!("{r}={b};"),
+                    _ if operand(b) => format!("r3 {op}{ext}({r}:{b});"),
+                    _ => return Err("unsupported MOVE".into()),
                 }
             }
-            "MOVE" | "MOVEL"
-                if len.is_empty()
-                    && !matches!(
-                        b,
-                        "*ON" | "*OFF" | "*BLANK" | "*BLANKS" | "*ZERO" | "*ZEROS"
-                    ) =>
-            {
-                return Err("unsupported move operand".into());
+            "Z-ADD" if a.is_empty() && operand(b) && name(r) => format!("{r} = {b};"),
+            "DIV" if (a.is_empty() || operand(a)) && operand(b) && name(r) => {
+                let lhs = if a.is_empty() { r } else { a };
+                format!("r3 div({r}:{lhs}:{b});")
             }
-            "MOVE" | "MOVEL" | "Z-ADD" if a.is_empty() && operand(b) && name(r) => {
-                format!("{r} = {b};")
-            }
-            "ADD" | "SUB" | "MULT" | "DIV"
-                if (a.is_empty() || operand(a)) && operand(b) && name(r) =>
-            {
+            "ADD" | "SUB" | "MULT" if (a.is_empty() || operand(a)) && operand(b) && name(r) => {
                 let lhs = if a.is_empty() { r } else { a };
                 let sign = match op {
                     "ADD" => "+",
                     "SUB" => "-",
-                    "MULT" => "*",
-                    _ => "/",
+                    _ => "*",
                 };
                 format!("{r} = {lhs} {sign} {b};")
             }
@@ -691,25 +1067,75 @@ impl Draft {
             }
             "DELET" if a.is_empty() && name(b) && r.is_empty() => format!("delete {b};"),
             "UNLCK" if a.is_empty() && name(b) && r.is_empty() => format!("unlock {b};"),
+            "CLEAR" if a.is_empty() && name(b) && r.is_empty() => format!("clear {b};"),
+            "ENDSR" if name(a) && b.is_empty() && r.is_empty() => format!("r3 tag {a}; endsr;"),
             "CLEAR" if a.is_empty() && b.is_empty() && name(r) => format!("clear {r};"),
             "UPDAT" if a.is_empty() && name(b) && r.is_empty() => format!("update {b};"),
             "DSPLY" if operand(a) && b.is_empty() && r.is_empty() => format!("dsply {a};"),
             "EXSR" if a.is_empty() && name(b) && r.is_empty() => format!("exsr {b};"),
             "BEGSR" if name(a) && b.is_empty() && r.is_empty() => format!("begsr {a};"),
-            "RETRN" if empty => "return;".into(),
+            "RETRN" if empty => "r3 retrn;".into(),
             "ELSE" | "ENDSR" | "LEAVE" | "ITER" if empty => format!("{op};"),
             _ => return Err(format!("unsupported operation or operands {op}")),
         };
-        let stmt = if guards.is_empty() {
-            stmt
-        } else {
-            format!("if {}; {stmt} endif;", guards.join(" and "))
-        };
+        if matches!(
+            op,
+            "ADD" | "SUB" | "MULT" | "DIV" | "Z-ADD" | "MOVE" | "MOVEL"
+        ) && !col(54, 59).is_empty()
+        {
+            let zero = if matches!(op, "MOVE" | "MOVEL") {
+                "*blank"
+            } else {
+                "0"
+            };
+            stmt += &comparisons(r, zero, flags)?;
+        }
+        if matches!(op, "WRITE" | "UNLCK" | "DELET" | "UPDAT") && !flags[1].is_empty() {
+            stmt = handled(stmt, flags[1])?
+        }
+        if matches!(op, "END" | "ENDIF" | "ENDDO") {
+            if self.guarded_blocks.remove(&(self.ends.len() + 1)) {
+                stmt += " endif;"
+            }
+        } else if !guard.is_empty() {
+            if op == "DO" || op.starts_with("IF") || op.starts_with("DOW") {
+                self.guarded_blocks.insert(self.ends.len());
+                stmt = format!("if {guard}; {stmt}")
+            } else {
+                stmt = format!("if {guard}; {stmt} endif;")
+            }
+        }
         self.code.push((line, stmt));
         Ok(())
     }
 }
 
+fn comparison(test: &str) -> Res<&'static str> {
+    match test {
+        "EQ" => Ok("="),
+        "NE" => Ok("<>"),
+        "GT" => Ok(">"),
+        "GE" => Ok(">="),
+        "LT" => Ok("<"),
+        "LE" => Ok("<="),
+        _ => Err("invalid comparison".into()),
+    }
+}
+fn comparisons(a: &str, b: &str, flags: [&str; 3]) -> Res<String> {
+    let mut text = String::new();
+    for (flag, sign) in flags.into_iter().zip([">", "<", "="]) {
+        if !flag.is_empty() {
+            text += &format!(" {}=({a} {sign} {b});", indicator(flag)?)
+        }
+    }
+    Ok(text)
+}
+fn handled(stmt: String, flag: &str) -> Res<String> {
+    let ind = indicator(flag)?;
+    Ok(format!(
+        "monitor; {stmt} {ind}=*off; on-error; {ind}=*on; endmon;"
+    ))
+}
 fn lower(src: &str) -> Res<(String, Program)> {
     if src.len() > 1_000_000 {
         return Err("RPG III source limit".into());
@@ -719,6 +1145,10 @@ fn lower(src: &str) -> Res<(String, Program)> {
         draft
             .card(i + 1, raw)
             .map_err(|e| format!("RPG III line {}: {e}", i + 1))?;
+    }
+    draft.finish_call()?;
+    if !draft.guard.is_empty() || !draft.ends.is_empty() {
+        return Err("incomplete RPG III block".into());
     }
     draft.finish_structure()?;
     if draft.arrays.is_some() && !draft.data {
@@ -758,6 +1188,7 @@ fn lower(src: &str) -> Res<(String, Program)> {
         .files
         .into_iter()
         .chain(draft.fields)
+        .chain(draft.likes)
         .chain(draft.initial)
         .chain(draft.code)
     {
@@ -775,6 +1206,14 @@ fn lower(src: &str) -> Res<(String, Program)> {
     }
     for statement in &mut program.body {
         statement.line = lines[statement.line];
+        if let super::Op::Invoke(k, false, _) = &statement.op
+            && !program.routines.contains_key(k)
+        {
+            return Err(format!(
+                "RPG III line {}: undefined subroutine",
+                statement.line
+            ));
+        }
     }
     Ok((out, program))
 }

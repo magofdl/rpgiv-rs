@@ -326,7 +326,26 @@ impl Tokens {
         Ok(x)
     }
     fn op(&mut self) -> Res<Op> {
-        let op = if self.eat("DCL-S") {
+        let op = if self.peek() == "R3"
+            && self
+                .0
+                .get(1)
+                .is_some_and(|v| v.starts_with(|c: char| c.is_ascii_alphabetic()))
+        {
+            self.get()?;
+            let k = self.name()?;
+            match k.as_str() {
+                "RETRN" => Op::ExitProgram,
+                "TAG" => Op::Label(self.name()?),
+                "GOTO" => Op::Branch(self.name()?, 0),
+                _ => {
+                    self.need("(")?;
+                    let args = self.args()?;
+                    legacy::validate(&k, &args)?;
+                    Op::Legacy(k, args)
+                }
+            }
+        } else if self.eat("DCL-S") {
             let k = self.name()?;
             if self.eat("LIKE") {
                 self.need("(")?;
@@ -962,11 +981,31 @@ pub(super) fn link(
     use Op::*;
     let mut stack: Vec<usize> = vec![];
     let mut routines = Map::new();
+    let mut labels = Map::new();
+    let mut jumps = vec![];
+    let mut scope = None;
     for i in 0..body.len() {
         let line = body[i].line;
         let bad = || format!("line {line}: mismatched block");
         match &body[i].op {
+            Legacy(k, _)
+                if matches!(k.as_str(), "LAYOUT" | "FORMAT" | "RENAME") && !stack.is_empty() =>
+            {
+                return Err(bad());
+            }
+            ExitProgram
+                if scope.is_some_and(|j: usize| matches!(body[j].op, Begin(_, true, _))) =>
+            {
+                return Err(bad());
+            }
+            Label(k) => {
+                if labels.insert((scope, k.clone()), i).is_some() {
+                    return Err(format!("line {line}: duplicate TAG"));
+                }
+            }
+            Branch(k, _) => jumps.push((i, (scope, k.clone()))),
             Begin(k, p, _) => {
+                scope = Some(i);
                 if !stack.is_empty() || routines.insert(k.clone(), (i + 1, *p)).is_some() {
                     return Err(format!("line {line}: nested or duplicate routine"));
                 }
@@ -1008,7 +1047,10 @@ pub(super) fn link(
                         *back = start
                     }
                     (Until(_), EndDo(back)) => *back = start,
-                    (Begin(_, p, target), End(q)) if p == q => *target = i + 1,
+                    (Begin(_, p, target), End(q)) if p == q => {
+                        *target = i + 1;
+                        scope = None
+                    }
                     _ => return Err(bad()),
                 }
             }
@@ -1038,6 +1080,12 @@ pub(super) fn link(
     }
     if let Some(i) = stack.pop() {
         return Err(format!("line {}: unclosed block", body[i].line));
+    }
+    for (i, key) in jumps {
+        let target = *labels
+            .get(&key)
+            .ok_or_else(|| format!("line {}: missing TAG in routine", body[i].line))?;
+        body[i].op = Branch(key.1, target);
     }
     let mut ends = Map::new();
     for (i, s) in body.iter().enumerate() {

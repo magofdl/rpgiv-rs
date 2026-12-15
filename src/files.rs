@@ -41,6 +41,8 @@ impl Access {
 pub(super) struct Database {
     pub(super) formats: Map<String, dds::Format>,
     feedback: Row,
+    renames: Map<String, Row>,
+    pub(super) backing: BTreeSet<String>,
     globals: Vec<(String, Kind)>,
     pub files: Map<String, File>,
     pub equal: Map<String, bool>,
@@ -115,7 +117,41 @@ pub(super) fn prepare(p: &Program, f: &Fixture) -> Res<(Database, Layouts)> {
             }
         }
     }
+    let mut formats = Row::new();
     for stmt in &p.body {
+        if let Op::File(f) = &stmt.op {
+            formats.insert(db.formats[&f.name].name.clone(), f.name.clone());
+        }
+    }
+    for stmt in &p.body {
+        if let Op::Legacy(op, args) = &stmt.op {
+            match (op.as_str(), args.as_slice()) {
+                ("LAYOUT", [Expr::Var(k)]) => {
+                    if !layouts.contains_key(k) || !db.backing.insert(k.clone()) {
+                        return Err("invalid RPG III external structure".into());
+                    }
+                }
+                ("FORMAT", [Expr::Var(fmt)]) => {
+                    if !formats.contains_key(fmt) {
+                        return Err(format!("missing input format {fmt}"));
+                    }
+                }
+                ("RENAME", [Expr::Var(fmt), Expr::Var(src), Expr::Var(dst)]) => {
+                    let file = formats.get(fmt).ok_or("unknown input format")?;
+                    if !db.formats[file].fields.iter().any(|(n, _)| n == src)
+                        || db
+                            .renames
+                            .entry(file.clone())
+                            .or_default()
+                            .insert(src.clone(), dst.clone())
+                            .is_some()
+                    {
+                        return Err("unknown or duplicate renamed field".into());
+                    }
+                }
+                _ => (),
+            }
+        }
         let (file, ds) = match &stmt.op {
             Op::File(f) | Op::QualifiedFile(f) => (&f.name, &f.feedback),
             Op::Workstation(k, _, ds) => (k, ds),
@@ -169,11 +205,19 @@ impl<'a> Machine<'a> {
             .get(name)
             .or_else(|| self.program.templates.get(name))
     }
-    fn row_key(&self, prefix: &str, keys: &[String], row: &Row) -> Res<Vec<Value>> {
+    fn disk_path(&self, file: &str, prefix: &str, col: &str) -> String {
+        self.db
+            .renames
+            .get(file)
+            .and_then(|map| map.get(col))
+            .cloned()
+            .unwrap_or_else(|| format!("{prefix}{col}"))
+    }
+    fn row_key(&self, file: &str, prefix: &str, keys: &[String], row: &Row) -> Res<Vec<Value>> {
         keys.iter()
             .map(|k| {
                 self.convert(
-                    &format!("{prefix}{k}"),
+                    &self.disk_path(file, prefix, k),
                     row.get(k).ok_or("missing key field")?,
                 )
             })
@@ -206,7 +250,7 @@ impl<'a> Machine<'a> {
             return Err("ambiguous file or format".into());
         }
         for (n, t) in fields {
-            let path = format!("{prefix}{n}");
+            let path = self.disk_path(k, &prefix, &n);
             if self.terminal.declared.remove(&path) {
                 if self.field(&path)?.0 != t {
                     return Err(format!("incompatible display field {path}"));
@@ -226,7 +270,7 @@ impl<'a> Machine<'a> {
             if row.len() != columns.len() || columns.iter().any(|c| !row.contains_key(c)) {
                 return Err(format!("inconsistent columns {k}"));
             }
-            let key = self.row_key(&prefix, &keys, row)?;
+            let key = self.row_key(k, &prefix, &keys, row)?;
             if let Some(prev) = last
                 && compare(&prev, &key)?.is_gt()
             {
@@ -332,7 +376,7 @@ impl<'a> Machine<'a> {
         for (name, v) in keys.iter().zip(&target) {
             binary(
                 "=",
-                self.field(&format!("{prefix}{name}"))?.0.init(),
+                self.field(&self.disk_path(k, &prefix, name))?.0.init(),
                 v.clone(),
             )?;
         }
@@ -361,7 +405,10 @@ impl<'a> Machine<'a> {
             while lo < hi {
                 self.tick()?;
                 let mid = lo + (hi - lo) / 2;
-                let cmp = compare(&self.row_key(&prefix, &keys, self.stored(k, mid))?, &target)?;
+                let cmp = compare(
+                    &self.row_key(k, &prefix, &keys, self.stored(k, mid))?,
+                    &target,
+                )?;
                 if cmp.is_lt() || op == "SETGT" && cmp.is_eq() {
                     lo = mid + 1
                 } else {
@@ -370,7 +417,11 @@ impl<'a> Machine<'a> {
             }
             pos = lo;
             equal = pos < len
-                && compare(&self.row_key(&prefix, &keys, self.stored(k, pos))?, &target)?.is_eq();
+                && compare(
+                    &self.row_key(k, &prefix, &keys, self.stored(k, pos))?,
+                    &target,
+                )?
+                .is_eq();
         }
         let mut idx = None;
         let (found, eof) = match op {
@@ -392,8 +443,11 @@ impl<'a> Machine<'a> {
             "READ" | "READE" => {
                 if pos < len
                     && (op == "READ"
-                        || compare(&self.row_key(&prefix, &keys, self.stored(k, pos))?, &target)?
-                            .is_eq())
+                        || compare(
+                            &self.row_key(k, &prefix, &keys, self.stored(k, pos))?,
+                            &target,
+                        )?
+                        .is_eq())
                 {
                     idx = Some(pos);
                     pos += 1
@@ -411,7 +465,14 @@ impl<'a> Machine<'a> {
                     .get(&self.db.files[k].order[i])
                     .and_then(|v| v.get(col))
                     .unwrap_or(raw);
-                row.insert(format!("{dest}{col}"), value.clone());
+                row.insert(
+                    if receiver.is_some() {
+                        format!("{dest}{col}")
+                    } else {
+                        self.disk_path(k, &dest, col)
+                    },
+                    value.clone(),
+                );
             }
             self.load(&row)?
         }
@@ -452,17 +513,17 @@ impl<'a> Machine<'a> {
         let mut row = Row::new();
         self.charge(64 + name.len())?;
         for n in columns {
-            let text = self.formatted(&format!("{prefix}{n}"))?;
+            let text = self.formatted(&self.disk_path(&k, &prefix, &n))?;
             self.charge(n.len() + text.len())?;
             row.insert(n, text);
         }
-        let target = self.row_key(&prefix, &keys, &row)?;
+        let target = self.row_key(&k, &prefix, &keys, &row)?;
         let (mut lo, mut hi) = (0, self.db.files[&k].order.len());
         while lo < hi {
             self.tick()?;
             let mid = lo + (hi - lo) / 2;
             if compare(
-                &self.row_key(&prefix, &keys, self.stored(&k, mid))?,
+                &self.row_key(&k, &prefix, &keys, self.stored(&k, mid))?,
                 &target,
             )?
             .is_gt()
@@ -571,7 +632,7 @@ impl<'a> Machine<'a> {
         self.charge(name.len())?;
         let mut row = Row::new();
         for n in names {
-            let path = format!("{prefix}{n}");
+            let path = self.disk_path(&k, &prefix, &n);
             let v = self.formatted(&path)?;
             if self.db.files[&k].keys.contains(&n)
                 && !matches!(
@@ -644,7 +705,7 @@ impl Machine<'_> {
         let mut edits = vec![];
         for (key, ty, _) in fields {
             let value = row.get(key).ok_or("wrong INFDS column")?;
-            let dst = if self.vars.contains_key(ds) {
+            let dst = if self.vars.contains_key(ds) && !self.db.backing.contains(ds) {
                 format!("{ds}.{key}")
             } else {
                 key.clone()

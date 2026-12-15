@@ -19,7 +19,7 @@ cargo run --locked -- diff examples/keyed-fixed.rpgle examples/keyed.rpgle examp
 
 ## Migrating RPG III to free-form ILE RPG
 
-Use the experimental RPG/400 reader for **file processing and scripted workstation interactions**. Save an ASCII export with its original columns and the extension `.rpg3`. This selects RPG III for either side of `diff` and for `run`. Other extensions keep the RPG IV parser. Supply DDS formats and sample rows in the same JSON fixture as the rewrite.
+Use the experimental RPG/400 reader for **file processing and scripted workstation interactions**. Save an ASCII export with its original columns and the extension `.rpg3`. This selects RPG III for either side of `diff` and for `run`. Other extensions keep the RPG IV parser for those commands. To execute an RPG III source with its existing filename, use `run-rpg3`. Supply DDS formats and sample rows in the same JSON fixture as the rewrite.
 
 ```sh
 cargo run --locked -- run examples/edit-key.rpg3 examples/keyed.json
@@ -31,9 +31,29 @@ cargo run --locked -- diff examples/edit-scan.rpg3 examples/edit-scan.rpgle exam
 - [Keyed edit](examples/edit-key.rpg3) finds bin A/2 with a composite key and updates its quantity to 8. If the key is missing, it skips the update. Compare the [handwritten rewrite](examples/edit-key.rpgle).
 - [Sequential edit](examples/edit-scan.rpg3) increments only quantities below 20. The [free-form version](examples/edit-scan.rpgle) updates A/2 and A/10 in order and leaves B/1 unchanged.
 
-`convert-rpg3` writes a review draft to standard output. Choose a new destination file. The converter moves declarations to the top and drops comments and sequence numbers. In Rust, use `convert_rpg3(source)` for text or `parse_rpg3(source)` for a runnable program. Runtime errors refer to the original cards. Both APIs share the same translation, so comparing a draft with its own input cannot independently validate the migration. Check expected records, compare against a separately written implementation, and compile and test on IBM i.
+`convert-rpg3` writes a review draft to standard output. Choose a new destination file. The converter moves declarations to the top and drops original comments and sequence numbers. **Review every `r3` statement in the draft.** These are interpreter extensions for operations such as branches, storage transfers, and host inputs. Replace them with suitable ILE RPG before compiling on IBM i. A draft can contain original identifiers and literals. Keep it with the source. In Rust, use `convert_rpg3(source)` for text or `parse_rpg3(source)` for a runnable program. Runtime errors refer to the original cards. Both APIs share the same translation, so comparing a draft with its own input cannot independently validate the migration. Check expected records, compare against a separately written implementation, and compile and test on IBM i.
 
-The reader supports externally described full-procedural DISK files (input or update), KLIST/KFLD, CHAIN (including N), SETLL, SETGT, READ, READP, READE, UPDAT, numeric result declarations, basic arithmetic, equal-width literal MOVE/MOVEL with inline CHAR declarations, indicators, IFxx, DOWxx, DOUxx, subroutines, and display output. It reads C factors in columns 18–27 and 33–42, opcodes in 28–32, results in 43–48, attributes in 49–53, and resulting indicators in 54–59. Keep tabs out of fixed columns.
+The reader supports externally described full-procedural DISK files (input or update), KLIST/KFLD, CHAIN (including N), SETLL, SETGT, READ, READP, READE, UPDAT, numeric result declarations, basic arithmetic, fixed-width MOVE/MOVEL with optional padding, indicators, IFxx, DOWxx, DOUxx, subroutines, and display output. It reads C factors in columns 18–27 and 33–42, opcodes in 28–32, results in 43–48, attributes in 49–53, and resulting indicators in 54–59. Keep tabs out of fixed columns.
+
+### Testing an RPG III call without a server
+
+Run the [paint example](examples/paint.rpg) with its [local responses](examples/paint.json).
+
+```sh
+cargo run --locked -- run-rpg3 examples/paint.rpg examples/paint.json
+```
+
+The entry parameter `SHADE` starts as `red`. The program passes it to a simulated `TINT` call. The response writes `sky` into the first parameter by reference. The report records the original argument, displays `sky`, and shows the final value of `SHADE`. Change `calls.TINT.$1` to test a different response.
+
+| RPG III input | How to provide it |
+| --- | --- |
+| `*ENTRY PLIST` and `PARM` | Set `context["ENTRY:FIELD"]` for each entry field. Use uppercase names or the aliases shown in the draft. |
+| Literal `CALL` with consecutive `PARM` cards | Set `calls.PROGRAM` to an object with `$1`, `$2`, etc. Use an empty object for a call with no changes. Factor 2 initializes the parameter before the call. Factor 1 receives its value on success. |
+| `DEFN *NAMVAR` and `IN` | Set `context["DTAARA:AREA"]` to the simulated data area contents. `IN *NAMVAR` reads all areas defined so far. |
+| External program status DS | Provide its layout in `members["DDS:FORMAT"]` and a `context["PSDS:FIELD"]` value for each subfield. File feedback uses the separate `feedback` map. |
+| `TIME` and `*DATE` | Set `context.TIME` to six digits such as `"093015"` and `date` to `"2026-05-20"`. Date order follows the supported H option (M, D or Y), defaulting to M. |
+
+Missing responses and layouts stop execution. Simulate permission errors through `deny`. A supported operation with a low error indicator can handle a denied operation. Execution limits still stop the program.
 
 ### Replaying Edit File sessions
 
@@ -66,7 +86,9 @@ In the panel session, F06 submits changes to rows 3 and 1. READC returns them in
 
 - Declare `dcl-f panel workstn sfile(rows:rrn);` or use the supported fixed F form. Supply display DDS in `workstations.PANEL.dds` or describe the logical formats in `formats`. Each EXFMT consumes a scripted event with a format, a key (ENTER or F01–F24), optional input fields and optional changed rows. CA keys cannot submit edits. The simulation records screen effects and supports subfile WRITE, CHAIN by relative record number, UPDATE, READC and SFLCLR.
 - The display subset includes SFL, SFLCTL, CA/CF keys and field usage. SFLPAG and SFLSIZ are validated as metadata. SFLDSP and SFLDSPCTL do not render anything. There is no 5250 terminal, interactive keyboard, pagination or full DDS validation.
-- The RPG III cycle subset handles one primary IP or UP DISK file, an optional record indicator and a detail update with an optional indicator. Complex I/O specifications, control breaks, general jumps and arbitrary generated applications remain unsupported.
+- The RPG III cycle subset handles one primary IP or UP DISK file, an optional record indicator and a detail update with an optional indicator. Input specifications can rename fields of a declared disk format. Keep the original DDS column names in table rows and expected writes. Complex I/O specifications, control breaks and jumps between routines remain unsupported.
+- Local TAG/GOTO and CABxx branches can target a labeled ENDSR. CASxx invokes the first matching subroutine. The reader also handles SR markers, continued indicator conditions, guarded blocks, counted DO, DO *HIVAL and program exit through RETRN.
+- The [RPG III tests](tests/legacy.rs) cover COMP, MOVEA transfers between character fields and numbered indicators, constant array subscripts, CAT, SUBST, DEFN *LIKE and DIV followed by MVR. The remainder uses the quotient after assignment to its declared scale. Numeric transfers use the synthetic ASCII layout. Supported operations cover specific operand forms. A successful inspection does not establish whole-program compatibility.
 - Global positional I structures can overlap character and zoned fields using the synthetic ASCII layout. One compile-time character array or an alternating pair can load from trailing data. Supported national characters in local identifiers receive aliases in the draft. Review those mappings against external names.
 - Provide /COPY and /INCLUDE members in the fixture's `members` map. Pass the fixture after the source to `convert-rpg3`, or use `parse_rpg3_with_members` and `convert_rpg3_with_members` in Rust. Diagnostics refer to expanded lines. Source expansion never reads members from disk.
 
@@ -104,6 +126,7 @@ The first program displays `0.3`. The `diff` command compares two implementation
 | Command | Output and exit status |
 | --- | --- |
 | `rpgiv inspect-rpg3 SOURCE` | JSON source inventory without execution. Exits with 0 if the unexpanded source parses or 2 on failure. |
+| `rpgiv run-rpg3 SOURCE [fixture.json]` | Runs the RPG III reader regardless of file extension. Exits with 0 on success or 2 on failure. |
 | `rpgiv convert-rpg3 SOURCE [fixture.json]` | Free-form review draft on standard output. Exits with 0 on success or 2 on failure. |
 | `rpgiv run SOURCE [fixture.json]` | A JSON report. Exits with 0 on success or 2 on failure. |
 | `rpgiv diff LEFT RIGHT [fixture.json]` | Both reports and an `equal` flag. Exits with 0 for a match, including identical runtime errors, or 1 for a difference. Usage, file, JSON, and parse errors prevent comparison and exit with 2. Diagnostics go to stderr. |
@@ -291,7 +314,7 @@ Rust callers inspecting the AST should handle `Value::Small`. Use `Compact::rati
 
 ## Architecture and extension
 
-1. [fixed.rs](src/fixed.rs) normalizes supported columns. [parser.rs](src/parser.rs) tokenizes source, applies precedence, and links blocks and routines before execution.
+1. [rpg3.rs](src/rpg3.rs) translates RPG III cards and tracks original line numbers. [legacy.rs](src/legacy.rs) implements typed RPG III operations. [fixed.rs](src/fixed.rs) normalizes supported columns. [parser.rs](src/parser.rs) tokenizes source, applies precedence, and links blocks and routines before execution.
 2. [lib.rs](src/lib.rs) exposes the AST through `Program::statements()`. The machine executes instructions with resolved jumps, an explicit stack, and conversions at the destination.
 3. [files.rs](src/files.rs) resolves schemas and maintains positions and changes per run. [sql.rs](src/sql.rs) manages cursors.
 4. [host.rs](src/host.rs) handles fixtures, permissions, and effects. [main.rs](src/main.rs) handles files, JSON, and exit codes.
@@ -309,7 +332,7 @@ The suite combines engine unit tests, in-memory integration tests, and end-to-en
 | End to end | CLI arguments, JSON, exit codes, and differences | `cargo test --locked --offline cli` |
 | Full suite | All levels and documentation examples | `cargo test --locked --offline` |
 
-The three unit properties run 1,024 cases each by default. They check decimal round trips through scale 63, truncation and overflow against an independent i128 calculation, and CHAR prefix preservation and padding. The four integration properties run 256 cases each by default. One verifies that repeating EVAL-CORR yields the same result and preserves unmatched fields. Another compares two openings of the same cursor against rows filtered and sorted directly in Rust, including blanks, duplicates, and empty results. The third checks RPG III and free-form updates against an independent Rust rule over generated inventory rows. The fourth compares generated subfile edits with the expected ordered disk updates and repeats each session to check isolation.
+The three unit properties run 1,024 cases each by default. They check decimal round trips through scale 63, truncation and overflow against an independent i128 calculation, and CHAR prefix preservation and padding. The five integration properties run 256 cases each by default. One verifies that repeating EVAL-CORR yields the same result and preserves unmatched fields. Another compares two openings of the same cursor against rows filtered and sorted directly in Rust, including blanks, duplicates, and empty results. The third checks RPG III and free-form updates against an independent Rust rule over generated inventory rows. The fourth compares generated subfile edits with the expected ordered disk updates and repeats each session to check isolation. The fifth checks signed DIV and MVR results against Rust integer division and remainder.
 
 Normal runs use fixed seeds. To vary the generated cases reproducibly, run these commands.
 

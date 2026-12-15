@@ -24,12 +24,15 @@ fn execute() -> Result<u8, String> {
         print!("{}", convert_rpg3_with_members(&source, &fixture.members)?);
         return Ok(0);
     }
+    let force_legacy = args.first().is_some_and(|c| c == "run-rpg3");
     let (a, b, f) = match args.as_slice() {
-        [c, a, rest @ ..] if c == "run" && rest.len() <= 1 => (a, None, rest.first()),
+        [c, a, rest @ ..] if (c == "run" || force_legacy) && rest.len() <= 1 => {
+            (a, None, rest.first())
+        }
         [c, a, b, rest @ ..] if c == "diff" && rest.len() <= 1 => (a, Some(b), rest.first()),
         _ => {
             return Err(
-                "usage: rpgiv run FILE [fixture.json] | rpgiv diff LEFT RIGHT [fixture.json] | rpgiv convert-rpg3 FILE [fixture.json] | rpgiv inspect-rpg3 FILE"
+                "usage: rpgiv run FILE [fixture.json] | rpgiv run-rpg3 FILE [fixture.json] | rpgiv diff LEFT RIGHT [fixture.json] | rpgiv convert-rpg3 FILE [fixture.json] | rpgiv inspect-rpg3 FILE"
                     .into(),
             );
         }
@@ -42,7 +45,7 @@ fn execute() -> Result<u8, String> {
     };
     let run = |path: &String| {
         let src = read(path)?;
-        if path.to_ascii_lowercase().ends_with(".rpg3") {
+        if force_legacy || path.to_ascii_lowercase().ends_with(".rpg3") {
             parse_rpg3_with_members(&src, &fixture.members)
         } else {
             parse_with_members(&src, &fixture.members)

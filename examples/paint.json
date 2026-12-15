@@ -1,0 +1,5 @@
+{
+  "context": { "ENTRY:SHADE": "red" },
+  "calls": { "TINT": { "$1": "sky" } },
+  "observe": ["SHADE"]
+}

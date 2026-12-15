@@ -12,6 +12,7 @@ pub use dds::parse_dds;
 pub use display_dds::parse_display_dds;
 mod files;
 mod fixed;
+mod legacy;
 mod rpg3;
 pub use rpg3::{
     Inspection, convert_rpg3, convert_rpg3_with_members, inspect_rpg3, parse_rpg3,
@@ -79,6 +80,10 @@ pub enum Expr {
 }
 #[derive(Debug)]
 pub enum Op {
+    ExitProgram,
+    Label(String),
+    Branch(String, usize),
+    Legacy(String, Vec<Expr>),
     Declare(String, Kind, Option<Expr>),
     Positioned(String, usize, Vec<(String, Kind, usize)>),
     Set(String, Expr),
@@ -349,6 +354,7 @@ struct Machine<'a> {
     program: &'a Program,
     remaining: usize,
     expr_depth: usize,
+    remainder: Option<Value>,
     feedback_cursor: Map<String, usize>,
     views: position::Views,
     terminal: screen::Terminal,
@@ -580,6 +586,13 @@ impl Machine<'_> {
         use Op::*;
         let next = pc + 1;
         match &p.body[pc].op {
+            ExitProgram => {
+                self.frames.clear();
+                return Ok(p.body.len());
+            }
+            Branch(_, target) => return Ok(*target),
+            Label(_) => (),
+            Legacy(op, args) => self.legacy(op, args)?,
             Positioned(name, len, fields) => self.positioned(name, *len, fields)?,
             Declare(k, Kind::Record(layout), None) => {
                 self.declare_record(k, &Kind::Record(self.layout_name(layout)), 0)?
@@ -815,7 +828,19 @@ impl Machine<'_> {
             ExternalDs(name, _, qualified, template) => {
                 let layout = self.layout_name(name);
                 if !template {
-                    if *qualified {
+                    if self.db.backing.contains(name) {
+                        let mut len = 0;
+                        let mut fields = vec![];
+                        for (key, ty, _) in &self.layouts[&layout] {
+                            fields.push((key.clone(), ty.clone(), len + 1));
+                            len += match ty {
+                                Kind::Char(n) => *n,
+                                Kind::Decimal(n, _) => *n as usize,
+                                _ => return Err("unsupported external RPG III type".into()),
+                            }
+                        }
+                        self.positioned(name, len, &fields)?;
+                    } else if *qualified {
                         self.declare_record(name, &Kind::Record(layout), 0)?
                     } else {
                         for (k, t, _) in &self.layouts[&layout] {
@@ -908,13 +933,16 @@ impl Machine<'_> {
 }
 impl Program {
     fn handler(&self, pc: usize, error: &str) -> Option<usize> {
-        if !matches!(
-            error,
-            "division by zero"
-                | "decimal overflow"
-                | "invalid decimal"
-                | "array index out of bounds"
-        ) {
+        if !error.starts_with("permission denied ")
+            && !matches!(
+                error,
+                "no updatable record"
+                    | "division by zero"
+                    | "decimal overflow"
+                    | "invalid decimal"
+                    | "array index out of bounds"
+            )
+        {
             return None;
         }
         self.body[..pc].iter().rev().find_map(|s| match s.op {
@@ -959,6 +987,7 @@ impl Program {
         };
         let mut m = Machine {
             db,
+            remainder: None,
             feedback_cursor: Map::new(),
             views: Default::default(),
             terminal: Default::default(),
