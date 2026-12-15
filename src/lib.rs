@@ -18,7 +18,10 @@ pub use rpg3::{
     Inspection, convert_rpg3, convert_rpg3_with_members, inspect_rpg3, parse_rpg3,
     parse_rpg3_with_members,
 };
+mod effects;
+pub use effects::{EffectIter, Effects};
 mod host;
+mod replay;
 mod screen;
 pub use screen::{ScreenFormat, ScreenInput, Workstation};
 mod query;
@@ -33,7 +36,8 @@ mod position;
 mod records;
 pub use parser::parse;
 type Res<T> = Result<T, String>;
-#[derive(Debug, Clone)]
+const STORAGE_LIMIT: usize = 8_388_608;
+#[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     Unit,
     Num(Number),
@@ -265,7 +269,8 @@ impl Kind {
                     return Err("non-ASCII field".into());
                 }
                 t.truncate(*w);
-                Ok(Value::Text(format!("{t:w$}")))
+                t.extend(std::iter::repeat_n(' ', *w - t.len()));
+                Ok(Value::Text(t))
             }
             (Self::Pointer, Value::Proc(p)) => Ok(Value::Proc(p)),
             (Self::Ind, Value::Flag(b)) => Ok(Value::Flag(b)),
@@ -363,6 +368,7 @@ struct Machine<'a> {
     layouts: &'a Layouts,
     prototypes: Prototypes,
     cursors: Map<String, usize>,
+    checkpoint: Option<replay::Checkpoint>,
     eof: Map<String, bool>,
     found: Map<String, bool>,
     io_error: bool,
@@ -455,7 +461,47 @@ impl Machine<'_> {
         };
         self.scalar(l)?.binary(op, self.scalar(r)?)
     }
+    // Plain globals need one destination lookup. Aliases, views and local
+    // scopes must go through assign so their write rules still apply.
+    #[inline]
+    fn set_numeric(&mut self, k: &str, e: &Expr) -> Option<Res<()>> {
+        let Expr::Binary(op, l, r) = e else {
+            return None;
+        };
+        if !matches!(op.as_str(), "+" | "-" | "*" | "/" | "%DIV") {
+            return None;
+        }
+        let plain = self.frames.is_empty() && self.views.owner.is_empty() && k != "SQLCOD";
+        if !plain && op != "/" {
+            return None;
+        }
+        let (a, b) = (self.scalar(l)?, self.scalar(r)?);
+        if !plain {
+            let value = a.divide_for(b, &self.field(k).ok()?.0)?;
+            return Some(self.assign(k, value));
+        }
+        let (target, dest) = self.vars.get_mut(k)?;
+        if !matches!(target, Kind::Decimal(..) | Kind::Int) {
+            return None;
+        }
+        let value = if op == "/" {
+            a.divide_for(b, target)?
+        } else {
+            a.binary(op, b)?
+        };
+        Some(target.cast(value).map(|v| *dest = v))
+    }
     fn test(&mut self, e: &Expr) -> Res<bool> {
+        // NOT is lowered to equality with *OFF. Avoid constructing both
+        // operands for the EOF test on every iteration of a read loop.
+        if let Expr::Binary(op, l, r) = e
+            && op == "="
+            && self.expr_depth < 127
+            && let (Expr::Eof(k), Expr::Lit(Value::Flag(expected))) = (&**l, &**r)
+            && let Some(actual) = self.eof.get(k)
+        {
+            return Ok(actual == expected);
+        }
         if let Some(Value::Flag(v)) = self.simple_binary(e) {
             return Ok(v);
         }
@@ -564,10 +610,10 @@ impl Machine<'_> {
                 ))
             }
             Expr::Lit(v) => Ok(v.clone()),
-            Expr::Var(k) if matches!(self.field(k)?.0, Kind::Record(_)) => {
-                Ok(Value::Text(self.pack(k)?))
-            }
-            Expr::Var(k) => Ok(self.field(k)?.1.clone()),
+            Expr::Var(k) => match self.field(k)? {
+                (Kind::Record(_), _) => Ok(Value::Text(self.pack(k)?)),
+                (_, value) => Ok(value.clone()),
+            },
             Expr::Binary(op, l, r) if op == "AND" => {
                 Ok(Value::Flag(self.test(l)? && self.test(r)?))
             }
@@ -577,7 +623,7 @@ impl Machine<'_> {
     }
     fn charge(&mut self, n: usize) -> Res<()> {
         self.bytes += n;
-        if self.bytes > 8_388_608 {
+        if self.bytes > STORAGE_LIMIT {
             return Err("storage limit".into());
         }
         Ok(())
@@ -744,6 +790,7 @@ impl Machine<'_> {
                 }
             }
             Signature(..) | Result(_) => return Err("expected value invocation".into()),
+            Set(k, e) if let Some(result) = self.set_numeric(k, e) => result?,
             Set(k, e) if matches!(self.field(k)?.0, Kind::Record(_)) => {
                 let Value::Text(text) = self.eval(e)? else {
                     return Err("record requires text".into());
@@ -877,7 +924,7 @@ impl Machine<'_> {
                 return Ok(self.frames.pop().unwrap().resume);
             }
             Read(k) if self.db.files.contains_key(k) => self.access(&files::Access::read(k))?,
-            Read(k) => self.read(k)?,
+            Read(k) => self.read(pc, k)?,
             Write(k) => self.write(k)?,
             Invoke(k, true, args)
                 if self.private_symbol(k).is_some()
@@ -999,6 +1046,7 @@ impl Program {
             expr_depth: 0,
             prototypes: Map::new(),
             cursors: Map::new(),
+            checkpoint: None,
             eof: Map::new(),
             found: Map::new(),
             io_error: false,
@@ -1021,6 +1069,7 @@ impl Program {
                 Ok(n) => pc = n,
                 Err(e) => {
                     if let Some(to) = self.handler(pc, &e) {
+                        m.checkpoint = None;
                         pc = to;
                         continue;
                     }

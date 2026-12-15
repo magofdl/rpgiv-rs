@@ -149,6 +149,8 @@ assert_eq!(report, program.run(&Fixture::default()));
 
 The Cargo package is `rpgiv-rs` and the Rust crate is `rpgiv_rs`. Deserialize a `Fixture` with `serde_json::from_str`, reuse a parsed program, and compare reports with `==`. Each run has its own variables, indicators, stack, cursors, and effects.
 
+`Report.effects` is now an `Effects` collection. Indexing, `len()`, `iter()`, and `for event in &report.effects` read events in execution order. Repeated positions may share the same immutable payload. Use `report.effects.into_vec()` for an owned `Vec<Effect>` with independently editable entries. Use `events.into()` to construct the collection from a vector. The JSON array still contains every event.
+
 ## Deterministic fixtures
 
 See the [example fixture](examples/fixture.json) for the [item processing program](examples/rows.rpgle). All sections are optional. The interpreter uppercases RPG identifiers and uses JSON keys exactly as supplied. Row values are strings. Use a decimal point for numbers and `"0"` or `"1"` for indicators.
@@ -308,7 +310,7 @@ Source files may contain ASCII instructions and UTF-8 free-form comments. The si
 
 ## Arithmetic and performance
 
-The engine represents common decimals with a 64-bit integer coefficient and a scale from 0 to 18. Operations check for overflow. When an intermediate operation needs greater precision, the engine uses both original operands to compute an arbitrary-precision rational result. Assignment applies the declared scale and precision. Ordinary division retains its rational value until conversion. Indicators default to off and only occupy storage after a write.
+The engine represents common decimals with a 64-bit integer coefficient and a scale from 0 to 18. Operations check for overflow. When an intermediate operation needs greater precision, the engine uses both original operands to compute an arbitrary-precision rational result. Assignment applies the declared scale and precision. When assigning a quotient directly to a numeric field, the interpreter can scale the integer coefficients and truncate once at the destination scale. Division inside a larger expression retains its exact rational value until conversion. Indicators default to off and only occupy storage after a write.
 
 Rust callers inspecting the AST should handle `Value::Small`. Use `Compact::rational()` to obtain its exact value for processing alongside `Value::Num`. JSON reports retain their existing format.
 
@@ -362,8 +364,16 @@ cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo run --locked --release --example measure
+cargo run --locked --release --example measure_division
+cargo run --locked --release --example measure_rpg3
 ```
 
+The [division benchmark](examples/measure_division.rs) sums 10,000 amounts after dividing each by 3 or 1.17 and truncating to cents. It checks the totals before timing ten runs per divisor. Parsing is excluded. Use the stock-row benchmark above to measure mixed I/O and arithmetic.
+
+The [RPG III benchmark](examples/measure_rpg3.rs) times execution after parsing. It expands the keyed lookup and scan fixtures to 1,000 sorted rows, uses the supplied panel, cycle and paint fixtures unchanged, and measures a separate save of all 99 numbered indicators. Each run builds a fresh report. Fixture setup and JSON serialization are outside the timed loop.
+
 The [semantic tests](tests/semantics.rs) and [fixture, mutation, and CLI tests](tests/host.rs) cover zero, one, and multiple rows, ordering, late changes, errors, denied operations, limits, and isolation.
+
+The [stock benchmark](examples/measure.rs) cycles two rows to make 1,000 records. For simple `DOW NOT %EOF` scans of fixture tables, the interpreter can reuse a completed sequence of events when the field state repeats and the next block of input rows matches exactly. It charges every logical step and byte. Unique rows, changing accumulators, and loops with mutable disk or workstation I/O need ordinary execution. JSON serialization still visits all 2,001 stock events. Use representative input distributions when estimating throughput.
 
 Historical measurements come from the initial release before compatibility was expanded, using macOS arm64, Rust 1.96.0, and a release build. After warm-up, the [microbenchmark](examples/measure.rs) averaged 6.64 µs per parse over 1,000 repetitions and 3.77 ms per 1,000-row run over 20 repetitions, about 265,500 rows/s. Each run generated 2,001 events. The measurements exclude CLI startup, file reads, and JSON serialization.

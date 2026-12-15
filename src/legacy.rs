@@ -94,13 +94,40 @@ impl Machine<'_> {
             "DIV" => {
                 let a = self.eval(&args[1])?;
                 let b = self.eval(&args[2])?;
-                let q = self.field(k)?.0.cast(binary("/", a.clone(), b.clone())?)?;
+                let target = &self.field(k)?.0;
+                let quotient = match (&a, &b) {
+                    (Value::Small(x), Value::Small(y)) => x.divide_for(*y, target),
+                    _ => None,
+                };
+                let q = target.cast(match quotient {
+                    Some(v) => v,
+                    None => binary("/", a.clone(), b.clone())?,
+                })?;
                 self.remainder = Some(binary("-", a, binary("*", q.clone(), b)?)?);
                 self.assign(k, q)
             }
             "MVR" => {
                 let rem = self.remainder.take().ok_or("MVR requires DIV")?;
                 self.assign(k, rem)
+            }
+            "SAVE" if self.frames.is_empty() => {
+                // Unwritten indicators are off. Charge the entire array as
+                // before, but visit only stored numbered indicators.
+                self.remaining = self.remaining.checked_sub(99).ok_or("step limit")?;
+                let mut flags = [b'0'; 99];
+                for (name, (_, value)) in self.vars.range::<str, _>((
+                    std::ops::Bound::Included("*IN01"),
+                    std::ops::Bound::Included("*IN99"),
+                )) {
+                    if let [b'*', b'I', b'N', tens @ b'0'..=b'9', ones @ b'0'..=b'9'] =
+                        *name.as_bytes()
+                        && matches!(value, Value::Flag(true))
+                    {
+                        let n = (tens - b'0') * 10 + ones - b'0';
+                        flags[usize::from(n - 1)] = b'1';
+                    }
+                }
+                self.transfer(k, std::str::from_utf8(&flags).unwrap(), true, false)
             }
             "SAVE" => {
                 let mut text = String::new();

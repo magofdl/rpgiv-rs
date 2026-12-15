@@ -273,3 +273,24 @@ fn explicit_cli_dialect_accepts_an_unmodified_extension() {
     assert_eq!(r["observed"]["SHADE"], "sky");
     assert_eq!(r["error"], serde_json::Value::Null);
 }
+
+#[test]
+fn save_numbered_indicators_preserves_positions_and_budget() {
+    let src = [
+        c("", "SETON", "", "", "     0199"),
+        c("", "MOVEA", "*IN", "MASK", " 99"),
+        c("MASK", "DSPLY", "", "", ""),
+    ]
+    .join("\n");
+    let p = parse_rpg3(&src).unwrap();
+    let f = Fixture::default();
+    let check = p.run(&f);
+    assert_eq!(check.error, None);
+    assert_eq!(check.output(), [format!("1{}1", "0".repeat(97))]);
+    let limit = p.statements().len() + 99;
+    assert_eq!(p.run_with_limit(&f, limit), check);
+    assert_eq!(
+        p.run_with_limit(&f, limit - 1).error.as_deref(),
+        Some("step limit")
+    );
+}
