@@ -1685,6 +1685,7 @@ impl Tokens {
         }
         Ok((
             Query {
+                sources: crate::discover::sql_sources(&sql),
                 text: sql.join(" "),
                 params,
             },

@@ -15,6 +15,7 @@ use std::sync::{
 #[derive(Clone, Debug)]
 pub struct Query {
     pub(super) text: String,
+    pub(super) sources: Vec<String>,
     pub(super) params: Vec<String>,
 }
 pub(super) struct Rows {

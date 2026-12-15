@@ -4,6 +4,10 @@ use num_rational::BigRational as Number;
 use num_traits::Zero;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap as Map;
+mod discover;
+pub use discover::{Inventory, discover};
+mod coverage;
+pub use coverage::{Branch, BranchReport, Coverage};
 mod compact;
 pub use compact::Compact;
 mod dds;
@@ -350,6 +354,7 @@ struct Frame {
     constants: Vec<String>,
 }
 struct Machine<'a> {
+    hits: Option<&'a mut Map<usize, [u64; 2]>>,
     fixture: &'a Fixture,
     program: &'a Program,
     remaining: usize,
@@ -682,7 +687,11 @@ impl Machine<'_> {
                 };
                 self.assign(k, v)?
             }
-            Leave(to) | OnError(to) => return Ok(*to),
+            Leave(to) => return Ok(*to),
+            OnError(to) => {
+                self.hit(pc, false);
+                return Ok(*to);
+            }
             Monitor(_) | EndMon => (),
             Array(k, t, n) => {
                 for index in 1..=*n {
@@ -771,7 +780,8 @@ impl Machine<'_> {
             For(k, init, limit, _, down, to) => {
                 let start = self.eval(init)?;
                 self.assign(k, start)?;
-                if !self.in_range(k, limit, *down)? {
+                let enter = self.in_range(k, limit, *down)?;
+                if !self.hit(pc, enter) {
                     return Ok(*to);
                 }
             }
@@ -792,14 +802,25 @@ impl Machine<'_> {
                     delta,
                 )?;
                 self.assign(k, v)?;
-                if self.in_range(k, limit, *down)? {
+                let enter = self.in_range(k, limit, *down)?;
+                if self.hit(*start, enter) {
                     return Ok(start + 1);
                 }
             }
-            If(e, to) | While(e, to) if !self.test(e)? => return Ok(*to),
+            If(e, to) | While(e, to) => {
+                let pass = self.test(e)?;
+                if !self.hit(pc, pass) {
+                    return Ok(*to);
+                }
+            }
             Else(to) | Begin(_, _, to) => return Ok(*to),
             EndDo(to) => match &p.body[*to].op {
-                Until(e) if self.test(e)? => (),
+                Until(e) => {
+                    let done = self.test(e)?;
+                    if !self.hit(*to, done) {
+                        return Ok(*to);
+                    }
+                }
                 _ => return Ok(*to),
             },
             Workstation(k, lists, _) => self.open_station(k, lists)?,
@@ -925,7 +946,7 @@ impl Machine<'_> {
                 }
                 return Ok(self.frames.pop().map_or(p.body.len(), |f| f.resume));
             }
-            If(..) | While(..) | Until(..) | EndIf => (),
+            Until(..) | EndIf => (),
         }
         self.after_io(&p.body[pc].op)?;
         Ok(next)
@@ -957,11 +978,19 @@ impl Program {
         self.run_with_limit(fixture, 100_000)
     }
     pub fn run_with_limit(&self, fixture: &Fixture, limit: usize) -> Report {
+        self.evaluate(fixture, limit, None)
+    }
+    fn evaluate(
+        &self,
+        fixture: &Fixture,
+        limit: usize,
+        hits: Option<&mut Map<usize, [u64; 2]>>,
+    ) -> Report {
         if self.routines.values().any(|(_, proc)| *proc) {
             return std::thread::scope(|scope| {
                 let worker = std::thread::Builder::new()
                     .stack_size(16 * 1024 * 1024)
-                    .spawn_scoped(scope, || self.execute(fixture, limit));
+                    .spawn_scoped(scope, || self.execute(fixture, limit, hits));
                 match worker {
                     Ok(handle) => handle
                         .join()
@@ -973,9 +1002,14 @@ impl Program {
                 }
             });
         }
-        self.execute(fixture, limit)
+        self.execute(fixture, limit, hits)
     }
-    fn execute(&self, fixture: &Fixture, limit: usize) -> Report {
+    fn execute(
+        &self,
+        fixture: &Fixture,
+        limit: usize,
+        hits: Option<&mut Map<usize, [u64; 2]>>,
+    ) -> Report {
         let (db, layouts) = match files::prepare(self, fixture) {
             Ok(v) => v,
             Err(e) => {
@@ -986,6 +1020,7 @@ impl Program {
             }
         };
         let mut m = Machine {
+            hits,
             db,
             remainder: None,
             feedback_cursor: Map::new(),
@@ -1020,7 +1055,7 @@ impl Program {
             match result {
                 Ok(n) => pc = n,
                 Err(e) => {
-                    if let Some(to) = self.handler(pc, &e) {
+                    if let Some(to) = m.catch(pc, &e) {
                         pc = to;
                         continue;
                     }

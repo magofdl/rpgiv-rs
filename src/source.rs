@@ -7,7 +7,16 @@ pub(crate) fn expand_members(src: &str, members: &Row) -> Res<String> {
     expand_source(src, members, false)
 }
 pub(crate) fn expand_source(src: &str, members: &Row, legacy: bool) -> Res<String> {
+    expand_tracking(src, members, legacy, &mut |_, _| true)
+}
+pub(crate) fn expand_tracking(
+    src: &str,
+    members: &Row,
+    legacy: bool,
+    visit: &mut dyn FnMut(&str, bool) -> bool,
+) -> Res<String> {
     fn expand(
+        visit: &mut dyn FnMut(&str, bool) -> bool,
         data: &mut Option<bool>,
         src: &str,
         members: &Row,
@@ -58,10 +67,13 @@ pub(crate) fn expand_source(src: &str, members: &Row, legacy: bool) -> Res<Strin
                     if words.next().is_some_and(|s| !s.starts_with("//")) {
                         return Err("invalid copy directive".into());
                     }
+                    if !visit(&key, members.contains_key(&key)) {
+                        continue;
+                    }
                     let member = members
                         .get(&key)
                         .ok_or_else(|| format!("missing member {key}"))?;
-                    expand(data, member, members, out, depth + 1, budget)?;
+                    expand(visit, data, member, members, out, depth + 1, budget)?;
                 }
                 _ => {
                     if out.len() + line.len() + 1 > 1_000_000 {
@@ -76,6 +88,7 @@ pub(crate) fn expand_source(src: &str, members: &Row, legacy: bool) -> Res<Strin
     }
     let mut out = String::new();
     expand(
+        visit,
         &mut legacy.then_some(false),
         src,
         members,

@@ -137,3 +137,66 @@ fn invalid_plans_fail_before_reporting_success() {
         cli(&[OLD, &path], 2);
     }
 }
+
+#[test]
+fn discovery_compares_the_fixture_without_exposing_responses() {
+    let paint = cli(&["--discover", "examples/paint.rpg"], 1);
+    assert_eq!(
+        paint["missing"],
+        json!(["calls/TINT", "context/ENTRY:SHADE"])
+    );
+    let ready = cli(
+        &["--discover", "examples/paint.rpg", "examples/paint.json"],
+        0,
+    );
+    assert_eq!(paint["dependencies"], ready["dependencies"]);
+    assert_eq!(paint["response_slots"]["TINT"], json!(["$1"]));
+    assert!(!ready.to_string().contains("sky"));
+    let rows = cli(
+        &["--discover", "examples/rows.rpgle", "examples/fixture.json"],
+        0,
+    );
+    assert_eq!(rows["dependencies"]["calls"], json!(["RATE"]));
+    assert_eq!(rows["operations"]["send"], json!(["SEND"]));
+    let screen = cli(
+        &[
+            "--discover",
+            "examples/edit-cycle.rpg3",
+            "examples/edit-cycle.json",
+        ],
+        0,
+    );
+    assert_eq!(screen["dependencies"]["screen_formats"], json!(["EDIT"]));
+    assert_eq!(screen["operations"]["update"], json!(["BINREC"]));
+    let keyed = cli(
+        &["--discover", "examples/keyed.rpgle", "examples/keyed.json"],
+        0,
+    );
+    assert_eq!(
+        keyed["dependencies"]["members"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(keyed["keys"]["BINS"], json!(["AREA", "NUM"]));
+}
+#[test]
+fn coverage_threshold_is_per_program_and_excludes_shrinking() {
+    let full = cli(&[OLD, NEW, PLAN, "--min-coverage", "100"], 0);
+    for side in ["left", "right"] {
+        assert_eq!(full["coverage"][side]["covered"], 4);
+        assert_eq!(full["coverage"][side]["total"], 4);
+    }
+    let tmp = Temp::new("coverage");
+    let plan = tmp.write("plain.json", r#"{"fixture":{}}"#);
+    let left = tmp.write("left.rpgle", "**free\ndsply 'A';");
+    let right = tmp.write("right.rpgle", "**free\nif *on; dsply 'A'; endif;");
+    let below = cli(&[&left, &right, &plan, "--min-coverage", "51"], 1);
+    assert_eq!(below["coverage"]["left"]["percent"], Value::Null);
+    assert_eq!(below["coverage"]["right"]["percent"], 50.0);
+    assert_eq!(below["reason"], "branch coverage below minimum");
+    cli(&[&left, &right, &plan, "--min-coverage", "50"], 0);
+    cli(&[&left, &plan, "--min-coverage", "101"], 2);
+    let bad=tmp.write("bad.json",r#"{"fixture":{"context":{"x":"1"}},"vary":{"/context/x":{"integer":[100,999]}},"forbid":["display"]}"#);
+    let failure = cli(&[&right, &bad, "--coverage"], 1);
+    assert!(failure["shrink_attempts"].as_u64().unwrap() > 0);
+    assert_eq!(failure["coverage"]["left"]["branches"][0]["true_hits"], 1);
+}

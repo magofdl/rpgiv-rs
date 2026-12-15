@@ -9,12 +9,15 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path};
 
-const HELP: &str = "rpgiv verify SOURCE [OTHER] PLAN.json [--cases N] [--seed N] [--save FILE]
+const HELP: &str = "rpgiv verify SOURCE [OTHER] PLAN.json [--cases N] [--seed N] [--save FILE] [--coverage] [--min-coverage PERCENT]
+rpgiv verify --discover SOURCE [FIXTURE.json]
 rpgiv verify --init FIXTURE.json
 rpgiv verify --schema
 rpgiv verify --prompt
 Use .rpg or .rpg3 for RPG III. Other extensions use RPG IV.
-Exit 0 = passed, 1 = counterexample, 2 = setup error. --save creates a replay plan only on failure.";
+--coverage reports branch outcomes per source. --min-coverage checks each source (0..100).
+Exit 0 = passed, 1 = counterexample, low coverage or missing dependencies, 2 = setup error.
+--save creates a replay plan only for a counterexample.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -244,10 +247,16 @@ struct Failure {
     right: Option<Report>,
 }
 impl Suite<'_> {
-    fn test(&self, input: &Value) -> Result<Option<Failure>, String> {
+    fn test(
+        &self,
+        input: &Value,
+        coverage: Option<&mut Counters<'_>>,
+    ) -> Result<Option<Failure>, String> {
         let f = fixture(input)?;
-        let left = self.left.run(&f);
-        let right = self.right.as_ref().map(|p| p.run(&f));
+        let (left, right) = match coverage {
+            Some(c) => (c.left.run(&f), c.right.as_mut().map(|p| p.run(&f))),
+            None => (self.left.run(&f), self.right.as_ref().map(|p| p.run(&f))),
+        };
         let reason = if right.as_ref().is_some_and(|r| *r != left) {
             Some("reports differ".to_string())
         } else if let Some(problem) = check(self.plan, input, &left)? {
@@ -263,6 +272,27 @@ impl Suite<'_> {
             right,
         }))
     }
+}
+struct Counters<'p> {
+    left: rpgiv_rs::Coverage<'p>,
+    right: Option<rpgiv_rs::Coverage<'p>>,
+}
+fn finish(mut result: Value, coverage: Option<Counters<'_>>, minimum: u8) -> u8 {
+    if let Some(c) = coverage {
+        let left = c.left.report();
+        let right = c.right.map(|r| r.report());
+        if result["passed"] == true
+            && std::iter::once(&left)
+                .chain(right.iter())
+                .any(|r| r.covered * 100 < r.total * usize::from(minimum))
+        {
+            result["passed"] = json!(false);
+            result["reason"] = json!("branch coverage below minimum");
+        }
+        result["coverage"] = json!({"left":left,"right":right,"minimum":minimum});
+    }
+    println!("{result}");
+    u8::from(result["passed"] != true)
 }
 pub fn execute(args: &[String]) -> Result<u8, String> {
     if args == ["--help"] {
@@ -282,6 +312,24 @@ pub fn execute(args: &[String]) -> Result<u8, String> {
     {
         return template(path);
     }
+    if let [cmd, path, rest @ ..] = args
+        && cmd == "--discover"
+        && rest.len() <= 1
+    {
+        let f = if let Some(file) = rest.first() {
+            fixture(&serde_json::from_str(&read(Path::new(file))?).map_err(|e| e.to_string())?)?
+        } else {
+            Fixture::default()
+        };
+        let src = read(Path::new(path))?;
+        let ext = path.to_ascii_lowercase();
+        let inventory =
+            rpgiv_rs::discover(&src, ext.ends_with(".rpg") || ext.ends_with(".rpg3"), &f)?;
+        println!("{}", serde_json::to_string_pretty(&inventory).unwrap());
+        return Ok(u8::from(!inventory.missing.is_empty()));
+    }
+    let mut track = false;
+    let mut minimum = 0u8;
     let mut pos = vec![];
     let mut seed = None;
     let mut cases = None;
@@ -290,6 +338,15 @@ pub fn execute(args: &[String]) -> Result<u8, String> {
     while let Some(s) = args.next() {
         let mut next = || args.next().ok_or_else(|| format!("missing value for {s}"));
         match s.as_str() {
+            "--coverage" => track = true,
+            "--min-coverage" => {
+                track = true;
+                minimum = next()?
+                    .parse()
+                    .ok()
+                    .filter(|v| *v <= 100)
+                    .ok_or("coverage must be 0..100")?;
+            }
             "--seed" => seed = Some(next()?.parse().map_err(|_| "invalid seed")?),
             "--cases" => cases = Some(next()?.parse().map_err(|_| "invalid case count")?),
             "--save" => save = Some(next()?),
@@ -362,10 +419,14 @@ pub fn execute(args: &[String]) -> Result<u8, String> {
         ..Config::default()
     });
     let strategy: Vec<_> = slots.iter().map(|s| s.lo..=s.hi).collect();
+    let mut coverage = track.then(|| Counters {
+        left: suite.left.coverage(),
+        right: suite.right.as_ref().map(Program::coverage),
+    });
     for case in 1..=cases {
         let mut tree = strategy.new_tree(&mut runner).map_err(|e| e.to_string())?;
         let mut input = generate(&plan.fixture, &slots, &tree.current());
-        let Some(mut failure) = suite.test(&input)? else {
+        let Some(mut failure) = suite.test(&input, coverage.as_mut())? else {
             continue;
         };
         let mut attempts = 0;
@@ -373,7 +434,7 @@ pub fn execute(args: &[String]) -> Result<u8, String> {
         while more && attempts < 256 {
             attempts += 1;
             let candidate = generate(&plan.fixture, &slots, &tree.current());
-            if let Ok(Some(fail)) = suite.test(&candidate)
+            if let Ok(Some(fail)) = suite.test(&candidate, None)
                 && fail.reason == failure.reason
                 && fail.left.error == failure.left.error
                 && fail.right.as_ref().map(|r| &r.error) == failure.right.as_ref().map(|r| &r.error)
@@ -397,15 +458,15 @@ pub fn execute(args: &[String]) -> Result<u8, String> {
             )
             .map_err(|e| e.to_string())?;
         }
-        println!(
-            "{}",
-            json!({"passed":false,"seed":seed,"case":case,"reason":failure.reason,"shrink_attempts":attempts,"left":failure.left,"right":failure.right,"saved":save})
-        );
-        return Ok(1);
+        return Ok(finish(
+            json!({"passed":false,"seed":seed,"case":case,"reason":failure.reason,"shrink_attempts":attempts,"left":failure.left,"right":failure.right,"saved":save}),
+            coverage,
+            minimum,
+        ));
     }
-    println!(
-        "{}",
-        json!({"passed":true,"seed":seed,"cases":cases,"inputs":slots.len(),"differential":other.is_some()})
-    );
-    Ok(0)
+    Ok(finish(
+        json!({"passed":true,"seed":seed,"cases":cases,"inputs":slots.len(),"differential":other.is_some()}),
+        coverage,
+        minimum,
+    ))
 }

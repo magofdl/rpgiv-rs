@@ -282,7 +282,7 @@ impl Machine<'_> {
             };
             pc = match result {
                 Ok(n) => n,
-                Err(e) => p.handler(pc, &e).ok_or(e)?,
+                Err(e) => self.catch(pc, &e).ok_or(e)?,
             }
         }
         Err("missing return value".into())
