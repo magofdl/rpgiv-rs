@@ -1,3 +1,4 @@
+mod generate;
 mod verify;
 use rpgiv_rs::{Fixture, convert_rpg3_with_members, parse_rpg3_with_members, parse_with_members};
 use std::{env, fs, process::ExitCode};

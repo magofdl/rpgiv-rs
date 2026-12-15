@@ -16,6 +16,7 @@ use std::sync::{
 pub struct Query {
     pub(super) text: String,
     pub(super) sources: Vec<String>,
+    pub(super) projections: Vec<String>,
     pub(super) params: Vec<String>,
 }
 pub(super) struct Rows {

@@ -24,6 +24,40 @@ cargo run --locked -- verify examples/edit-cycle.rpg3 examples/edit-cycle.rpgle 
 
 Each command prints a JSON summary with `"passed":true` on success. The [paint plan](examples/paint.verify.json) varies the entry parameter and injected call response. The [scan plan](examples/scan.verify.json) varies the number of rows and each quantity independently. The [cancel plan](examples/cancel.verify.json) checks that F03 produces neither an update nor a deletion.
 
+### Generate synthetic DDS, stubs and a spy trace
+
+Start with a supported RPG III or RPG IV entry point. The generator inspects the parsed program, fills gaps in its inputs, runs it locally and records what happened. It uses the same rules for your program and the examples. Choose a **new directory** for each scenario.
+
+```sh
+cargo run --locked -- verify --generate examples/edit-panel.rpg3 target/panel-demo --rows 3
+cargo run --locked -- verify examples/edit-panel.rpg3 target/panel-demo/plan.json --coverage
+cargo run --locked -- verify examples/edit-panel.rpg3 examples/edit-panel.rpgle target/panel-demo/plan.json --coverage
+```
+
+The default session loads three rows and presses F03. This exercises the exit path. To test editing, supply a sequence of screen events such as the one in [edit-panel.json](examples/edit-panel.json). Try `--rows 0` and `--rows 1` in separate directories for empty and single-row cases.
+
+| Local artifact | What to review |
+| --- | --- |
+| `fixture.json` | Inferred record layouts, logical display DDS, rows, context, feedback and stubs. A default call stub preserves arguments and supplies zero for a required return. |
+| `spy.json` | The final run's ordered effects, including actual call arguments, screen events and record changes, observed fields and any error. |
+| `plan.json` | A replay check for successful execution, exact effects and any observed fields. Keep it next to the fixture. |
+| `coverage.json` | Branch outcomes reached in the final run. |
+| `manifest.json` | Dependency inventory, assumptions, attempts, linked module paths and execution status. |
+
+**A snapshot can preserve a bug.** Review the trace and add independent business assertions before using it as a migration baseline. For property tests, start with `verify --init target/panel-demo/fixture.json` and vary inputs with explicit rules instead of expecting every case to produce the same trace. Keep generated files private. They may contain supplied source members, identifiers, arguments and data.
+
+Use `--fixture FILE` to preserve known inputs, including empty tables and explicit call responses. Use `--format FILE=RECORD` to resolve an ambiguous disk format, `--rows 0..100` for generated tables and `--key ENTER` or `--key F01` through `F24` for generated displays. Supply real source dependencies locally. Repeat `--module` on replay. Supplied members are saved in the fixture.
+
+```sh
+cargo run --locked -- verify --generate examples/keyed.rpgle target/key-demo --fixture examples/keyed.json
+cargo run --locked -- verify --generate examples/driver.rpgle target/link-demo --member LAB/SRC,API=examples/interface.rpgleinc --module examples/service.rpgle
+cargo run --locked -- verify examples/driver.rpgle target/link-demo/plan.json --module examples/service.rpgle
+```
+
+In Rust, call `program.generate(serde_json::json!({}), &rpgiv_rs::GenerateOptions::default())?` on a parsed or linked program. Inspect `spy.error` before using the returned fixture.
+
+**Inference limits.** Field ownership, lengths, precision, key order and SQL columns are provisional. Unqualified fields can be assigned to the first inferred file and keys can repeat. Supply layouts for ambiguous files, complex SQL or multiple workstations and subfiles. Dynamic dependencies can remain unresolved. Generation allows up to 64 inferred schemas, 256 fields per generated layout, 32,768 generated table cells and 64 attempts to supply missing display or feedback events. Each attempt starts fresh with normal execution limits. A runtime failure exits with code 1 and leaves a diagnostic draft whose plan still requires success. Setup errors exit with code 2. Existing directories are never overwritten.
+
 ### Discover dependencies before running a program
 
 Run discovery once with just the source, then supply a fixture to check which inputs are present. The first example intentionally exits with code 1 because it needs an entry parameter and a call response. The second exits with code 0.
@@ -214,6 +248,7 @@ The first program displays `0.3`. The `diff` command compares two implementation
 
 | Command | Output and exit status |
 | --- | --- |
+| `rpgiv verify --generate SOURCE NEW_DIRECTORY` | [Generate synthetic inputs and a replayable spy trace](#generate-synthetic-dds-stubs-and-a-spy-trace). |
 | `rpgiv verify --discover SOURCE [FIXTURE.json]` | [Inspect dependencies](#discover-dependencies-before-running-a-program) without executing the program. |
 | `rpgiv verify SOURCE [OTHER] PLAN.json --coverage` | [Measure branch coverage](#measure-branch-coverage) per source. |
 | `rpgiv verify SOURCE [OTHER] PLAN.json` | [Generated tests and assertions](#generate-tests-for-your-own-rpg-program). Run `rpgiv verify --help` for options. |

@@ -200,3 +200,66 @@ fn coverage_threshold_is_per_program_and_excludes_shrinking() {
     assert!(failure["shrink_attempts"].as_u64().unwrap() > 0);
     assert_eq!(failure["coverage"]["left"]["branches"][0]["true_hits"], 1);
 }
+
+#[test]
+fn generate_and_replay_example_programs() {
+    let t = Temp::new("all-examples");
+    for entry in fs::read_dir("examples").unwrap() {
+        let path = entry.unwrap().path();
+        if !matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("rpg" | "rpg3" | "rpgle")
+        ) {
+            continue;
+        }
+        let src = path.to_str().unwrap();
+        if src == "examples/service.rpgle" {
+            continue;
+        } // linked below
+        let out = t.path(path.file_name().unwrap().to_str().unwrap());
+        let plan = format!("{out}/plan.json");
+        let mut generate = vec!["--generate", src, &out];
+        let mut replay = vec![src, &plan];
+        if src == "examples/driver.rpgle" {
+            generate.extend([
+                "--member",
+                "LAB/SRC,API=examples/interface.rpgleinc",
+                "--module",
+                "examples/service.rpgle",
+            ]);
+            replay.extend(["--module", "examples/service.rpgle"]);
+        }
+        if src == "examples/keyed.rpgle" {
+            generate.extend(["--fixture", "examples/keyed.json"]);
+        }
+        let summary = cli(&generate, 0);
+        assert_eq!(summary["inventory"]["missing"], json!([]), "{src}");
+        assert_eq!(cli(&replay, 0)["passed"], true);
+        for file in ["fixture", "plan", "spy", "coverage", "manifest"] {
+            let _: Value =
+                serde_json::from_slice(&fs::read(format!("{out}/{file}.json")).unwrap()).unwrap();
+        }
+    }
+}
+#[test]
+fn generated_snapshot_detects_mutation_and_never_accepts_a_failed_probe() {
+    let t = Temp::new("generation");
+    let src = t.write("toy.rpgle", "**free\ncallp logitem('red');");
+    let out = t.path("ok");
+    cli(&["--generate", &src, &out], 0);
+    cli(&["--generate", &src, &out], 2);
+    t.write("toy.rpgle", "**free\ncallp logitem('blue');");
+    let mismatch = cli(&[&src, &format!("{out}/plan.json")], 1);
+    assert_eq!(mismatch["reason"], "expect /effects");
+    let bad = t.write("bad.rpgle", "**free\ndsply 1/0;");
+    let fail = t.path("bad");
+    let report = cli(&["--generate", &bad, &fail], 1);
+    assert_eq!(report["error"], "division by zero");
+    cli(&[&bad, &format!("{fail}/plan.json")], 1);
+    cli(&["--generate", &src, &t.path("large"), "--rows", "101"], 2);
+    cli(&["--generate", &src, &t.path("badkey"), "--key", "F99"], 2);
+    cli(
+        &["--generate", "examples/keyed.rpgle", &t.path("no-member")],
+        2,
+    );
+}

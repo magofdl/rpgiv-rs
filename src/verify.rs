@@ -10,13 +10,16 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path};
 
 const HELP: &str = "rpgiv verify SOURCE [OTHER] PLAN.json [--cases N] [--seed N] [--save FILE] [--coverage] [--min-coverage PERCENT]
+rpgiv verify --generate SOURCE NEW_DIRECTORY [--rows 0..100] [--key F03] [--fixture FILE]
+    [--format FILE=RECORD] [--member NAME=PATH] [--module FILE]
+Use --module FILE again when replaying a linked program.
 rpgiv verify --discover SOURCE [FIXTURE.json]
 rpgiv verify --init FIXTURE.json
 rpgiv verify --schema
 rpgiv verify --prompt
 Use .rpg or .rpg3 for RPG III. Other extensions use RPG IV.
 --coverage reports branch outcomes per source. --min-coverage checks each source (0..100).
-Exit 0 = passed, 1 = counterexample, low coverage or missing dependencies, 2 = setup error.
+Exit 0 = passed, 1 = runtime error during generation, counterexample, low coverage or missing dependencies, 2 = setup error.
 --save creates a replay plan only for a counterexample.";
 
 #[derive(Deserialize)]
@@ -48,17 +51,33 @@ struct Slot<'a> {
     hi: i64,
 }
 
-fn fixture(v: &Value) -> Result<Fixture, String> {
+pub(super) fn fixture(v: &Value) -> Result<Fixture, String> {
     Fixture::deserialize(v).map_err(|e| format!("invalid fixture: {e}"))
 }
-fn read(path: &Path) -> Result<String, String> {
+pub(super) fn read(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
 }
-fn compile(path: &str, f: &Fixture) -> Result<Program, String> {
+pub(super) fn compile(path: &str, f: &Fixture, modules: &[&String]) -> Result<Program, String> {
     let src = read(Path::new(path))?;
     let ext = path.to_ascii_lowercase();
     if ext.ends_with(".rpg") || ext.ends_with(".rpg3") {
+        if !modules.is_empty() {
+            return Err("modules require RPG IV".into());
+        }
         parse_rpg3_with_members(&src, &f.members)
+    } else if !modules.is_empty() {
+        if modules.len() > 31 {
+            return Err("module count limit".into());
+        }
+        let units = modules
+            .iter()
+            .map(|path| read(Path::new(path)))
+            .collect::<Result<Vec<_>, _>>()?;
+        rpgiv_rs::link_modules(
+            &src,
+            &units.iter().map(String::as_str).collect::<Vec<_>>(),
+            &f.members,
+        )
     } else {
         parse_with_members(&src, &f.members)
     }
@@ -295,6 +314,11 @@ fn finish(mut result: Value, coverage: Option<Counters<'_>>, minimum: u8) -> u8 
     u8::from(result["passed"] != true)
 }
 pub fn execute(args: &[String]) -> Result<u8, String> {
+    if let [cmd, rest @ ..] = args
+        && cmd == "--generate"
+    {
+        return super::generate::execute(rest);
+    }
     if args == ["--help"] {
         println!("{HELP}");
         return Ok(0);
@@ -328,6 +352,7 @@ pub fn execute(args: &[String]) -> Result<u8, String> {
         println!("{}", serde_json::to_string_pretty(&inventory).unwrap());
         return Ok(u8::from(!inventory.missing.is_empty()));
     }
+    let mut modules = vec![];
     let mut track = false;
     let mut minimum = 0u8;
     let mut pos = vec![];
@@ -338,6 +363,7 @@ pub fn execute(args: &[String]) -> Result<u8, String> {
     while let Some(s) = args.next() {
         let mut next = || args.next().ok_or_else(|| format!("missing value for {s}"));
         match s.as_str() {
+            "--module" => modules.push(next()?),
             "--coverage" => track = true,
             "--min-coverage" => {
                 track = true;
@@ -398,8 +424,8 @@ pub fn execute(args: &[String]) -> Result<u8, String> {
     let base = fixture(&plan.fixture)?;
     let suite = Suite {
         plan: &plan,
-        left: compile(src, &base)?,
-        right: other.map(|p| compile(p, &base)).transpose()?,
+        left: compile(src, &base, &modules)?,
+        right: other.map(|p| compile(p, &base, &modules)).transpose()?,
     };
     let slots = slots(&plan)?;
     let seed = seed.or(plan.seed).unwrap_or(1);
