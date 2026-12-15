@@ -1,0 +1,9 @@
+{
+  "fixture": "edit-cycle.json",
+  "vary": {
+    "/tables/BINS/*/QTY": {"integer": [0, 99999]},
+    "/workstations/PANEL/events": {"choose": [[{"format": "EDIT", "key": "F03"}]]}
+  },
+  "expect": {"/effects/1/input/key": "F03"},
+  "forbid": ["update", "delete"]
+}

@@ -10,6 +10,64 @@ In the inventory example below, both programs display `1`, `8`, and `19`. The co
 cargo run --locked -- diff examples/keyed-fixed.rpgle examples/keyed.rpgle examples/keyed.json
 ```
 
+## Generate tests for your own RPG program
+
+Use `verify` to generate inputs from a JSON plan. You can check one program against a business rule or compare two implementations. You do not need to write Rust. To have an AI assistant create and run plans, give it the [test prompt](docs/ai-test-prompt.md), your scenario, and the [plan schema](verify.schema.json). Both are available offline with `verify --prompt` and `verify --schema`.
+
+From the repository root, try a single program, a migration, and a cancellation rule.
+
+```sh
+cargo run --locked -- verify examples/paint.rpg examples/paint.verify.json
+cargo run --locked -- verify examples/edit-scan.rpg3 examples/edit-scan.rpgle examples/scan.verify.json --cases 1000 --seed 42
+cargo run --locked -- verify examples/edit-cycle.rpg3 examples/edit-cycle.rpgle examples/cancel.verify.json
+```
+
+Each command prints a JSON summary with `"passed":true` on success. The [paint plan](examples/paint.verify.json) varies the entry parameter and injected call response. The [scan plan](examples/scan.verify.json) varies the number of rows and each quantity independently. The [cancel plan](examples/cancel.verify.json) checks that F03 produces neither an update nor a deletion.
+
+### Create a plan and replay a failure
+
+Start with an existing [fixture](examples/keyed.json). Choose a new filename for the redirected output.
+
+```sh
+cargo run --locked -- verify --init examples/keyed.json > target/my-plan.json
+cargo run --locked -- verify examples/edit-scan.rpg3 examples/edit-scan.rpgle target/my-plan.json --save target/failure.json
+```
+
+The starter plan embeds the fixture. It varies the lengths of nonempty tables unless the fixture scripts a workstation session. Review those choices if your inputs depend on each other. Add your own rules. The CLI never infers a business rule from a program's output.
+
+On failure, the CLI tries up to 256 simplifications. It retains a case that fails the same check with the same runtime errors. The result may still contain unnecessary inputs. The optional `--save` file contains the reduced fixture and checks. It is created only on failure and never overwrites an existing file. Replay it with the same sources.
+
+```sh
+cargo run --locked -- verify examples/edit-scan.rpg3 examples/edit-scan.rpgle target/failure.json
+```
+
+Keep plans, reports, and saved failures local when inputs are private. They can contain member source, record values, and external responses.
+
+### Plan reference
+
+```json
+{
+  "fixture": "paint.json",
+  "seed": 42,
+  "cases": 100,
+  "vary": {
+    "/calls/TINT/$1": {"choose": ["sky", "ivy", "sun"]}
+  },
+  "expect": {
+    "/observed/SHADE": {"from": "/calls/TINT/$1"}
+  },
+  "forbid": ["update", "delete"]
+}
+```
+
+- `fixture` accepts a fixture object or a filename relative to the plan. Put this example next to [paint.json](examples/paint.json). The interpreter parses the sources once and starts each execution with fresh state. In `verify`, both `.rpg` and `.rpg3` select RPG III. Other extensions select RPG IV.
+- `vary` maps existing fixture fields to generators using JSON Pointer paths. Array indices start at zero. Escape a slash as `~1` and a tilde as `~0`. Use one `/*/` to vary each array item independently. The limit is 1,024 expanded paths. Keep schemas and source members fixed.
+- `{"integer":[-5,10]}` samples inclusive bounds. `{"decimal":{"min":-125,"max":450,"scale":2}}` samples from -1.25 through 4.50 in cents. Both produce strings. Use `{"choose":[""," ","A"]}` for exact alternatives or choose complete JSON objects or arrays for related inputs. `{"prefix":[0,3]}` keeps the first zero to three items of an existing array after varying its fields.
+- `expect` checks exact JSON values at report paths, including spaces. A single `from` key references a generated input. Put final fields in the fixture's `observe` list. Use a separate plan with an explicit `"/error"` string to test an expected failure. Otherwise any runtime error fails verification, including identical errors on both sides.
+- `forbid` rejects any listed effect type. A workstation WRITE is also a write. With two sources the CLI also compares ordered effects, observed values, and errors. With one source and no assertions it checks only for successful execution.
+- The default seed is 1. The default case count is 100 with generators and 1 without them. Override these with `--seed` and `--cases` (1 to 100,000). Cases can repeat. Use dedicated fixed plans for boundaries you must exercise. A seed reproduces the sequence with the same plan, sources and tool version.
+- Exit codes are 0 for success, 1 for a counterexample and 2 for a setup or file error. CI should require exit 0. These tests cover sampled behavior and do not measure branch coverage.
+
 ## When to use it
 
 - **Understand an unfamiliar program.** Run it with a small JSON test scenario (a *fixture*). Change one input at a time and inspect displayed values, selected fields, writes, external calls, sends, and errors. The report does not trace every instruction or read.
@@ -125,6 +183,7 @@ The first program displays `0.3`. The `diff` command compares two implementation
 
 | Command | Output and exit status |
 | --- | --- |
+| `rpgiv verify SOURCE [OTHER] PLAN.json` | [Generated tests and assertions](#generate-tests-for-your-own-rpg-program). Run `rpgiv verify --help` for options. |
 | `rpgiv inspect-rpg3 SOURCE` | JSON source inventory without execution. Exits with 0 if the unexpanded source parses or 2 on failure. |
 | `rpgiv run-rpg3 SOURCE [fixture.json]` | Runs the RPG III reader regardless of file extension. Exits with 0 on success or 2 on failure. |
 | `rpgiv convert-rpg3 SOURCE [fixture.json]` | Free-form review draft on standard output. Exits with 0 on success or 2 on failure. |

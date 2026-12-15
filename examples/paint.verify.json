@@ -1,0 +1,12 @@
+{
+  "fixture": "paint.json",
+  "vary": {
+    "/context/ENTRY:SHADE": {"choose": ["red", "tan", "   "]},
+    "/calls/TINT/$1": {"choose": ["sky", "ivy", "sun"]}
+  },
+  "expect": {
+    "/effects/0/call/args/0": {"from": "/context/ENTRY:SHADE"},
+    "/observed/SHADE": {"from": "/calls/TINT/$1"}
+  },
+  "forbid": ["update", "delete"]
+}

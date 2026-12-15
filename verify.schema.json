@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rpgiv verify plan",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["fixture"],
+  "properties": {
+    "fixture": {
+      "description": "Inline rpgiv fixture or JSON filename relative to the plan. Use synthetic values. Keep numeric fields as strings.",
+      "oneOf": [
+        {"type": "string", "minLength": 1},
+        {"type": "object", "propertyNames": {"enum": ["entry","workstations","feedback","members","observe","dds","indexed","tables","outputs","context","date","calls","deny"]}}
+      ]
+    },
+    "cases": {"type": "integer", "minimum": 1, "maximum": 100000, "description": "Default 100 when varying inputs, otherwise 1."},
+    "seed": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615, "default": 1},
+    "vary": {
+      "type": "object",
+      "description": "Existing JSON Pointer paths within the fixture. Use one /*/ to vary each element of an array independently. At most 1024 expanded paths.",
+      "propertyNames": {"pattern": "^/(tables|calls|context|date|deny|indexed|workstations|feedback|entry|outputs)(/|$)"},
+      "additionalProperties": {"$ref": "#/$defs/generator"}
+    },
+    "expect": {
+      "type": "object",
+      "description": "Report pointers mapped to exact JSON values or a single from pointer to the generated fixture. Runtime errors fail unless explicitly expected.",
+      "propertyNames": {"pattern": "^/(observed|effects|line|error)(/|$)"},
+      "properties": {"/error":{"type":["string","null"]}},
+      "examples": [{"/observed/SHADE":{"from":"/calls/TINT/$1"}}]
+    },
+    "forbid": {
+      "type": "array",
+      "items": {"enum":["delete","display","input","subfile","clear_subfile","update","write","call","send"]}
+    }
+  },
+  "$defs": {
+    "number": {"type":"integer","minimum":-9223372036854775808,"maximum":9223372036854775807},
+    "range": {"type":"array","minItems":2,"maxItems":2,"items":{"$ref":"#/$defs/number"}},
+    "generator": {
+      "type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,
+      "properties":{
+        "integer":{"$ref":"#/$defs/range","description":"Inclusive bounds, emitted as text."},
+        "prefix":{"$ref":"#/$defs/range","description":"Keep the first N items. Both bounds must be within the array length, including zero."},
+        "choose":{"type":"array","minItems":1,"description":"Alternative JSON values, simplest first."},
+        "decimal":{
+          "type":"object","description":"Integer bounds in minor units. For scale 2, 125 produces 1.25 as text.",
+          "required":["min","max","scale"],"additionalProperties":false,
+          "properties":{"min":{"$ref":"#/$defs/number"},"max":{"$ref":"#/$defs/number"},"scale":{"type":"integer","minimum":0,"maximum":18}}
+        }
+      }
+    }
+  }
+}

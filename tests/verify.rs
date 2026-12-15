@@ -1,0 +1,139 @@
+//! Exercise only the public CLI and JSON wire format.
+use serde_json::{Value, json};
+use std::{fs, path::PathBuf, process::Command};
+struct Temp(PathBuf);
+impl Temp {
+    fn new(label: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("rpgiv-{}-{label}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    fn path(&self, file: &str) -> String {
+        self.0.join(file).to_str().unwrap().to_owned()
+    }
+    fn write(&self, file: &str, data: &str) -> String {
+        let name = self.path(file);
+        fs::write(&name, data).unwrap();
+        name
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+fn cli(args: &[&str], code: i32) -> Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_rpgiv"))
+        .arg("verify")
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(code), "{args:?} {out:?}");
+    if code == 2 {
+        assert!(!out.stderr.is_empty());
+        return Value::Null;
+    }
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+const OLD: &str = "examples/edit-scan.rpg3";
+const NEW: &str = "examples/edit-scan.rpgle";
+const PLAN: &str = "examples/scan.verify.json";
+#[test]
+fn generated_plans_schema_and_examples() {
+    assert_eq!(cli(&["--schema"], 0)["required"], json!(["fixture"]));
+    cli(
+        &[
+            "examples/edit-cycle.rpg3",
+            "examples/edit-cycle.rpgle",
+            "examples/cancel.verify.json",
+        ],
+        0,
+    );
+    let tmp = Temp::new("init");
+    let init = cli(&["--init", "examples/keyed.json"], 0);
+    assert_eq!(init["vary"]["/tables/BINS"]["prefix"], json!([0, 3]));
+    let file = tmp.write("plan.json", &init.to_string());
+    assert_eq!(cli(&[OLD, NEW, &file], 0)["cases"], 100);
+    let r = cli(&[OLD, NEW, PLAN, "--cases", "500", "--seed", "42"], 0);
+    assert_eq!(
+        r,
+        json!({"cases":500,"inputs":4,"passed":true,"seed":42,"differential":true})
+    );
+    assert_eq!(
+        cli(&["examples/paint.rpg", "examples/paint.verify.json"], 0)["passed"],
+        true
+    );
+}
+#[test]
+fn mutation_shrinks_and_replays_without_the_base_fixture() {
+    let tmp = Temp::new("mutant");
+    let mutant = tmp.write(
+        "changed.rpgle",
+        &include_str!("../examples/edit-scan.rpgle").replace("qty += 1", "qty += 2"),
+    );
+    let saved = tmp.path("failure.json");
+    let r = cli(&[OLD, &mutant, PLAN, "--save", &saved], 1);
+    assert!(r["shrink_attempts"].as_u64().unwrap() > 0);
+    let before = fs::read_to_string(&saved).unwrap();
+    let plan: Value = serde_json::from_str(&before).unwrap();
+    assert_eq!(
+        plan["fixture"]["tables"]["BINS"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(plan["fixture"]["tables"]["BINS"][0]["QTY"], "0");
+    let replay = cli(&[OLD, &mutant, &saved], 1);
+    for k in ["reason", "left", "right"] {
+        assert_eq!(r[k], replay[k]);
+    }
+    assert_eq!(cli(&[OLD, NEW, &saved], 0)["cases"], 1);
+    cli(&[OLD, &mutant, PLAN, "--save", &saved], 2);
+    assert_eq!(before, fs::read_to_string(saved).unwrap());
+}
+#[test]
+fn equal_errors_fail_unless_explicitly_expected() {
+    let tmp = Temp::new("error");
+    let p = tmp.write("missing.rpgle", "**free\ndsply %ctx('NOPE');");
+    let plan = tmp.write("plan.json", r#"{"fixture":{}}"#);
+    assert_eq!(
+        cli(&[&p, &p, &plan], 1)["reason"],
+        "execution: missing context NOPE"
+    );
+    let expected = tmp.write(
+        "expected.json",
+        r#"{"fixture":{},"expect":{"/error":"missing context NOPE"}}"#,
+    );
+    assert_eq!(cli(&[&p, &expected], 0)["passed"], true);
+}
+#[test]
+fn decimal_strings_effect_bans_and_wrong_observations() {
+    let tmp = Temp::new("decimal");
+    let p = tmp.write("score.rpgle", "**free\ndsply %ctx('VALUE');");
+    let mut plan = json!({"fixture":{"context":{"VALUE":"0"}},"vary":{"/context/VALUE":{"decimal":{"min":-7,"max":-7,"scale":2}}},"expect":{"/effects/0/display":"-0.07"}});
+    let file = tmp.write("score.json", &plan.to_string());
+    cli(&[&p, &file], 0);
+    plan["forbid"] = json!(["display"]);
+    tmp.write("score.json", &plan.to_string());
+    assert_eq!(cli(&[&p, &file], 1)["reason"], "forbidden effect display");
+    plan["expect"]["/effects/0/display"] = json!("0.07");
+    tmp.write("score.json", &plan.to_string());
+    assert_eq!(cli(&[&p, &file], 1)["reason"], "expect /effects/0/display");
+}
+#[test]
+fn invalid_plans_fail_before_reporting_success() {
+    let tmp = Temp::new("invalid");
+    for extra in [
+        json!({"cases":0}),
+        json!({"vary":{"/tables/MISSING":{"prefix":[0,1]}}}),
+        json!({"vary":{"/tables/BINS":{"prefix":[0,4]}}}),
+        json!({"vary":{"/tables/BINS/*/QTY":{"integer":[2,1]}}}),
+        json!({"vary":{"/tables/BINS":{"choose":[[]]},"/tables/BINS/0/QTY":{"integer":[0,5]}}}),
+        json!({"forbid":["unknown"]}),
+        json!({"expects":{}}),
+        json!({"vary":{"/members/DDS:BINS":{"choose":["invalid"]}}}),
+    ] {
+        let mut plan = extra;
+        plan["fixture"] = serde_json::from_str(include_str!("../examples/keyed.json")).unwrap();
+        let path = tmp.write("bad.json", &plan.to_string());
+        cli(&[OLD, &path], 2);
+    }
+}

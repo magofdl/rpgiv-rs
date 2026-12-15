@@ -1,0 +1,8 @@
+{
+  "fixture": "keyed.json",
+  "vary": {
+    "/tables/BINS": {"prefix": [0, 3]},
+    "/tables/BINS/*/QTY": {"integer": [-99, 99]}
+  },
+  "forbid": ["delete", "write"]
+}
