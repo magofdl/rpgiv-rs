@@ -1,10 +1,34 @@
 # rpgiv-rs
 
-Run and compare fixed-form, free-form, and mixed RPG IV programs locally using synthetic data. The Rust library and CLI interpret a subset of RPG IV without connecting to IBM i. A comparison covers only the behavior observable in the supplied scenario. Two programs can match even when both fail.
+**Test RPG IV business logic locally before you change it.** This Rust library and command-line tool run a subset of fixed-form, free-form, and mixed RPG IV on your development machine or CI runner. You can repeat a test without connecting to an IBM i server or changing live records.
+
+In the inventory example below, both programs display `1`, `8`, and `19`. The comparison also checks that each program updates bin 2 in area A to a quantity of 8. A rewrite that displays the right quantity but updates a different bin would fail this comparison.
+
+```sh
+cargo run --locked -- diff examples/keyed-fixed.rpgle examples/keyed.rpgle examples/keyed.json
+```
+
+## When to use it
+
+- **Understand an unfamiliar program.** Run it with a small JSON test scenario (a *fixture*). Change one input at a time and inspect displayed values, selected fields, writes, external calls, sends, and errors. The report does not trace every instruction or read.
+- **Check an RPG rewrite.** Use `diff` to run two RPG sources independently against the same fixture. Compare ordered effects, selected final fields, and runtime errors. Try the [fixed-form](examples/keyed-fixed.rpgle) and [free-form](examples/keyed.rpgle) inventory examples with the [same input rows](examples/keyed.json).
+- **Catch regressions in CI.** Replay empty tables, duplicate keys, decimal boundaries, and denied operations on each change. Use `run` to check expected results and `diff` to detect changes between versions. If success is required, also check that both reports have `error: null`.
+- **Test a migration to another language.** Save the RPG report as a reference for each scenario. Run the Java, Kotlin, C#, or Rust implementation separately with equivalent inputs. Supply your own adapter to compare its results and side effects with the JSON report. This also works for AI-assisted rewrites. The CLI itself only runs RPG.
+
+## Local interpreter or IBM i server?
+
+| What you need to check | What rpgiv-rs can do locally | What to verify on IBM i |
+| --- | --- | --- |
+| Program logic | Execute supported statements, decimal calculations, and linked RPG source modules. | Compile the original sources and verify compiler options, precision rules, and runtime behavior. |
+| Files and SQL | Read and update in-memory records, use synthetic DDS layouts, and run supported read-only queries against snapshots. Complex queries use SQLite. | Check Db2 for i semantics, persistent updates, transactions, locking, and concurrent jobs. |
+| External dependencies | Supply deterministic call responses, dates, context, and simulated permission failures. | Exercise deployed programs, service programs, library lists, object authorities, and real integrations. |
+| Record interchange | Test field mapping and the interpreter's synthetic ASCII layout. | Check actual packed and zoned bytes, CCSIDs, and EBCDIC conversion. |
+| Deployment and performance | Run repeatable local tests and measure the interpreter itself. | Validate deployment, job behavior, throughput, and resource use under representative workloads. |
 
 > [!WARNING]
-> **Current limitations**
-> Use this experimental interpreter for local tests with trusted, synthetic inputs. Keep proprietary source code and production data out of examples and fixtures. A matching diff only confirms the observed behavior for that scenario. It cannot establish IBM i compatibility or production readiness. Validate critical behavior on the target system before deployment. See [current limitations](#current-limitations-and-ibm-i-compatibility).
+> **A matching diff is evidence for one scenario only.** Both programs can fail in the same way or differ on an untested branch. This experimental interpreter cannot certify IBM i compatibility or production readiness. Verify critical cases on the target server before deployment. See [current limitations](#current-limitations-and-ibm-i-compatibility).
+
+Use trusted inputs locally. When contributing examples or fixtures to this public repository, use synthetic data and leave out proprietary source code.
 
 ## Quick start
 
