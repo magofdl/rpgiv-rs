@@ -1,13 +1,20 @@
-use rpgiv_rs::{Fixture, parse_with_members};
+use rpgiv_rs::{Fixture, convert_rpg3, parse_rpg3, parse_with_members};
 use std::{env, fs, process::ExitCode};
 fn execute() -> Result<u8, String> {
     let args: Vec<_> = env::args().skip(1).collect();
+    if let [cmd, path] = args.as_slice()
+        && cmd == "convert-rpg3"
+    {
+        let source = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+        print!("{}", convert_rpg3(&source)?);
+        return Ok(0);
+    }
     let (a, b, f) = match args.as_slice() {
         [c, a, rest @ ..] if c == "run" && rest.len() <= 1 => (a, None, rest.first()),
         [c, a, b, rest @ ..] if c == "diff" && rest.len() <= 1 => (a, Some(b), rest.first()),
         _ => {
             return Err(
-                "usage: rpgiv run FILE [fixture.json] | rpgiv diff LEFT RIGHT [fixture.json]"
+                "usage: rpgiv run FILE [fixture.json] | rpgiv diff LEFT RIGHT [fixture.json] | rpgiv convert-rpg3 FILE"
                     .into(),
             );
         }
@@ -19,9 +26,14 @@ fn execute() -> Result<u8, String> {
         Fixture::default()
     };
     let run = |path: &String| {
-        parse_with_members(&read(path)?, &fixture.members)
-            .map(|p| p.run(&fixture))
-            .map_err(|e| format!("{path}: {e}"))
+        let src = read(path)?;
+        if path.to_ascii_lowercase().ends_with(".rpg3") {
+            parse_rpg3(&src)
+        } else {
+            parse_with_members(&src, &fixture.members)
+        }
+        .map(|p| p.run(&fixture))
+        .map_err(|e| format!("{path}: {e}"))
     };
     let left = run(a)?;
     if let Some(b) = b {

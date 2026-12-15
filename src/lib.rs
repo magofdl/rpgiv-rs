@@ -10,6 +10,8 @@ mod dds;
 pub use dds::parse_dds;
 mod files;
 mod fixed;
+mod rpg3;
+pub use rpg3::{convert_rpg3, parse_rpg3};
 mod host;
 mod query;
 mod sql;

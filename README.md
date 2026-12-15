@@ -15,6 +15,26 @@ cargo run --locked -- diff examples/keyed-fixed.rpgle examples/keyed.rpgle examp
 - **Catch regressions in CI.** Replay empty tables, duplicate keys, decimal boundaries, and denied operations on each change. Use `run` to check expected results and `diff` to detect changes between versions. If success is required, also check that both reports have `error: null`.
 - **Test a migration to another language.** Save the RPG report as a reference for each scenario. Run the Java, Kotlin, C#, or Rust implementation separately with equivalent inputs. Supply your own adapter to compare its results and side effects with the JSON report. This also works for AI-assisted rewrites. The CLI itself only runs RPG.
 
+## Migrating RPG III to free-form ILE RPG
+
+Use the experimental RPG/400 reader for **file-processing logic**. Save an ASCII export with its original columns and the extension `.rpg3`. This selects RPG III for either side of `diff` and for `run`. Other extensions keep the RPG IV parser. Supply DDS formats and sample rows in the same JSON fixture as the rewrite.
+
+```sh
+cargo run --locked -- run examples/edit-key.rpg3 examples/keyed.json
+cargo run --locked -- convert-rpg3 examples/edit-key.rpg3 > draft.rpgle
+cargo run --locked -- diff examples/edit-key.rpg3 examples/edit-key.rpgle examples/keyed.json
+cargo run --locked -- diff examples/edit-scan.rpg3 examples/edit-scan.rpgle examples/keyed.json
+```
+
+- [Keyed edit](examples/edit-key.rpg3) finds bin A/2 with a composite key and updates its quantity to 8. If the key is missing, it skips the update. Compare the [handwritten rewrite](examples/edit-key.rpgle).
+- [Sequential edit](examples/edit-scan.rpg3) increments only quantities below 20. The [free-form version](examples/edit-scan.rpgle) updates A/2 and A/10 in order and leaves B/1 unchanged.
+
+`convert-rpg3` writes a review draft to standard output. Choose a new destination file. The converter moves declarations to the top and drops comments and sequence numbers. In Rust, use `convert_rpg3(source)` for text or `parse_rpg3(source)` for a runnable program. Runtime errors refer to the original cards. Both APIs share the same translation, so comparing a draft with its own input cannot independently validate the migration. Check expected records, compare against a separately written implementation, and compile and test on IBM i.
+
+The reader supports externally described full-procedural DISK files (input or update), KLIST/KFLD, CHAIN (including N), SETLL, SETGT, READ, READP, READE, UPDAT, numeric result declarations, basic arithmetic, equal-width literal MOVE/MOVEL with inline CHAR declarations, indicators, IFxx, DOWxx, DOUxx, subroutines, and display output. It reads C factors in columns 18–27 and 33–42, opcodes in 28–32, results in 43–48, attributes in 49–53, and resulting indicators in 54–59. Keep tabs out of fixed columns.
+
+**Interactive editors require separate work.** WORKSTN files, EXFMT, display formats, subfiles, function keys, automatic cycle processing, I/O specifications, dynamic record layouts, and RPG III copy directives are outside this subset. Unsupported cards produce diagnostics. These examples exercise two synthetic update routines. They do not reproduce a complete Edit File application.
+
 ## Local interpreter or IBM i server?
 
 | What you need to check | What rpgiv-rs can do locally | What to verify on IBM i |
@@ -247,7 +267,7 @@ The suite combines engine unit tests, in-memory integration tests, and end-to-en
 | End to end | CLI arguments, JSON, exit codes, and differences | `cargo test --locked --offline cli` |
 | Full suite | All levels and documentation examples | `cargo test --locked --offline` |
 
-The three unit properties run 1,024 cases each by default. They check decimal round trips through scale 63, truncation and overflow against an independent i128 calculation, and CHAR prefix preservation and padding. The two integration properties run 256 cases each by default. One verifies that repeating EVAL-CORR yields the same result and preserves unmatched fields. The other compares two openings of the same cursor against rows filtered and sorted directly in Rust, including blanks, duplicates, and empty results.
+The three unit properties run 1,024 cases each by default. They check decimal round trips through scale 63, truncation and overflow against an independent i128 calculation, and CHAR prefix preservation and padding. The three integration properties run 256 cases each by default. One verifies that repeating EVAL-CORR yields the same result and preserves unmatched fields. Another compares two openings of the same cursor against rows filtered and sorted directly in Rust, including blanks, duplicates, and empty results. The third checks RPG III and free-form updates against an independent Rust rule over generated inventory rows.
 
 Normal runs use fixed seeds. To vary the generated cases reproducibly, run these commands.
 

@@ -1,0 +1,10 @@
+     FBINS    UF  E           K        DISK
+     C           LOOK      KLIST
+     C                     KFLD           ZONE
+     C                     KFLD           SLOT
+     C                     Z-ADD2         SLOT    30
+     C                     MOVEL'A'       ZONE    1
+     C           LOOK      CHAINBINS                 90
+     C  N90                ADD  1         QTY
+     C  N90                UPDATBINREC
+     C                     SETON                         LR

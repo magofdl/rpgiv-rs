@@ -21,6 +21,30 @@ proptest! {
     #![proptest_config(config())]
 
     #[test]
+    fn rpg3_scan_matches_independent_update_rule(
+        quantities in prop::collection::vec(-30i32..=35, 0..=16),
+    ) {
+        let mut f = data();
+        let mut expected = vec![];
+        let rows = f.tables.get_mut("BINS").unwrap();
+        rows.clear();
+        for (index, qty) in quantities.into_iter().enumerate() {
+            let mut row: Row = [("AREA".into(), "A".into()), ("NUM".into(), index.to_string()),
+                ("QTY".into(), qty.to_string())].into();
+            rows.push(row.clone());
+            if qty < 20 {
+                row.insert("QTY".into(), (qty+1).to_string());
+                expected.push(rpgiv_rs::Effect::Update{file:"BINREC".into(),row});
+            }
+        }
+        let old = rpgiv_rs::parse_rpg3(include_str!("../examples/edit-scan.rpg3")).unwrap().run(&f);
+        let new = parse(include_str!("../examples/edit-scan.rpgle")).unwrap().run(&f);
+        prop_assert_eq!(&old,&new);
+        prop_assert_eq!(old.error,None);
+        prop_assert_eq!(old.effects,expected);
+    }
+
+    #[test]
     fn correspondence_is_idempotent_and_preserves_unmatched_fields(
         qty in -99999i32..=99999, area in "[A-Z ]",
         note in "[a-zA-Z ]{0,8}", width in 1usize..=8,

@@ -1,0 +1,10 @@
+     FBINS    UF  E           K        DISK
+     C                     READ BINS                     90
+     C           *IN90     DOWEQ*OFF
+     C           QTY       IFLT 20
+     C                     ADD  1         QTY
+     C                     UPDATBINREC
+     C                     ENDIF
+     C                     READ BINS                     90
+     C                     ENDDO
+     C                     SETON                         LR
