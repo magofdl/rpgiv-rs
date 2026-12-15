@@ -1,6 +1,8 @@
 # rpgiv-rs
 
-**Test RPG IV business logic locally before you change it.** This Rust library and command-line tool run a subset of fixed-form, free-form, and mixed RPG IV on your development machine or CI runner. You can repeat a test without connecting to an IBM i server or changing live records.
+**Test RPG III and RPG IV business logic locally before you change it.** This Rust library and CLI support a subset of RPG III (RPG/400) and fixed-form, free-form, and mixed RPG IV. You can repeat a test without connecting to an IBM i server or changing live records.
+
+**Migrating an Edit File program to free-form ILE RPG?** [Replay a scripted editing session](#replaying-edit-file-sessions) against both versions. Check which rows changed, in what order, and whether exiting with F03 left the other rows untouched. RPG III support is experimental.
 
 In the inventory example below, both programs display `1`, `8`, and `19`. The comparison also checks that each program updates bin 2 in area A to a quantity of 8. A rewrite that displays the right quantity but updates a different bin would fail this comparison.
 
@@ -17,7 +19,7 @@ cargo run --locked -- diff examples/keyed-fixed.rpgle examples/keyed.rpgle examp
 
 ## Migrating RPG III to free-form ILE RPG
 
-Use the experimental RPG/400 reader for **file-processing logic**. Save an ASCII export with its original columns and the extension `.rpg3`. This selects RPG III for either side of `diff` and for `run`. Other extensions keep the RPG IV parser. Supply DDS formats and sample rows in the same JSON fixture as the rewrite.
+Use the experimental RPG/400 reader for **file processing and scripted workstation interactions**. Save an ASCII export with its original columns and the extension `.rpg3`. This selects RPG III for either side of `diff` and for `run`. Other extensions keep the RPG IV parser. Supply DDS formats and sample rows in the same JSON fixture as the rewrite.
 
 ```sh
 cargo run --locked -- run examples/edit-key.rpg3 examples/keyed.json
@@ -39,11 +41,28 @@ Use scripted sessions to check which records an operator would change during a m
 
 ```sh
 cargo run --locked -- inspect-rpg3 examples/edit-panel.rpg3
+cargo run --locked -- run examples/edit-panel.rpg3 examples/edit-panel.json
 cargo run --locked -- diff examples/edit-panel.rpg3 examples/edit-panel.rpgle examples/edit-panel.json
 cargo run --locked -- diff examples/edit-cycle.rpg3 examples/edit-cycle.rpgle examples/edit-cycle.json
 ```
 
-In the first session, F06 submits changes to rows 3 and 1. READC returns them in ascending record number order. Check that bin A/2 becomes 9 and B/1 becomes 40, while A/10 stays unchanged. F03 exits. Change the quantities under `workstations.PANEL.events[0].changes` to try another case. Each run starts from the original rows. The [cycle example](examples/edit-cycle.rpg3) updates one record and skips the next on F03. The [editor tests](tests/editor.rs) assert the ordered results and exercise invalid edits and permissions.
+The inspector reports `"parses": true` for the sample. The next command runs the original editor. For each comparison, check that `equal` is `true` and both `left.error` and `right.error` are `null`.
+
+In the panel session, F06 submits changes to rows 3 and 1. READC returns them in ascending record number order. Check that bin A/2 becomes 9 and B/1 becomes 40, while A/10 stays unchanged. F03 exits. Change the quantities under `workstations.PANEL.events[0].changes` to try another case. Each run starts from the original rows. The [cycle example](examples/edit-cycle.rpg3) updates one record and skips the next on F03. The [editor tests](tests/editor.rs) assert the ordered results and exercise invalid edits and permissions.
+
+#### Adapting the scenario to your program
+
+1. Preserve the source columns and use the `.rpg3` extension for the legacy program. Run `inspect-rpg3` to identify unsupported cards before preparing a full scenario.
+2. Put the record definitions under `members` (for example, `DDS:BINS`) and synthetic starting rows under `tables`. Add any required copy members and scripted file feedback under `members` and `feedback`, respectively.
+3. Supply the display file layout and an ordered list of key presses under `workstations`. For example, this entry in `PANEL.events` submits a quantity of 9 for the first subfile row.
+
+   ```json
+   {"format": "LIST", "key": "F06", "changes": {"1": {"QTY": "9"}}}
+   ```
+
+4. Include an exit event such as `{"format":"LIST","key":"F03"}`. Define expected updates independently, including records that must stay unchanged. Run both versions with the same fixture and inspect their `effects` arrays.
+
+#### Supported behavior and limits
 
 - Declare `dcl-f panel workstn sfile(rows:rrn);` or use the supported fixed F form. Supply display DDS in `workstations.PANEL.dds` or describe the logical formats in `formats`. Each EXFMT consumes a scripted event with a format, a key (ENTER or F01–F24), optional input fields and optional changed rows. CA keys cannot submit edits. The simulation records screen effects and supports subfile WRITE, CHAIN by relative record number, UPDATE, READC and SFLCLR.
 - The display subset includes SFL, SFLCTL, CA/CF keys and field usage. SFLPAG and SFLSIZ are validated as metadata. SFLDSP and SFLDSPCTL do not render anything. There is no 5250 terminal, interactive keyboard, pagination or full DDS validation.
@@ -59,6 +78,7 @@ In the first session, F06 submits changes to rows 3 and 1. READC returns them in
 | --- | --- | --- |
 | Program logic | Execute supported statements, decimal calculations, and linked RPG source modules. | Compile the original sources and verify compiler options, precision rules, and runtime behavior. |
 | Files and SQL | Read and update in-memory records, use synthetic DDS layouts, and run supported read-only queries against snapshots. Complex queries use SQLite. | Check Db2 for i semantics, persistent updates, transactions, locking, and concurrent jobs. |
+| Edit File sessions | Replay scripted keys and subfile changes, then compare screen events and disk updates. | Check the actual 5250 display, keyboard handling, paging, DDS rules, and complete record cycle. |
 | External dependencies | Supply deterministic call responses, dates, context, and simulated permission failures. | Exercise deployed programs, service programs, library lists, object authorities, and real integrations. |
 | Record interchange | Test field mapping and the interpreter's synthetic ASCII layout. | Check actual packed and zoned bytes, CCSIDs, and EBCDIC conversion. |
 | Deployment and performance | Run repeatable local tests and measure the interpreter itself. | Validate deployment, job behavior, throughput, and resource use under representative workloads. |
@@ -83,10 +103,12 @@ The first program displays `0.3`. The `diff` command compares two implementation
 
 | Command | Output and exit status |
 | --- | --- |
+| `rpgiv inspect-rpg3 SOURCE` | JSON source inventory without execution. Exits with 0 if the unexpanded source parses or 2 on failure. |
+| `rpgiv convert-rpg3 SOURCE [fixture.json]` | Free-form review draft on standard output. Exits with 0 on success or 2 on failure. |
 | `rpgiv run SOURCE [fixture.json]` | A JSON report. Exits with 0 on success or 2 on failure. |
 | `rpgiv diff LEFT RIGHT [fixture.json]` | Both reports and an `equal` flag. Exits with 0 for a match, including identical runtime errors, or 1 for a difference. Usage, file, JSON, and parse errors prevent comparison and exit with 2. Diagnostics go to stderr. |
 
-`effects` lists displays, external calls, row writes, updates, and sends in execution order. Duplicates, whitespace, values, and field names matter. Key order within a row does not. `first_effect_difference` counts all event types starting at 1. It is `null` when the event streams match, even if an error or an observed field differs.
+`effects` lists displays, workstation input, subfile changes, external calls, row writes, updates, deletes, and sends in execution order. Duplicates, whitespace, values, and field names matter. Key order within a row does not. `first_effect_difference` counts all event types starting at 1. It is `null` when the event streams match, even if an error or an observed field differs.
 
 `error` holds the runtime error message and `line` identifies the source line. Equality ignores source locations, reads, step counts, and internal fields outside `observe`. For a multiline statement, the reported line contains the terminating semicolon.
 
