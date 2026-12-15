@@ -133,15 +133,7 @@ impl Machine<'_> {
             }
             let raw = self.formatted(&name)?;
             if matches!(self.field(&name)?.0, Kind::Decimal(..)) {
-                let digits = raw.trim_start_matches('-').replace('.', "");
-                if digits.len() > w && !digits[..digits.len() - w].bytes().all(|b| b == b'0') {
-                    return Err("record decimal overflow".into());
-                }
-                text += &format!("{:0>w$}", &digits[digits.len().saturating_sub(w)..]);
-                if raw.starts_with('-') {
-                    let last = text.pop().unwrap() as usize - '0' as usize;
-                    text.push(b"}JKLMNOPQR"[last] as char);
-                }
+                text += &encode_decimal(&raw, w)?;
             } else {
                 text += &raw
             }
@@ -161,25 +153,7 @@ impl Machine<'_> {
             let mut raw = text[pos..end].to_owned();
             pos = end;
             if let Kind::Decimal(_, scale) = self.field(&name)?.0 {
-                let negative = b"}JKLMNOPQR"
-                    .iter()
-                    .position(|b| Some(b) == raw.as_bytes().last());
-                if let Some(i) = negative {
-                    raw.pop();
-                    raw.push((b'0' + i as u8) as char)
-                }
-                if !raw.bytes().all(|b| b.is_ascii_digit()) {
-                    return Err("invalid ASCII decimal".into());
-                }
-                if scale > 0 {
-                    raw.insert(raw.len() - scale as usize, '.');
-                    if raw.starts_with('.') {
-                        raw.insert(0, '0')
-                    }
-                }
-                if negative.is_some() {
-                    raw.insert(0, '-')
-                }
+                decode_decimal(&mut raw, scale)?;
             }
             let v = self.convert(&name, &raw)?;
             values.push((name, v))
@@ -189,4 +163,42 @@ impl Machine<'_> {
         }
         Ok(())
     }
+}
+
+pub(super) fn encode_decimal(raw: &str, w: usize) -> Res<String> {
+    let mut text = String::new();
+    let digits = raw.trim_start_matches('-').replace('.', "");
+    if digits.len() > w && !digits[..digits.len() - w].bytes().all(|b| b == b'0') {
+        return Err("record decimal overflow".into());
+    }
+    text += &format!("{:0>w$}", &digits[digits.len().saturating_sub(w)..]);
+    if raw.starts_with('-') {
+        let last = text.pop().unwrap() as usize - '0' as usize;
+        text.push(b"}JKLMNOPQR"[last] as char);
+    }
+
+    Ok(text)
+}
+pub(super) fn decode_decimal(raw: &mut String, scale: u32) -> Res<()> {
+    let negative = b"}JKLMNOPQR"
+        .iter()
+        .position(|b| Some(b) == raw.as_bytes().last());
+    if let Some(i) = negative {
+        raw.pop();
+        raw.push((b'0' + i as u8) as char)
+    }
+    if !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("invalid ASCII decimal".into());
+    }
+    if scale > 0 {
+        raw.insert(raw.len() - scale as usize, '.');
+        if raw.starts_with('.') {
+            raw.insert(0, '0')
+        }
+    }
+    if negative.is_some() {
+        raw.insert(0, '-')
+    }
+
+    Ok(())
 }

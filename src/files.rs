@@ -7,6 +7,8 @@ pub struct FileSpec {
     pub name: String,
     pub keyed: bool,
     pub update: bool,
+    pub add: bool,
+    pub feedback: Option<String>,
 }
 #[derive(Debug)]
 pub enum Search {
@@ -38,6 +40,7 @@ impl Access {
 #[derive(Default)]
 pub(super) struct Database {
     pub(super) formats: Map<String, dds::Format>,
+    feedback: Row,
     globals: Vec<(String, Kind)>,
     pub files: Map<String, File>,
     pub equal: Map<String, bool>,
@@ -48,6 +51,10 @@ pub(super) struct File {
     keys: Vec<String>,
     columns: Vec<String>,
     update: bool,
+    add: bool,
+    // Stable row ids preserve partial updates when inserts shift the key order.
+    order: Vec<usize>,
+    appended: Vec<Row>,
     position: usize,
     current: Option<usize>,
     changes: Map<usize, Row>,
@@ -107,6 +114,26 @@ pub(super) fn prepare(p: &Program, f: &Fixture) -> Res<(Database, Layouts)> {
                 return Err(format!("duplicate template {name}"));
             }
         }
+    }
+    for stmt in &p.body {
+        let (file, ds) = match &stmt.op {
+            Op::File(f) | Op::QualifiedFile(f) => (&f.name, &f.feedback),
+            Op::Workstation(k, _, ds) => (k, ds),
+            _ => continue,
+        };
+        if let Some(ds) = ds {
+            if !layouts.contains_key(ds) || !f.feedback.contains_key(file) {
+                return Err(format!(
+                    "INFDS requires external layout {ds} and scripted feedback for {file}"
+                ));
+            }
+            db.feedback.insert(file.clone(), ds.clone());
+        }
+    }
+    if let Some((file, fmt)) = &p.primary_format
+        && db.formats.get(file).is_none_or(|d| d.name != *fmt)
+    {
+        return Err(format!("primary format mismatch {file} {fmt}"));
     }
     for name in originals {
         if !used.contains(&name) {
@@ -179,7 +206,14 @@ impl<'a> Machine<'a> {
             return Err("ambiguous file or format".into());
         }
         for (n, t) in fields {
-            self.declare(format!("{prefix}{n}"), &t, t.init())?
+            let path = format!("{prefix}{n}");
+            if self.terminal.declared.remove(&path) {
+                if self.field(&path)?.0 != t {
+                    return Err(format!("incompatible display field {path}"));
+                }
+            } else {
+                self.declare(path, &t, t.init())?
+            }
         }
         let rows = self
             .fixture
@@ -207,6 +241,9 @@ impl<'a> Machine<'a> {
                 keys,
                 columns,
                 update: spec.update,
+                add: spec.add,
+                order: (0..rows.len()).collect(),
+                appended: vec![],
                 position: 0,
                 current: None,
                 changes: Map::new(),
@@ -238,6 +275,13 @@ impl<'a> Machine<'a> {
             }
             _ => a.keys.iter().map(|e| self.eval(e)).collect(),
         }
+    }
+    fn stored(&self, k: &str, index: usize) -> &Row {
+        let file = &self.db.files[k];
+        let rows = &self.fixture.tables[k];
+        let id = file.order[index];
+        rows.get(id)
+            .unwrap_or_else(|| &file.appended[id - rows.len()])
     }
     pub(super) fn access(&mut self, a: &Access) -> Res<()> {
         self.access_into(a, None)
@@ -292,7 +336,7 @@ impl<'a> Machine<'a> {
                 v.clone(),
             )?;
         }
-        let rows = &self.fixture.tables[k];
+        let len = self.db.files[k].order.len();
         let op = a.op.as_str();
         let action = if matches!(op, "READP" | "READE") {
             "READ"
@@ -311,13 +355,13 @@ impl<'a> Machine<'a> {
         if matches!(a.special, Some(Search::Low)) {
             pos = 0
         } else if matches!(a.special, Some(Search::High)) {
-            pos = rows.len()
+            pos = len
         } else if matches!(op, "CHAIN" | "SETLL" | "SETGT") {
-            let (mut lo, mut hi) = (0, rows.len());
+            let (mut lo, mut hi) = (0, len);
             while lo < hi {
                 self.tick()?;
                 let mid = lo + (hi - lo) / 2;
-                let cmp = compare(&self.row_key(&prefix, &keys, &rows[mid])?, &target)?;
+                let cmp = compare(&self.row_key(&prefix, &keys, self.stored(k, mid))?, &target)?;
                 if cmp.is_lt() || op == "SETGT" && cmp.is_eq() {
                     lo = mid + 1
                 } else {
@@ -325,12 +369,12 @@ impl<'a> Machine<'a> {
                 }
             }
             pos = lo;
-            equal = pos < rows.len()
-                && compare(&self.row_key(&prefix, &keys, &rows[pos])?, &target)?.is_eq();
+            equal = pos < len
+                && compare(&self.row_key(&prefix, &keys, self.stored(k, pos))?, &target)?.is_eq();
         }
         let mut idx = None;
         let (found, eof) = match op {
-            "SETLL" | "SETGT" => (pos < rows.len(), false),
+            "SETLL" | "SETGT" => (pos < len, false),
             "CHAIN" => {
                 if equal {
                     idx = Some(pos);
@@ -346,9 +390,10 @@ impl<'a> Machine<'a> {
                 (idx.is_some(), idx.is_none())
             }
             "READ" | "READE" => {
-                if pos < rows.len()
+                if pos < len
                     && (op == "READ"
-                        || compare(&self.row_key(&prefix, &keys, &rows[pos])?, &target)?.is_eq())
+                        || compare(&self.row_key(&prefix, &keys, self.stored(k, pos))?, &target)?
+                            .is_eq())
                 {
                     idx = Some(pos);
                     pos += 1
@@ -360,10 +405,10 @@ impl<'a> Machine<'a> {
         if let Some(i) = idx {
             let dest = receiver.map(|r| format!("{r}.")).unwrap_or(prefix);
             let mut row = Row::new();
-            for (col, raw) in &rows[i] {
+            for (col, raw) in self.stored(k, i) {
                 let value = self.db.files[k]
                     .changes
-                    .get(&i)
+                    .get(&self.db.files[k].order[i])
                     .and_then(|v| v.get(col))
                     .unwrap_or(raw);
                 row.insert(format!("{dest}{col}"), value.clone());
@@ -388,10 +433,103 @@ impl<'a> Machine<'a> {
         }
     }
     pub(super) fn write(&mut self, name: &str) -> Res<()> {
-        if self.db.files.contains_key(name) || self.db.aliases.contains_key(name) {
+        let k = self
+            .db
+            .aliases
+            .get(name)
+            .map_or(name, String::as_str)
+            .to_owned();
+        let Some(file) = self.db.files.get(&k) else {
+            return self.output(name, None);
+        };
+        if !file.add {
             return Err("file not declared for output".into());
         }
-        self.output(name, None)
+        self.permit("WRITE", name)?;
+        self.permit("WRITE", &k)?;
+        let (prefix, keys, columns) =
+            (file.prefix.clone(), file.keys.clone(), file.columns.clone());
+        let mut row = Row::new();
+        self.charge(64 + name.len())?;
+        for n in columns {
+            let text = self.formatted(&format!("{prefix}{n}"))?;
+            self.charge(n.len() + text.len())?;
+            row.insert(n, text);
+        }
+        let target = self.row_key(&prefix, &keys, &row)?;
+        let (mut lo, mut hi) = (0, self.db.files[&k].order.len());
+        while lo < hi {
+            self.tick()?;
+            let mid = lo + (hi - lo) / 2;
+            if compare(
+                &self.row_key(&prefix, &keys, self.stored(&k, mid))?,
+                &target,
+            )?
+            .is_gt()
+            {
+                hi = mid
+            } else {
+                lo = mid + 1
+            }
+        }
+        let file = self.db.files.get_mut(&k).unwrap();
+        self.remaining = self
+            .remaining
+            .checked_sub(file.order.len() - lo)
+            .ok_or("step limit")?;
+        file.order
+            .insert(lo, self.fixture.tables[&k].len() + file.appended.len());
+        file.appended.push(row.clone());
+        if file.position > lo {
+            file.position += 1
+        }
+        file.current = None;
+        self.report.effects.push(Effect::Write {
+            file: name.into(),
+            row,
+        });
+        Ok(())
+    }
+    pub(super) fn release_record(&mut self, name: &str, delete: bool) -> Res<()> {
+        let k = self
+            .db
+            .aliases
+            .get(name)
+            .map_or(name, String::as_str)
+            .to_owned();
+        let file = self.db.files.get(&k).ok_or("undeclared disk file")?;
+        if !file.update {
+            return Err("expected update file".into());
+        }
+        let op = if delete { "DELETE" } else { "UNLOCK" };
+        self.permit(op, name)?;
+        self.permit(op, &k)?;
+        if !delete {
+            self.db.files.get_mut(&k).unwrap().current = None;
+            return Ok(());
+        }
+        let idx = file.current.ok_or("no updatable record")?;
+        let id = file.order[idx];
+        let mut row = self.stored(&k, idx).clone();
+        if let Some(changes) = file.changes.get(&id) {
+            row.extend(changes.clone())
+        }
+        self.charge(name.len() + row.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>())?;
+        let file = self.db.files.get_mut(&k).unwrap();
+        self.remaining = self
+            .remaining
+            .checked_sub(file.order.len() - idx - 1)
+            .ok_or("step limit")?;
+        file.current = None;
+        file.order.remove(idx);
+        if file.position > idx {
+            file.position -= 1
+        }
+        self.report.effects.push(Effect::Delete {
+            file: name.into(),
+            row,
+        });
+        Ok(())
     }
     pub(super) fn update(&mut self, name: &str, cols: &[String], handle: bool) -> Res<()> {
         self.io_error = false;
@@ -439,7 +577,7 @@ impl<'a> Machine<'a> {
                 && !matches!(
                     binary(
                         "=",
-                        self.convert(&path, &self.fixture.tables[&k][idx][&n])?,
+                        self.convert(&path, &self.stored(&k, idx)[&n])?,
                         self.field(&path)?.1.clone()
                     )?,
                     Value::Flag(true)
@@ -454,11 +592,79 @@ impl<'a> Machine<'a> {
         }
         let file = self.db.files.get_mut(&k).unwrap();
         file.current = None;
-        file.changes.entry(idx).or_default().extend(row.clone());
+        file.changes
+            .entry(file.order[idx])
+            .or_default()
+            .extend(row.clone());
         self.report.effects.push(Effect::Update {
             file: name.into(),
             row,
         });
+        Ok(())
+    }
+}
+
+// Script one typed feedback row per successful file operation. Never fabricate
+// device bytes or silently substitute a default operating-system status.
+impl Machine<'_> {
+    pub(super) fn after_io(&mut self, op: &Op) -> Res<()> {
+        if self.db.feedback.is_empty() {
+            return Ok(());
+        }
+        let name = match op {
+            Op::Access(a) | Op::Receive(a, _) => &a.file,
+            Op::Read(k)
+            | Op::ReadChanged(k)
+            | Op::Write(k)
+            | Op::Exfmt(k)
+            | Op::Delete(k)
+            | Op::Unlock(k)
+            | Op::Chain(_, k, _)
+            | Op::Update(k, _)
+            | Op::UpdateHandled(k, _) => k,
+            _ => return Ok(()),
+        };
+        let file = self
+            .terminal
+            .owner(name)
+            .or_else(|| self.db.aliases.get(name).map(String::as_str))
+            .unwrap_or(name);
+        let Some(ds) = self.db.feedback.get(file) else {
+            return Ok(());
+        };
+        let idx = self.feedback_cursor.entry(file.to_owned()).or_default();
+        let row = self.fixture.feedback[file]
+            .get(*idx)
+            .ok_or_else(|| format!("missing INFDS event {file}"))?;
+        *idx += 1;
+        let fields = &self.layouts[ds];
+        if row.len() != fields.len() {
+            return Err("incomplete INFDS event".into());
+        }
+        let mut edits = vec![];
+        for (key, ty, _) in fields {
+            let value = row.get(key).ok_or("wrong INFDS column")?;
+            let dst = if self.vars.contains_key(ds) {
+                format!("{ds}.{key}")
+            } else {
+                key.clone()
+            };
+            edits.push((dst, Self::convert_as(ty, key, value)?));
+        }
+        for (key, v) in edits {
+            self.tick()?;
+            self.assign(&key, v)?
+        }
+        Ok(())
+    }
+    pub(super) fn finish_feedback(&self) -> Res<()> {
+        for (k, events) in &self.fixture.feedback {
+            if !self.db.feedback.contains_key(k)
+                || self.feedback_cursor.get(k).copied().unwrap_or(0) != events.len()
+            {
+                return Err(format!("unused INFDS events {k}"));
+            }
+        }
         Ok(())
     }
 }

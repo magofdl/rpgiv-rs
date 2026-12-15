@@ -21,6 +21,29 @@ proptest! {
     #![proptest_config(config())]
 
     #[test]
+    fn changed_rows_match_an_independent_edit_list(
+        edits in prop::collection::btree_map(1usize..=3, -99999i32..=99999, 0..=3),
+    ) {
+        let mut f: Fixture = serde_json::from_str(include_str!("../examples/edit-panel.json")).unwrap();
+        let event = &mut f.workstations.get_mut("PANEL").unwrap().events[0];
+        event.changes.clear();
+        let mut expected = vec![];
+        for (rrn, qty) in edits {
+            event.changes.insert(rrn, Row::from([("QTY".into(),qty.to_string())]));
+            let mut row = f.tables["BINS"][rrn-1].clone();
+            row.insert("QTY".into(),qty.to_string());
+            expected.push(rpgiv_rs::Effect::Update{file:"BINREC".into(),row});
+        }
+        let old = rpgiv_rs::parse_rpg3(include_str!("../examples/edit-panel.rpg3")).unwrap();
+        let report = old.run(&f);
+        prop_assert_eq!(&report.error,&None);
+        prop_assert_eq!(&report,&old.run(&f));
+        prop_assert_eq!(&report,&parse(include_str!("../examples/edit-panel.rpgle")).unwrap().run(&f));
+        let actual:Vec<_> = report.effects.into_iter().filter(|e|matches!(e,rpgiv_rs::Effect::Update{..})).collect();
+        prop_assert_eq!(actual,expected);
+    }
+
+    #[test]
     fn rpg3_scan_matches_independent_update_rule(
         quantities in prop::collection::vec(-30i32..=35, 0..=16),
     ) {

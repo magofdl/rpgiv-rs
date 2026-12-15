@@ -33,7 +33,25 @@ cargo run --locked -- diff examples/edit-scan.rpg3 examples/edit-scan.rpgle exam
 
 The reader supports externally described full-procedural DISK files (input or update), KLIST/KFLD, CHAIN (including N), SETLL, SETGT, READ, READP, READE, UPDAT, numeric result declarations, basic arithmetic, equal-width literal MOVE/MOVEL with inline CHAR declarations, indicators, IFxx, DOWxx, DOUxx, subroutines, and display output. It reads C factors in columns 18–27 and 33–42, opcodes in 28–32, results in 43–48, attributes in 49–53, and resulting indicators in 54–59. Keep tabs out of fixed columns.
 
-**Interactive editors require separate work.** WORKSTN files, EXFMT, display formats, subfiles, function keys, automatic cycle processing, I/O specifications, dynamic record layouts, and RPG III copy directives are outside this subset. Unsupported cards produce diagnostics. These examples exercise two synthetic update routines. They do not reproduce a complete Edit File application.
+### Replaying Edit File sessions
+
+Use scripted sessions to check which records an operator would change during a migration. Start with the [RPG III editor](examples/edit-panel.rpg3), its [independent free-form rewrite](examples/edit-panel.rpgle), and the [scenario](examples/edit-panel.json).
+
+```sh
+cargo run --locked -- inspect-rpg3 examples/edit-panel.rpg3
+cargo run --locked -- diff examples/edit-panel.rpg3 examples/edit-panel.rpgle examples/edit-panel.json
+cargo run --locked -- diff examples/edit-cycle.rpg3 examples/edit-cycle.rpgle examples/edit-cycle.json
+```
+
+In the first session, F06 submits changes to rows 3 and 1. READC returns them in ascending record number order. Check that bin A/2 becomes 9 and B/1 becomes 40, while A/10 stays unchanged. F03 exits. Change the quantities under `workstations.PANEL.events[0].changes` to try another case. Each run starts from the original rows. The [cycle example](examples/edit-cycle.rpg3) updates one record and skips the next on F03. The [editor tests](tests/editor.rs) assert the ordered results and exercise invalid edits and permissions.
+
+- Declare `dcl-f panel workstn sfile(rows:rrn);` or use the supported fixed F form. Supply display DDS in `workstations.PANEL.dds` or describe the logical formats in `formats`. Each EXFMT consumes a scripted event with a format, a key (ENTER or F01–F24), optional input fields and optional changed rows. CA keys cannot submit edits. The simulation records screen effects and supports subfile WRITE, CHAIN by relative record number, UPDATE, READC and SFLCLR.
+- The display subset includes SFL, SFLCTL, CA/CF keys and field usage. SFLPAG and SFLSIZ are validated as metadata. SFLDSP and SFLDSPCTL do not render anything. There is no 5250 terminal, interactive keyboard, pagination or full DDS validation.
+- The RPG III cycle subset handles one primary IP or UP DISK file, an optional record indicator and a detail update with an optional indicator. Complex I/O specifications, control breaks, general jumps and arbitrary generated applications remain unsupported.
+- Global positional I structures can overlap character and zoned fields using the synthetic ASCII layout. One compile-time character array or an alternating pair can load from trailing data. Supported national characters in local identifiers receive aliases in the draft. Review those mappings against external names.
+- Provide /COPY and /INCLUDE members in the fixture's `members` map. Pass the fixture after the source to `convert-rpg3`, or use `parse_rpg3_with_members` and `convert_rpg3_with_members` in Rust. Diagnostics refer to expanded lines. Source expansion never reads members from disk.
+
+`inspect-rpg3 FILE` checks the unexpanded source and prints aggregate JSON without source text or names. Exit code 2 indicates a failed parse. Rejected card counts can include cascading errors. A successful parse still requires the relevant file layouts, scripted responses and expected outcomes to validate behavior. Verify the real screens and file cycle on IBM i.
 
 ## Local interpreter or IBM i server?
 
@@ -94,7 +112,9 @@ See the [example fixture](examples/fixture.json) for the [item processing progra
 | --- | --- |
 | `observe` | Global fields whose final values contribute to the comparison, such as `["TOTAL"]`. The CLI rejects a comparison if a requested field is missing. |
 | `members` | Source text for `/COPY` and `/INCLUDE`, indexed by uppercase name. Use `parse_with_members` in Rust. Expansion supports 16 levels. Diagnostics refer to the expanded source. |
-| `dds` | A list of DDS definitions. Each defines one R format, A, P, or S fields, and optional ascending K keys. Unreferenced formats create global fields. Decimal positions can imply the type. WRITE targets still require `outputs`. |
+| `dds` | A list of DDS definitions. Each defines one R format, A, P, or S fields, and optional ascending K keys. Unreferenced formats create global fields. Decimal positions can imply the type. Standalone WRITE targets require `outputs`. |
+| `workstations` | File names mapped to display formats and scripted events. See [the panel fixture](examples/edit-panel.json). |
+| `feedback` | File names mapped to ordered synthetic INFDS rows, one per completed operation. Declare the feedback fields with an unqualified external DS. |
 | `entry` | A local procedure to invoke without arguments in a `NOMAIN` module. |
 | `tables` | `READ stock` loads the next row into declared fields. Rows must have identical keys. At end of file, the fields retain their values and `%EOF(stock)` turns on. Without a file declaration, checking EOF before the first READ raises an error. |
 | `outputs` | Fields to capture per destination. Each `WRITE invoice` records current values with their field widths and scales. Input tables stay unchanged. |
@@ -158,7 +178,7 @@ The first command reports a match. Both programs display 1, update the quantity 
 
 ### Keyed access
 
-`dcl-f bins keyed usage(*update);` opens `tables.BINS` with global DDS fields. Input is the default. Supported usage options are `*INPUT`, `*UPDATE`, and `*INPUT:*UPDATE`. A fixed-form F specification has a name in 7–16, I or U in 17, E in 22, optional K in 34, and DISK starting at 36.
+`dcl-f bins keyed usage(*update);` opens `tables.BINS` with global DDS fields. Input is the default. Supported usage options are `*INPUT`, `*UPDATE`, `*INPUT:*UPDATE`, `*INPUT:*OUTPUT` and `*UPDATE:*OUTPUT`. The output combinations allow adding records. DELETE and UNLOCK operate on the current record. A fixed-form F specification has a name in 7–16, I or U in 17, E in 22, optional K in 34, and DISK starting at 36.
 
 Each row must contain exactly the format's columns. Keyed files require ascending order according to DDS field types. Duplicate keys are allowed. Validation costs one step per row and binary search costs one step per iteration. File and global field names must be unambiguous.
 
@@ -231,13 +251,13 @@ assert_eq!(report.output(), ["1", "14", "14", "7"]);
 - In free form or fixed-form EVAL, `slot=*hival;` and `slot=*loval;` assign the extremes of zero-scale PACKED and ZONED fields. Three digits give 999 and -999. With the maximum in slot, `setgt ('A':slot) bins; readp bins;` retrieves the last row in group A if it exists. `SETGT *HIVAL` positions at the end of the entire file. These assignments reject nonzero scales.
 - `FOR i=1 TO %ELEM(v);`, `FOR i=4 BY 2 DOWNTO 1;`, ENDFOR, ITER, and LEAVE support integer counters and positive steps. The limit and step are reevaluated. %ELEM counts contiguous elements starting at 1. `*ALL'9'` fills CHAR or zero-scale decimal targets.
 - `%dec(%trim(raw):4:0)` converts decimal text with a decimal point and optional leading sign. MONITOR and ON-ERROR catch invalid text and overflow. `%xlate('ab':'ba':text:2)` translates simultaneously from the second position onward. The alphabets must be ASCII and equal in length.
-- Fixed form supports H options from the CTL-OPT subset, F DISK with optional QUALIFIED, D with INT(10), LIKE, external DS, scalar PR and PI, P with B or E in column 24 and EXPORT starting in column 44, and C loop operations and RETURN expressions. Automatic-cycle I and O specifications produce explicit diagnostics. There are no implicit cycle reads or writes.
+- Fixed form supports H options from the CTL-OPT subset, F DISK with optional QUALIFIED, D with INT(10), LIKE, external DS, scalar PR and PI, P with B or E in column 24 and EXPORT starting in column 44, and C loop operations and RETURN expressions. RPG IV I and O specifications remain unsupported. The limited primary cycle described above applies only to RPG III.
 
 The [linking tests](tests/link.rs) cover invalid programs, two helpers with the same name, 16 nested pointer calls, rejection of level 17, keyed access, and comparison against a single source unit. Programs with procedures run on a scoped thread with a 16 MiB stack. Expression evaluation allows up to 128 levels. All units share the step budget.
 
 ## Current limitations and IBM i compatibility
 
-This partial model has not been validated for conformance on IBM i. It omits the RPG cycle, EBCDIC/CCSID conversion, physical packed and zoned layouts, full intermediate precision rules, real external files, DDS references, general SQL, multidimensional arrays, and binary procedure linking. JSON fixtures supply file definitions. The grammar rejects unknown operations and layouts. Types, fields, and call targets are checked on executed paths, so unvisited branches may still contain errors.
+This partial model has not been validated for conformance on IBM i. It omits the full RPG cycle, EBCDIC/CCSID conversion, physical packed and zoned layouts, full intermediate precision rules, real external files, DDS references, general SQL, multidimensional arrays, and binary procedure linking. JSON fixtures supply file definitions. The grammar rejects unknown operations and layouts. Types, fields, and call targets are checked on executed paths, so unvisited branches may still contain errors.
 
 Source files may contain ASCII instructions and UTF-8 free-form comments. The size limit is 1,000,000 bytes, with up to 128 tokens per RPG statement or 2,048 per EXEC SQL statement. The default step limit is 100,000. The iterative dispatcher allows 32 call frames and the function evaluator allows 16 nested procedure calls. Declarations and effect payloads share a cumulative 8 MiB budget. Each non-text declaration counts as 64 bytes and CHAR counts by width. These limits do not bound total process memory, JSON size, or CPU time. The CLI reads entire files into memory. Use trusted inputs.
 
@@ -267,7 +287,7 @@ The suite combines engine unit tests, in-memory integration tests, and end-to-en
 | End to end | CLI arguments, JSON, exit codes, and differences | `cargo test --locked --offline cli` |
 | Full suite | All levels and documentation examples | `cargo test --locked --offline` |
 
-The three unit properties run 1,024 cases each by default. They check decimal round trips through scale 63, truncation and overflow against an independent i128 calculation, and CHAR prefix preservation and padding. The three integration properties run 256 cases each by default. One verifies that repeating EVAL-CORR yields the same result and preserves unmatched fields. Another compares two openings of the same cursor against rows filtered and sorted directly in Rust, including blanks, duplicates, and empty results. The third checks RPG III and free-form updates against an independent Rust rule over generated inventory rows.
+The three unit properties run 1,024 cases each by default. They check decimal round trips through scale 63, truncation and overflow against an independent i128 calculation, and CHAR prefix preservation and padding. The four integration properties run 256 cases each by default. One verifies that repeating EVAL-CORR yields the same result and preserves unmatched fields. Another compares two openings of the same cursor against rows filtered and sorted directly in Rust, including blanks, duplicates, and empty results. The third checks RPG III and free-form updates against an independent Rust rule over generated inventory rows. The fourth compares generated subfile edits with the expected ordered disk updates and repeats each session to check isolation.
 
 Normal runs use fixed seeds. To vary the generated cases reproducibly, run these commands.
 

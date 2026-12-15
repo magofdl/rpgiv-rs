@@ -7,12 +7,19 @@ use std::collections::BTreeMap as Map;
 mod compact;
 pub use compact::Compact;
 mod dds;
+mod display_dds;
 pub use dds::parse_dds;
+pub use display_dds::parse_display_dds;
 mod files;
 mod fixed;
 mod rpg3;
-pub use rpg3::{convert_rpg3, parse_rpg3};
+pub use rpg3::{
+    Inspection, convert_rpg3, convert_rpg3_with_members, inspect_rpg3, parse_rpg3,
+    parse_rpg3_with_members,
+};
 mod host;
+mod screen;
+pub use screen::{ScreenFormat, ScreenInput, Workstation};
 mod query;
 mod sql;
 pub use files::{Access, FileSpec, Search};
@@ -21,6 +28,7 @@ pub use query::Query;
 pub use sql::Sql;
 mod layout;
 mod parser;
+mod position;
 mod records;
 pub use parser::parse;
 type Res<T> = Result<T, String>;
@@ -72,6 +80,7 @@ pub enum Expr {
 #[derive(Debug)]
 pub enum Op {
     Declare(String, Kind, Option<Expr>),
+    Positioned(String, usize, Vec<(String, Kind, usize)>),
     Set(String, Expr),
     Correspond(String, String),
     Display(Expr),
@@ -88,6 +97,11 @@ pub enum Op {
     End(bool),
     Invoke(String, bool, Vec<Expr>),
     Read(String),
+    Workstation(String, Vec<(String, String)>, Option<String>),
+    Exfmt(String),
+    ReadChanged(String),
+    Delete(String),
+    Unlock(String),
     File(FileSpec),
     QualifiedFile(FileSpec),
     Receive(Access, String),
@@ -126,6 +140,7 @@ pub struct Statement {
 pub type Block = Vec<Statement>;
 #[derive(Debug)]
 pub struct Program {
+    primary_format: Option<(String, String)>,
     exports: std::collections::BTreeSet<String>,
     owners: Map<String, usize>,
     templates: Layouts,
@@ -334,6 +349,9 @@ struct Machine<'a> {
     program: &'a Program,
     remaining: usize,
     expr_depth: usize,
+    feedback_cursor: Map<String, usize>,
+    views: position::Views,
+    terminal: screen::Terminal,
     db: files::Database,
     sql: sql::Cursors,
     layouts: &'a Layouts,
@@ -350,7 +368,7 @@ struct Machine<'a> {
 fn indicator(k: &str) -> bool {
     matches!(
         k.as_bytes(),
-        b"*INLR" | [b'*', b'I', b'N', b'0'..=b'9', b'0'..=b'9']
+        b"*INLR" | [b'*',b'I',b'N',b'K',b'A'..=b'N' | b'P'..=b'Y'] | [b'*', b'I', b'N', b'0'..=b'9', b'0'..=b'9']
     ) && k != "*IN00"
 }
 static OFF: (Kind, Value) = (Kind::Ind, Value::Flag(false));
@@ -388,6 +406,15 @@ impl Machine<'_> {
         };
         if let Some(target) = self.resolve(k) {
             return self.store_bound(&target, v);
+        }
+        if self.views.owner.contains_key(k)
+            && !self
+                .frames
+                .last()
+                .and_then(|f| f.locals.as_ref())
+                .is_some_and(|v| v.contains_key(k))
+        {
+            return self.write_view(k, v);
         }
         if indicator(k) && !self.vars.contains_key(k) {
             self.vars.insert(k.to_owned(), OFF.clone());
@@ -553,6 +580,7 @@ impl Machine<'_> {
         use Op::*;
         let next = pc + 1;
         match &p.body[pc].op {
+            Positioned(name, len, fields) => self.positioned(name, *len, fields)?,
             Declare(k, Kind::Record(layout), None) => {
                 self.declare_record(k, &Kind::Record(self.layout_name(layout)), 0)?
             }
@@ -761,6 +789,26 @@ impl Machine<'_> {
                 Until(e) if self.test(e)? => (),
                 _ => return Ok(*to),
             },
+            Workstation(k, lists, _) => self.open_station(k, lists)?,
+            Exfmt(k) => self.display_format(k, true)?,
+            Delete(k) => self.release_record(k, true)?,
+            Unlock(k) => self.release_record(k, false)?,
+            ReadChanged(k) => self.fetch_subfile(k, None)?,
+            Write(k) if self.terminal.contains(k) => self.display_format(k, false)?,
+            Update(k, cols) if self.terminal.list(k) => {
+                if !cols.is_empty() {
+                    return Err("partial subfile update unsupported".into());
+                }
+                self.store_subfile(k, true)?
+            }
+            Chain(key, k, false) if self.terminal.list(k) => {
+                let n = self
+                    .eval(key)?
+                    .render()
+                    .parse()
+                    .map_err(|_| "invalid subfile key")?;
+                self.fetch_subfile(k, Some(n))?
+            }
             File(spec) => self.open_file(spec, false)?,
             QualifiedFile(spec) => self.open_file(spec, true)?,
             Receive(a, k) => self.access_into(a, Some(k))?,
@@ -854,6 +902,7 @@ impl Machine<'_> {
             }
             If(..) | While(..) | Until(..) | EndIf => (),
         }
+        self.after_io(&p.body[pc].op)?;
         Ok(next)
     }
 }
@@ -910,6 +959,9 @@ impl Program {
         };
         let mut m = Machine {
             db,
+            feedback_cursor: Map::new(),
+            views: Default::default(),
+            terminal: Default::default(),
             layouts: &layouts,
             sql: Default::default(),
             fixture,
@@ -948,6 +1000,13 @@ impl Program {
                     break;
                 }
             }
+        }
+        if m.report.error.is_none() {
+            m.report.error = m
+                .terminal
+                .finish(fixture)
+                .and_then(|_| m.finish_feedback())
+                .err();
         }
         for key in &fixture.observe {
             let k = key.to_ascii_uppercase();

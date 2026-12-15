@@ -1,12 +1,27 @@
-use rpgiv_rs::{Fixture, convert_rpg3, parse_rpg3, parse_with_members};
+use rpgiv_rs::{Fixture, convert_rpg3_with_members, parse_rpg3_with_members, parse_with_members};
 use std::{env, fs, process::ExitCode};
 fn execute() -> Result<u8, String> {
     let args: Vec<_> = env::args().skip(1).collect();
     if let [cmd, path] = args.as_slice()
+        && cmd == "inspect-rpg3"
+    {
+        let raw = fs::read_to_string(path).map_err(|_| "cannot read UTF-8 source")?;
+        let report = rpgiv_rs::inspect_rpg3(&raw)?;
+        println!("{}", serde_json::to_string(&report).unwrap());
+        return Ok(if report.parses { 0 } else { 2 });
+    }
+    if let [cmd, path, rest @ ..] = args.as_slice()
+        && rest.len() <= 1
         && cmd == "convert-rpg3"
     {
         let source = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-        print!("{}", convert_rpg3(&source)?);
+        let fixture: Fixture = if let Some(f) = rest.first() {
+            serde_json::from_str(&fs::read_to_string(f).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?
+        } else {
+            Fixture::default()
+        };
+        print!("{}", convert_rpg3_with_members(&source, &fixture.members)?);
         return Ok(0);
     }
     let (a, b, f) = match args.as_slice() {
@@ -14,7 +29,7 @@ fn execute() -> Result<u8, String> {
         [c, a, b, rest @ ..] if c == "diff" && rest.len() <= 1 => (a, Some(b), rest.first()),
         _ => {
             return Err(
-                "usage: rpgiv run FILE [fixture.json] | rpgiv diff LEFT RIGHT [fixture.json] | rpgiv convert-rpg3 FILE"
+                "usage: rpgiv run FILE [fixture.json] | rpgiv diff LEFT RIGHT [fixture.json] | rpgiv convert-rpg3 FILE [fixture.json] | rpgiv inspect-rpg3 FILE"
                     .into(),
             );
         }
@@ -28,7 +43,7 @@ fn execute() -> Result<u8, String> {
     let run = |path: &String| {
         let src = read(path)?;
         if path.to_ascii_lowercase().ends_with(".rpg3") {
-            parse_rpg3(&src)
+            parse_rpg3_with_members(&src, &fixture.members)
         } else {
             parse_with_members(&src, &fixture.members)
         }

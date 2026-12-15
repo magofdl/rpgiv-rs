@@ -1,0 +1,56 @@
+{
+  "members": {
+    "DDS:BINS": "     A          R BINREC\n     A            AREA           1A\n     A            NUM            3P 0\n     A            QTY            5P 0\n     A          K AREA\n     A          K NUM"
+  },
+  "tables": {
+    "BINS": [
+      {
+        "AREA": "A",
+        "NUM": "2",
+        "QTY": "7"
+      },
+      {
+        "AREA": "A",
+        "NUM": "10",
+        "QTY": "19"
+      },
+      {
+        "AREA": "B",
+        "NUM": "1",
+        "QTY": "33"
+      }
+    ]
+  },
+  "workstations": {
+    "PANEL": {
+      "formats": {
+        "EDIT": {
+          "fields": [
+            "AREA",
+            "NUM",
+            "QTY"
+          ],
+          "input": [
+            "QTY"
+          ],
+          "keys": {
+            "F03": "03"
+          }
+        }
+      },
+      "events": [
+        {
+          "format": "EDIT",
+          "key": "ENTER",
+          "fields": {
+            "QTY": "8"
+          }
+        },
+        {
+          "format": "EDIT",
+          "key": "F03"
+        }
+      ]
+    }
+  }
+}

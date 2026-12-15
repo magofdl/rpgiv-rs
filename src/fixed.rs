@@ -20,6 +20,14 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
     }
     match col(6, 6).to_ascii_uppercase().as_str() {
         "F" if !col(7, 16).is_empty()
+            && col(17, 22).eq_ignore_ascii_case("C    E")
+            && col(23, 35).is_empty()
+            && col(36, 42).eq_ignore_ascii_case("WORKSTN")
+            && col(43, 43).is_empty() =>
+        {
+            Ok(format!("dcl-f {} workstn {};", col(7, 16), col(44, 80)))
+        }
+        "F" if !col(7, 16).is_empty()
             && col(18, 21).is_empty()
             && col(22, 22).eq_ignore_ascii_case("E")
             && col(23, 33).is_empty()
@@ -173,6 +181,21 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                         "{index} = %lookup({a}:{array}:{index}); *in{ind} = {index} <> 0; if not *in{ind}; {index} = 1; endif"
                     )
                 }
+                "READC"
+                    if a.is_empty()
+                        && !b.is_empty()
+                        && col(50, 74).is_empty()
+                        && col(77, 80).is_empty() =>
+                {
+                    let id = col(75, 76);
+                    if id.is_empty() {
+                        format!("readc {b}")
+                    } else if id.len() == 2 && matches!(id.parse::<u8>(), Ok(1..=99)) {
+                        format!("readc {b}; *in{id}=%eof")
+                    } else {
+                        return Err("invalid READC indicator".into());
+                    }
+                }
                 "SETLL" | "SETGT" | "READE" | "READP" | "READ"
                     if r.is_empty()
                         && !b.is_empty()
@@ -232,7 +255,9 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                 "KFLD" | "PARM" if a.is_empty() && b.is_empty() && !r.is_empty() => {
                     format!("{op} {r}")
                 }
-                "EXSR" | "WRITE" | "UPDATE" | "UPDATE(E)" if a.is_empty() && r.is_empty() => {
+                "DELETE" | "UNLOCK" | "EXFMT" | "EXSR" | "WRITE" | "UPDATE" | "UPDATE(E)"
+                    if a.is_empty() && r.is_empty() =>
+                {
                     format!("{op} {b}")
                 }
                 "ENDFOR" | "ITER" | "SELECT" | "ENDSL" | "OTHER" | "LEAVESR" | "MONITOR"

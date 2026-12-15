@@ -1,0 +1,6 @@
+     FBINS    UP  E           K        DISK
+     FPANEL   CF  E                    WORKSTN
+     IBINREC      01
+     C   01                EXFMTEDIT
+     C   03                SETON                         LR
+     OBINREC  D       N03

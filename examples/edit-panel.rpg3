@@ -1,0 +1,26 @@
+     FBINS    UF  E           K        DISK
+     FPANEL   CF  E                    WORKSTN
+     F                                        RRN   KSFILE ROWS
+     C           LOOK      KLIST
+     C                     KFLD           AREA
+     C                     KFLD           NUM
+     C                     Z-ADD0         RRN     40
+     C                     READ BINS                     90
+     C           *IN90     DOWEQ*OFF
+     C                     ADD  1         RRN
+     C                     WRITEROWS
+     C                     READ BINS                     90
+     C                     ENDDO
+     C           *IN03     DOWEQ*OFF
+     C                     EXFMTLIST
+     C   03                LEAVE
+     C                     READCROWS                     91
+     C           *IN91     DOWEQ*OFF
+     C                     Z-ADDQTY       NEWQTY  50
+     C           LOOK      CHAINBINS                 92
+     C  N92                Z-ADDNEWQTY    QTY
+     C  N92                UPDATBINREC
+     C                     READCROWS                     91
+     C                     ENDDO
+     C                     ENDDO
+     C                     SETON                         LR

@@ -1,0 +1,28 @@
+**free
+dcl-f bins keyed usage(*update);
+dcl-f panel workstn sfile(rows:rrn);
+dcl-s rrn packed(4);
+dcl-s changed packed(5);
+read bins;
+dow not %eof(bins);
+  rrn += 1;
+  write rows;
+  read bins;
+enddo;
+dow not *in03;
+  exfmt list;
+  if *in03;
+    leave;
+  endif;
+  readc rows;
+  dow not %eof(panel);
+    changed = qty;
+    chain (area:num) bins;
+    if %found(bins);
+      qty = changed;
+      update binrec;
+    endif;
+    readc rows;
+  enddo;
+enddo;
+*inlr = *on;

@@ -28,8 +28,7 @@ impl Tokens {
         if k.len() <= 64
             && k.starts_with(|c: char| c.is_ascii_alphabetic())
             && k.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-            || k == "*INLR"
-            || (k.len() == 5 && k.starts_with("*IN") && matches!(k[3..].parse::<u8>(), Ok(1..=99)))
+            || indicator(&k)
         {
             Ok(k)
         } else {
@@ -504,6 +503,14 @@ impl Tokens {
             }
         } else if self.eat("LEAVESR") {
             Op::LeaveSr
+        } else if self.eat("DELETE") {
+            Op::Delete(self.field_name()?)
+        } else if self.eat("UNLOCK") {
+            Op::Unlock(self.name()?)
+        } else if self.eat("EXFMT") {
+            Op::Exfmt(self.name()?)
+        } else if self.eat("READC") {
+            Op::ReadChanged(self.name()?)
         } else if self.eat("WRITE") {
             Op::Write(self.name()?)
         } else if self.eat("EVAL-CORR") {
@@ -868,6 +875,8 @@ pub fn parse(src: &str) -> Res<Program> {
                                 | Op::Array(..)
                                 | Op::Prototype(..)
                                 | Op::QualifiedFile(..)
+                                | Op::Positioned(..)
+                                | Op::Workstation(..)
                                 | Op::File(..)
                                 | Op::ExternalDs(..)
                         )
@@ -1013,7 +1022,9 @@ pub(super) fn link(
             {
                 return Err(bad());
             }
-            File(..) | QualifiedFile(..) if !stack.is_empty() => {
+            Positioned(..) | Workstation(..) | File(..) | QualifiedFile(..)
+                if !stack.is_empty() =>
+            {
                 return Err(format!("line {line}: expected global declaration"));
             }
             Declare(..) | Like(..) | Array(..) | ExternalDs(..)
@@ -1043,6 +1054,7 @@ pub(super) fn link(
         }
     }
     Ok(Program {
+        primary_format: None,
         owners: Map::new(),
         exports,
         body,
@@ -1054,6 +1066,7 @@ pub(super) fn link(
 enum Declaration {
     ExternalEnd,
     Structure(Option<String>),
+    Positioned(String, usize, Vec<(String, Kind, usize)>),
     Template(String, Vec<(String, Kind, u32)>),
     Interface(Kind, Vec<Parameter>),
     Prototype(String, Kind, String, Vec<Parameter>),
@@ -1071,6 +1084,21 @@ impl Declarations {
             Some(ExternalEnd) => {
                 t.need("END-DS")?;
                 None
+            }
+            Some(Positioned(name, len, mut fields)) => {
+                if t.eat("END-DS") {
+                    Some(Op::Positioned(name, len, fields))
+                } else {
+                    let k = t.name()?;
+                    let ty = t.kind()?;
+                    t.need("POS")?;
+                    t.need("(")?;
+                    let start = t.size()? as usize;
+                    t.need(")")?;
+                    fields.push((k, ty, start));
+                    self.block = Some(Positioned(name, len, fields));
+                    None
+                }
             }
             Some(Structure(prefix)) => {
                 if t.eat("END-DS") {
@@ -1138,7 +1166,13 @@ impl Declarations {
             }
             None if t.eat("DCL-DS") => {
                 let name = t.name()?;
-                if t.peek() == "LIKEDS" {
+                if t.eat("LEN") {
+                    t.need("(")?;
+                    let len = t.size()? as usize;
+                    t.need(")")?;
+                    self.block = Some(Positioned(name, len, vec![]));
+                    None
+                } else if t.peek() == "LIKEDS" {
                     let ty = t.kind()?;
                     t.eat("INZ");
                     Some(Op::Declare(name, ty, None))
@@ -1336,10 +1370,35 @@ impl Tokens {
     }
     fn file_spec(&mut self) -> Res<Op> {
         let name = self.name()?;
+        let mut feedback = None;
+        if let Some(index) = self.0.iter().position(|s| s == "INFDS") {
+            let mut option = Tokens(self.0.split_off(index));
+            option.need("INFDS")?;
+            option.need("(")?;
+            feedback = Some(option.name()?);
+            option.need(")")?;
+            self.0.extend(option.0);
+        }
+        if self.eat("WORKSTN") {
+            let mut lists = vec![];
+            while self.eat("SFILE") {
+                self.need("(")?;
+                let fmt = self.name()?;
+                self.need(":")?;
+                let rrn = self.name()?;
+                self.need(")")?;
+                lists.push((fmt, rrn));
+            }
+            if !self.0.is_empty() {
+                return Err("unsupported WORKSTN keyword".into());
+            }
+            return Ok(Op::Workstation(name, lists, feedback));
+        }
         let mut qualified = false;
         let mut keyed = false;
         let mut usage = false;
         let mut update = false;
+        let mut add = false;
         while !self.0.is_empty() {
             if !qualified && self.eat("QUALIFIED") {
                 qualified = true
@@ -1350,12 +1409,20 @@ impl Tokens {
                 self.need("(")?;
                 if self.eat("*INPUT") {
                     if self.eat(":") {
-                        self.need("*UPDATE")?;
-                        update = true
+                        if self.eat("*OUTPUT") {
+                            add = true
+                        } else {
+                            self.need("*UPDATE")?;
+                            update = true;
+                        }
                     }
                 } else {
                     self.need("*UPDATE")?;
                     update = true
+                }
+                if update && self.eat(":") {
+                    self.need("*OUTPUT")?;
+                    add = true
                 }
                 self.need(")")?
             } else {
@@ -1366,6 +1433,8 @@ impl Tokens {
             name,
             keyed,
             update,
+            add,
+            feedback,
         };
         Ok(if qualified {
             Op::QualifiedFile(spec)

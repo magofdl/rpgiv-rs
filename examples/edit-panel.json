@@ -1,0 +1,47 @@
+{
+  "members": {
+    "DDS:BINS": "     A          R BINREC\n     A            AREA           1A\n     A            NUM            3P 0\n     A            QTY            5P 0\n     A          K AREA\n     A          K NUM"
+  },
+  "tables": {
+    "BINS": [
+      {
+        "AREA": "A",
+        "NUM": "2",
+        "QTY": "7"
+      },
+      {
+        "AREA": "A",
+        "NUM": "10",
+        "QTY": "19"
+      },
+      {
+        "AREA": "B",
+        "NUM": "1",
+        "QTY": "33"
+      }
+    ]
+  },
+  "workstations": {
+    "PANEL": {
+      "events": [
+        {
+          "format": "LIST",
+          "key": "F06",
+          "changes": {
+            "3": {
+              "QTY": "40"
+            },
+            "1": {
+              "QTY": "9"
+            }
+          }
+        },
+        {
+          "format": "LIST",
+          "key": "F03"
+        }
+      ],
+      "dds": "     A          R ROWS                      SFL\n     A            AREA           1A  O  4  2\n     A            NUM            3S 0O  4  6\n     A            QTY            5S 0B  4 12\n     A          R LIST                      SFLCTL(ROWS)\n     A                                      SFLSIZ(100)\n     A                                      SFLPAG(10)\n     A                                      SFLDSP\n     A                                      SFLDSPCTL\n     A   50                                 SFLCLR\n     A                                      CA03(03)\n     A                                      CF06(06)"
+    }
+  }
+}

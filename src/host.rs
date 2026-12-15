@@ -5,6 +5,8 @@ pub type Row = Map<String, String>;
 #[serde(default, deny_unknown_fields)]
 pub struct Fixture {
     pub entry: Option<String>,
+    pub workstations: Map<String, Workstation>,
+    pub feedback: Map<String, Vec<Row>>,
     pub members: Row,
     pub observe: Vec<String>,
     pub dds: Vec<String>,
@@ -19,10 +21,36 @@ pub struct Fixture {
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Effect {
+    Delete {
+        file: String,
+        row: Row,
+    },
     Display(String),
-    Update { file: String, row: Row },
-    Write { file: String, row: Row },
-    Call { name: String, args: Vec<String> },
+    Input {
+        format: String,
+        key: String,
+        fields: Row,
+        changes: Map<usize, Row>,
+    },
+    Subfile {
+        format: String,
+        rrn: usize,
+        update: bool,
+        row: Row,
+    },
+    ClearSubfile(String),
+    Update {
+        file: String,
+        row: Row,
+    },
+    Write {
+        file: String,
+        row: Row,
+    },
+    Call {
+        name: String,
+        args: Vec<String>,
+    },
     Send(Vec<String>),
 }
 #[derive(Debug, Default, Serialize)]

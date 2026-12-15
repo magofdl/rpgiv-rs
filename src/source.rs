@@ -1,7 +1,14 @@
 //! Source expansion is restricted to explicitly supplied in-memory members.
 use super::*;
 pub fn parse_with_members(src: &str, members: &Row) -> Res<Program> {
+    parse(&expand_members(src, members)?)
+}
+pub(crate) fn expand_members(src: &str, members: &Row) -> Res<String> {
+    expand_source(src, members, false)
+}
+pub(crate) fn expand_source(src: &str, members: &Row, legacy: bool) -> Res<String> {
     fn expand(
+        data: &mut Option<bool>,
         src: &str,
         members: &Row,
         out: &mut String,
@@ -15,10 +22,19 @@ pub fn parse_with_members(src: &str, members: &Row) -> Res<Program> {
             .checked_sub(src.len() + 1)
             .ok_or("expansion work limit")?;
         for line in src.lines() {
-            let directive = if line
-                .get(..6)
-                .is_some_and(|s| s.trim().bytes().all(|b| b.is_ascii_digit()))
-                && line.get(6..).is_some_and(|s| s.starts_with('/'))
+            if data.is_some() && line.starts_with("**") {
+                *data = Some(true)
+            }
+            let directive = if *data == Some(true) {
+                ""
+            } else if line.get(..6).is_some_and(|s| {
+                s.is_ascii()
+                    && s[..5].trim().bytes().all(|b| b.is_ascii_digit())
+                    && matches!(
+                        s.as_bytes()[5].to_ascii_uppercase(),
+                        b' ' | b'C' | b'F' | b'I' | b'O'
+                    )
+            }) && line.get(6..).is_some_and(|s| s.starts_with('/'))
             {
                 &line[6..]
             } else {
@@ -45,7 +61,7 @@ pub fn parse_with_members(src: &str, members: &Row) -> Res<Program> {
                     let member = members
                         .get(&key)
                         .ok_or_else(|| format!("missing member {key}"))?;
-                    expand(member, members, out, depth + 1, budget)?;
+                    expand(data, member, members, out, depth + 1, budget)?;
                 }
                 _ => {
                     if out.len() + line.len() + 1 > 1_000_000 {
@@ -59,8 +75,15 @@ pub fn parse_with_members(src: &str, members: &Row) -> Res<Program> {
         Ok(())
     }
     let mut out = String::new();
-    expand(src, members, &mut out, 0, &mut 2_000_000)?;
-    parse(&out)
+    expand(
+        &mut legacy.then_some(false),
+        src,
+        members,
+        &mut out,
+        0,
+        &mut 2_000_000,
+    )?;
+    Ok(out)
 }
 
 /// Assemble one main source and up to 31 NOMAIN service sources in memory.

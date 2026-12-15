@@ -36,6 +36,9 @@ impl Machine<'_> {
         if t.readonly {
             return Err("assignment to CONST reference".into());
         }
+        if t.depth == 0 && self.views.owner.contains_key(&t.key) {
+            return self.write_view(&t.key, v);
+        }
         let vars = if t.depth == 0 {
             &mut self.vars
         } else {
