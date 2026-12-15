@@ -43,10 +43,16 @@ pub(super) struct Database {
     feedback: Row,
     renames: Map<String, Row>,
     pub(super) backing: BTreeSet<String>,
+    pub(super) unqualified_fields: Row,
     globals: Vec<(String, Kind)>,
     pub files: Map<String, File>,
     pub equal: Map<String, bool>,
     aliases: Map<String, String>,
+}
+impl Database {
+    pub(super) fn file_name<'a>(&'a self, name: &'a str) -> &'a str {
+        self.aliases.get(name).map_or(name, String::as_str)
+    }
 }
 pub(super) struct File {
     prefix: String,
@@ -251,6 +257,9 @@ impl<'a> Machine<'a> {
         }
         for (n, t) in fields {
             let path = self.disk_path(k, &prefix, &n);
+            if !qualified && path == n {
+                self.db.unqualified_fields.insert(path.clone(), k.clone());
+            }
             if self.terminal.declared.remove(&path) {
                 if self.field(&path)?.0 != t {
                     return Err(format!("incompatible display field {path}"));

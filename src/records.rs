@@ -21,6 +21,9 @@ impl Machine<'_> {
         })
     }
     pub(super) fn bound(&self, t: &Target) -> Res<&(Kind, Value)> {
+        if t.depth == 0 && self.views.incomplete.contains(&t.key) {
+            return Err("invalid ASCII decimal".into());
+        }
         let vars = if t.depth == 0 {
             &self.vars
         } else {

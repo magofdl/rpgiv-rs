@@ -292,6 +292,8 @@ fn binary(op: &str, l: Value, r: Value) -> Res<Value> {
             (Proc(a), Proc(b)) => a.cmp(b),
             (Flag(a), Text(b)) if matches!(b.as_str(), "0" | "1") => a.cmp(&(b == "1")),
             (Text(a), Flag(b)) if matches!(a.as_str(), "0" | "1") => (a == "1").cmp(b),
+            (Flag(_), Text(b)) if b == " " => std::cmp::Ordering::Greater,
+            (Text(a), Flag(_)) if a == " " => std::cmp::Ordering::Less,
             (Flag(a), Flag(b)) => a.cmp(b),
             _ => return Err("incompatible comparison".into()),
         };
@@ -386,6 +388,16 @@ static OFF: (Kind, Value) = (Kind::Ind, Value::Flag(false));
 impl Machine<'_> {
     #[inline]
     fn field(&self, k: &str) -> Res<&(Kind, Value)> {
+        if self.views.incomplete.contains(k)
+            && !self.frames.last().is_some_and(|f| {
+                f.aliases.contains_key(k) || f.locals.as_ref().is_some_and(|l| l.contains_key(k))
+            })
+        {
+            return Err("invalid ASCII decimal".into());
+        }
+        self.slot(k)
+    }
+    fn slot(&self, k: &str) -> Res<&(Kind, Value)> {
         let k = if k == "SQLCOD" && self.vars.contains_key("SQLCODE") {
             "SQLCODE"
         } else {
@@ -527,7 +539,7 @@ impl Machine<'_> {
             }
             Expr::Found(file) => Ok(Value::Flag(
                 self.found
-                    .get(file.as_deref().unwrap_or(""))
+                    .get(self.db.file_name(file.as_deref().unwrap_or("")))
                     .copied()
                     .unwrap_or(false),
             )),
@@ -549,12 +561,19 @@ impl Machine<'_> {
             Expr::Xlate(args) => self.xlate(args),
             Expr::Check(args) => self.check(args),
             Expr::Subdt(e, unit) => functions::subdt(&self.eval(e)?.render(), unit),
-            Expr::Equal(k) => Ok(Value::Flag(self.db.equal.get(k).copied().unwrap_or(false))),
-            Expr::Eof(k) => {
-                Ok(Value::Flag(*self.eof.get(k).ok_or_else(|| {
-                    format!("READ required before %EOF({k})")
-                })?))
-            }
+            Expr::Equal(k) => Ok(Value::Flag(
+                self.db
+                    .equal
+                    .get(self.db.file_name(k))
+                    .copied()
+                    .unwrap_or(false),
+            )),
+            Expr::Eof(k) => Ok(Value::Flag(
+                *self
+                    .eof
+                    .get(self.db.file_name(k))
+                    .ok_or_else(|| format!("READ required before %EOF({k})"))?,
+            )),
             Expr::Date => Ok(Value::Text(
                 self.fixture.date.clone().ok_or("missing date")?,
             )),
@@ -598,7 +617,7 @@ impl Machine<'_> {
             Branch(_, target) => return Ok(*target),
             Label(_) => (),
             Legacy(op, args) => self.legacy(op, args)?,
-            Positioned(name, len, fields) => self.positioned(name, *len, fields)?,
+            Positioned(name, len, fields) => self.positioned(name, *len, fields, None)?,
             Declare(k, Kind::Record(layout), None) => {
                 self.declare_record(k, &Kind::Record(self.layout_name(layout)), 0)?
             }
@@ -609,7 +628,7 @@ impl Machine<'_> {
             }
             Correspond(dest, src) => self.correspond(dest, src)?,
             Set(k, Expr::Var(src))
-                if matches!(self.field(k)?.0, Kind::Record(_))
+                if matches!(self.slot(k)?.0, Kind::Record(_))
                     && matches!(self.field(src)?.0, Kind::Record(_)) =>
             {
                 self.reset(k, Some(src))?
@@ -753,14 +772,14 @@ impl Machine<'_> {
                 }
             }
             Signature(..) | Result(_) => return Err("expected value invocation".into()),
-            Set(k, e) if matches!(self.field(k)?.0, Kind::Record(_)) => {
+            Set(k, e) if matches!(self.slot(k)?.0, Kind::Record(_)) => {
                 let Value::Text(text) = self.eval(e)? else {
                     return Err("record requires text".into());
                 };
                 self.unpack(k, &text)?
             }
             Set(k, e @ Expr::Fill(_)) => {
-                let t = self.field(k)?.0.clone();
+                let t = self.slot(k)?.0.clone();
                 let v = self.for_target(&t, e)?;
                 self.assign(k, v)?
             }
@@ -846,7 +865,7 @@ impl Machine<'_> {
             File(spec) => self.open_file(spec, false)?,
             QualifiedFile(spec) => self.open_file(spec, true)?,
             Receive(a, k) => self.access_into(a, Some(k))?,
-            ExternalDs(name, _, qualified, template) => {
+            ExternalDs(name, id, qualified, template) => {
                 let layout = self.layout_name(name);
                 if !template {
                     if self.db.backing.contains(name) {
@@ -860,7 +879,7 @@ impl Machine<'_> {
                                 _ => return Err("unsupported external RPG III type".into()),
                             }
                         }
-                        self.positioned(name, len, &fields)?;
+                        self.positioned(name, len, &fields, Some(id))?;
                     } else if *qualified {
                         self.declare_record(name, &Kind::Record(layout), 0)?
                     } else {
@@ -875,16 +894,15 @@ impl Machine<'_> {
             ExternalCall(k, args) => {
                 self.by_ref(k, args, None, &Kind::Void)?;
             }
-            Chain(key, file, handle) if self.db.files.contains_key(file) => {
-                self.access(&files::Access {
+            Chain(key, file, handle) if self.db.files.contains_key(self.db.file_name(file)) => self
+                .access(&files::Access {
                     op: "CHAIN".into(),
                     file: file.clone(),
                     keys: vec![key.clone()],
                     special: None,
                     handle: *handle,
                     no_lock: false,
-                })?
-            }
+                })?,
             Chain(key, file, handle) => {
                 let value = self.eval(key)?.render();
                 self.chain(file, value.trim_end_matches(' '), *handle)?
@@ -897,7 +915,9 @@ impl Machine<'_> {
                 }
                 return Ok(self.frames.pop().unwrap().resume);
             }
-            Read(k) if self.db.files.contains_key(k) => self.access(&files::Access::read(k))?,
+            Read(k) if self.db.files.contains_key(self.db.file_name(k)) => {
+                self.access(&files::Access::read(k))?
+            }
             Read(k) => self.read(k)?,
             Write(k) => self.write(k)?,
             Invoke(k, true, args)
@@ -1079,6 +1099,12 @@ impl Program {
             } else {
                 k
             };
+            if m.views.incomplete.contains(&k) {
+                m.report
+                    .error
+                    .get_or_insert_with(|| "invalid ASCII decimal".into());
+                continue;
+            }
             if let Some((_, v)) = m.vars.get(&k).or_else(|| indicator(&k).then_some(&OFF)) {
                 m.report.observed.insert(key.clone(), v.render());
             } else if m.report.error.is_none() {

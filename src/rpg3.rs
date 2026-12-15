@@ -1023,6 +1023,7 @@ impl Draft {
                     "*BLANK" | "*BLANKS" | "*ZERO" | "*ZEROS" | "*ON" | "*OFF" => {
                         format!("{r}={b};")
                     }
+                    "*DATE" if op == "MOVEL" => format!("r3 datel({r}:'{order}');"),
                     "*DATE" => format!("r3 date({r}:'{order}');"),
                     _ if b
                         .strip_prefix("*ALL")

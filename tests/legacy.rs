@@ -273,3 +273,65 @@ fn explicit_cli_dialect_accepts_an_unmodified_extension() {
     assert_eq!(r["observed"]["SHADE"], "sky");
     assert_eq!(r["error"], serde_json::Value::Null);
 }
+
+#[test]
+fn disk_format_and_external_structure_share_storage() {
+    let f: Fixture = serde_json::from_str(include_str!("../examples/keyed.json")).unwrap();
+    let cards = [
+        "     FBINS    UF  E           K        DISK".into(),
+        "     IBUFFER    E DSBINS".into(),
+        c("", "READ", "BINREC", "", ""),
+        c("BUFFER", "DSPLY", "", "", ""),
+        c("", "ADD", "1", "QTY", ""),
+        c("BUFFER", "DSPLY", "", "", ""),
+        c("", "UPDAT", "BINREC", "", ""),
+    ];
+    let r = run(&cards, &f);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["A00200007", "A00200008"]);
+    assert!(matches!(r.effects.last(),Some(Effect::Update{row,..}) if row["QTY"]=="8"));
+}
+#[test]
+fn aliases_share_cursor_and_status() {
+    let f: Fixture = serde_json::from_str(include_str!("../examples/keyed.json")).unwrap();
+    let p=parse("**free\ndcl-f bins keyed usage(*input); setll 'A' binrec; dsply %found(binrec); dsply %equal(bins); read binrec; dsply qty; read bins; dsply qty; chain 'Z' binrec; dsply %found(bins); read binrec; dsply %eof(binrec);").unwrap();
+    let r = p.run(&f);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["1", "1", "7", "19", "0", "1"]);
+}
+#[test]
+fn wide_date_move_preserves_prefix_and_blank_differs_from_indicators() {
+    let f = Fixture {
+        date: Some("2025-06-17".into()),
+        ..Default::default()
+    };
+    let r = run(
+        &[
+            "     H            Y".into(),
+            c("", "MOVEL", "'ID'", "LABEL", " 10"),
+            c("", "MOVE", "*DATE", "LABEL", ""),
+            c("LABEL", "DSPLY", "", "", ""),
+        ],
+        &f,
+    );
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["ID20250617"]);
+    let r = parse(
+        "**free\ndcl-s saved char(1); if *in01 <> saved and saved <> *on; dsply 'blank'; endif;",
+    )
+    .unwrap()
+    .run(&f);
+    assert_eq!(r.output(), ["blank"]);
+}
+#[test]
+fn blank_numeric_overlay_must_be_filled_before_numeric_read() {
+    let prefix = "**free\ndcl-ds label len(5); caption char(5) pos(1); leftn zoned(2:0) pos(1); rightn zoned(2:0) pos(4); end-ds; caption='  /  '; leftn=7;";
+    let f = Fixture::default();
+    let r = parse(&format!("{prefix} dsply rightn;")).unwrap().run(&f);
+    assert_eq!(r.error.as_deref(), Some("invalid ASCII decimal"));
+    let r = parse(&format!("{prefix} rightn=42; dsply caption;"))
+        .unwrap()
+        .run(&f);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["07/42"]);
+}

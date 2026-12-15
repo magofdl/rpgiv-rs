@@ -316,7 +316,7 @@ impl Program {
                 Legacy(op, args) => {
                     match op.as_str() {
                         "INPUT" => out.context(&args[1], f),
-                        "DATE" => out.require("date", "", f.date.is_some()),
+                        "DATE" | "DATEL" => out.require("date", "", f.date.is_some()),
                         "TIME" => {
                             out.require("context", "TIME", f.context.contains_key("TIME"));
                             out.unresolved.insert(

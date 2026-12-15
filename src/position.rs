@@ -3,6 +3,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Views {
     pub(super) owner: Map<String, usize>,
+    pub(super) incomplete: std::collections::BTreeSet<String>,
     groups: Vec<Vec<(String, usize, usize)>>,
 }
 impl Machine<'_> {
@@ -11,6 +12,7 @@ impl Machine<'_> {
         name: &str,
         len: usize,
         fields: &[(String, Kind, usize)],
+        external_file: Option<&str>,
     ) -> Res<()> {
         if !(1..=65535).contains(&len) || fields.is_empty() {
             return Err("invalid positional layout".into());
@@ -30,7 +32,26 @@ impl Machine<'_> {
             if matches!(ty, Kind::Decimal(..)) {
                 bytes[start - 1..start - 1 + w].fill(b'0')
             }
-            self.declare(field.clone(), ty, ty.init())?;
+            // A legacy external DS can overlay fields already opened by its own file.
+            if external_file.is_some()
+                && self.db.unqualified_fields.get(field).map(String::as_str) == external_file
+            {
+                if self.views.owner.contains_key(field) || self.field(field)?.0 != *ty {
+                    return Err(format!("incompatible shared field {field}"));
+                }
+                let raw = self.formatted(field)?;
+                let piece = if matches!(ty, Kind::Decimal(..)) {
+                    super::layout::encode_decimal(&raw, w)?
+                } else {
+                    raw
+                };
+                if !piece.is_ascii() || piece.len() != w {
+                    return Err("invalid shared field width".into());
+                }
+                bytes[start - 1..start - 1 + w].copy_from_slice(piece.as_bytes());
+            } else {
+                self.declare(field.clone(), ty, ty.init())?;
+            }
             group.push((field.clone(), start - 1, start - 1 + w));
         }
         for (k, _, _) in &group {
@@ -71,12 +92,23 @@ impl Machine<'_> {
             let t = &self.vars[key].0;
             let mut raw = bytes[*a..*b].to_owned();
             if let Kind::Decimal(_, scale) = t {
+                // A character write can temporarily blank a numeric overlay.
+                // Preserve its bytes until the program fills in all digits.
+                if raw.contains(' ') && raw.bytes().all(|b| b == b' ' || b.is_ascii_digit()) {
+                    edits.push((key, None));
+                    continue;
+                }
                 super::layout::decode_decimal(&mut raw, *scale)?;
             }
-            edits.push((key, Self::convert_as(t, key, &raw)?));
+            edits.push((key, Some(Self::convert_as(t, key, &raw)?)));
         }
         for (key, v) in edits {
-            self.vars.get_mut(key).unwrap().1 = v
+            if let Some(value) = v {
+                self.views.incomplete.remove(key);
+                self.vars.get_mut(key).unwrap().1 = value;
+            } else {
+                self.views.incomplete.insert(key.clone());
+            }
         }
         Ok(())
     }

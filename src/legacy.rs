@@ -13,7 +13,15 @@ pub(super) fn validate(op: &str, args: &[Expr]) -> Res<()> {
         ("CAT" | "CATP", [Expr::Var(_), _, _, _])
             | ("DIV", [Expr::Var(_), _, _])
             | (
-                "MOVE" | "MOVEL" | "MOVEP" | "MOVELP" | "FLAGS" | "INPUT" | "DATE" | "TIME",
+                "MOVE"
+                    | "MOVEL"
+                    | "MOVEP"
+                    | "MOVELP"
+                    | "FLAGS"
+                    | "INPUT"
+                    | "DATE"
+                    | "DATEL"
+                    | "TIME",
                 [Expr::Var(_), _],
             )
             | (
@@ -126,7 +134,7 @@ impl Machine<'_> {
                 }
                 Ok(())
             }
-            "TIME" | "DATE" => {
+            "TIME" | "DATE" | "DATEL" => {
                 let width = self.size(k)?;
                 let mut text = String::new();
                 if op == "TIME" {
@@ -161,6 +169,9 @@ impl Machine<'_> {
                     let year = match width.checked_sub(text.len()) {
                         Some(6) => &date[2..4],
                         Some(8) => &date[..4],
+                        Some(9..) if op != "TIME" && matches!(self.field(k)?.0, Kind::Char(_)) => {
+                            &date[..4]
+                        }
                         _ => return Err("invalid date/time field width".into()),
                     };
                     let m = &date[5..7];
@@ -171,6 +182,9 @@ impl Machine<'_> {
                         "M" => format!("{m}{d}{year}"),
                         _ => return Err("date order".into()),
                     };
+                }
+                if op != "TIME" && width > text.len() {
+                    return self.transfer(k, &text, op == "DATEL", false);
                 }
                 self.assign(k, self.convert(k, &text)?)
             }
