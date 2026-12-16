@@ -37,9 +37,11 @@ for demo in ["price.rpgle", "edit-panel.rpg3", "edit-panel.rpgle"]:
 
 with tempfile.TemporaryDirectory(prefix="rpgiv test ") as tmp:
     if windows:
-        with zipfile.ZipFile(out / f"rpgiv-{name}.zip", "w", zipfile.ZIP_DEFLATED) as z:
+        path = out / f"rpgiv-{name}.zip"
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
             for dest, src in files.items():
                 z.write(src, dest)
+        with zipfile.ZipFile(path) as z:
             z.extractall(tmp)
     else:
         with tarfile.open(out / f"rpgiv-{name}.tar.gz", "w:gz") as tar:
