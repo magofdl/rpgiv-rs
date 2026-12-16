@@ -1,6 +1,6 @@
 # Building releases
 
-The portable workflow is provided as [distribution.yml](distribution.yml). To activate it, move it to `.github/workflows/distribution.yml` and push with a GitHub identity allowed to edit workflows. The workflow uses the [GitHub-hosted runner matrix](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) for public repositories.
+The [portable CLI workflow](../.github/workflows/distribution.yml) uses the [GitHub-hosted runner matrix](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) for public repositories.
 
 On main and pull requests each machine runs formatting, lint, tests, a locked release build and a smoke test from the extracted archive. Download CI artifacts for review. For a new release, update the Cargo package version and lockfile, wait for all five jobs to pass, then push the matching version tag (for example `v0.2.0`). Only tag pushes publish. Check the draft if publication fails. Never replace a public version with different bytes.
 
