@@ -72,6 +72,7 @@ pub fn execute(args: &[String]) -> Result<u8, String> {
     let p = super::verify::compile(source, &super::verify::fixture(&raw)?, &modules)?;
     let generated = p.generate(raw, &options)?;
     let mut builder = fs::DirBuilder::new();
+    builder.recursive(false); // Require a fresh leaf directory on every platform.
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder
