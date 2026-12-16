@@ -2,8 +2,24 @@ mod generate;
 mod verify;
 use rpgiv_rs::{Fixture, convert_rpg3_with_members, parse_rpg3_with_members, parse_with_members};
 use std::{env, fs, process::ExitCode};
+const USAGE: &str = "usage: rpgiv verify --help | rpgiv run FILE [fixture.json] | rpgiv run-rpg3 FILE [fixture.json] | rpgiv diff LEFT RIGHT [fixture.json] | rpgiv convert-rpg3 FILE [fixture.json] | rpgiv inspect-rpg3 FILE";
 fn execute() -> Result<u8, String> {
     let args: Vec<_> = env::args().skip(1).collect();
+    if let [flag] = args.as_slice() {
+        match flag.as_str() {
+            "--version" | "-V" => {
+                println!("rpgiv {}", env!("CARGO_PKG_VERSION"));
+                return Ok(0);
+            }
+            "--help" | "-h" => {
+                println!(
+                    "Local RPG III and RPG IV interpreter\n{USAGE}\nRun rpgiv verify --help for test generation and coverage."
+                );
+                return Ok(0);
+            }
+            _ => {}
+        }
+    }
     if args.first().is_some_and(|s| s == "verify") {
         return verify::execute(&args[1..]);
     }
@@ -36,10 +52,7 @@ fn execute() -> Result<u8, String> {
         }
         [c, a, b, rest @ ..] if c == "diff" && rest.len() <= 1 => (a, Some(b), rest.first()),
         _ => {
-            return Err(
-                "usage: rpgiv verify --help | rpgiv run FILE [fixture.json] | rpgiv run-rpg3 FILE [fixture.json] | rpgiv diff LEFT RIGHT [fixture.json] | rpgiv convert-rpg3 FILE [fixture.json] | rpgiv inspect-rpg3 FILE"
-                    .into(),
-            );
+            return Err(USAGE.into());
         }
     };
     let read = |path: &String| fs::read_to_string(path).map_err(|e| format!("{path}: {e}"));

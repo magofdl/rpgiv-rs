@@ -213,14 +213,14 @@ fn generate_and_replay_example_programs() {
             continue;
         }
         let src = path.to_str().unwrap();
-        if src == "examples/service.rpgle" {
+        if path.ends_with("service.rpgle") {
             continue;
         } // linked below
         let out = t.path(path.file_name().unwrap().to_str().unwrap());
         let plan = format!("{out}/plan.json");
         let mut generate = vec!["--generate", src, &out];
         let mut replay = vec![src, &plan];
-        if src == "examples/driver.rpgle" {
+        if path.ends_with("driver.rpgle") {
             generate.extend([
                 "--member",
                 "LAB/SRC,API=examples/interface.rpgleinc",
@@ -229,7 +229,7 @@ fn generate_and_replay_example_programs() {
             ]);
             replay.extend(["--module", "examples/service.rpgle"]);
         }
-        if src == "examples/keyed.rpgle" {
+        if path.ends_with("keyed.rpgle") {
             generate.extend(["--fixture", "examples/keyed.json"]);
         }
         let summary = cli(&generate, 0);
@@ -261,5 +261,25 @@ fn generated_snapshot_detects_mutation_and_never_accepts_a_failed_probe() {
     cli(
         &["--generate", "examples/keyed.rpgle", &t.path("no-member")],
         2,
+    );
+}
+
+#[test]
+fn windows_line_endings_and_paths_with_spaces() {
+    let t = Temp::new("portable");
+    let crlf = |s: &str| s.lines().collect::<Vec<_>>().join("\r\n") + "\r\n";
+    let left = t.write(
+        "old file.rpg3",
+        &crlf(include_str!("../examples/edit-scan.rpg3")),
+    );
+    let right = t.write(
+        "new file.rpgle",
+        &crlf(include_str!("../examples/edit-scan.rpgle")),
+    );
+    let out = t.path("test plan");
+    cli(&["--generate", &left, &out], 0);
+    assert_eq!(
+        cli(&[&left, &right, &t.path("test plan/plan.json")], 0)["passed"],
+        true
     );
 }

@@ -2,6 +2,8 @@
 
 **Test RPG III and RPG IV business logic locally before you change it.** This Rust library and CLI support a subset of RPG III (RPG/400) and fixed-form, free-form, and mixed RPG IV. You can repeat a test without connecting to an IBM i server or changing live records.
 
+[Install the CLI on Windows, Linux or macOS](#install-the-cli) · [Download a release](https://github.com/magofdl/rpgiv-rs/releases/latest)
+
 **Migrating an Edit File program to free-form ILE RPG?** [Replay a scripted editing session](#replaying-edit-file-sessions) against both versions. Check which rows changed, in what order, and whether exiting with F03 left the other rows untouched. RPG III support is experimental.
 
 In the inventory example below, both programs display `1`, `8`, and `19`. The comparison also checks that each program updates bin 2 in area A to a quantity of 8. A rewrite that displays the right quantity but updates a different bin would fail this comparison.
@@ -232,6 +234,55 @@ In the panel session, F06 submits changes to rows 3 and 1. READC returns them in
 > **A matching diff is evidence for one scenario only.** Both programs can fail in the same way or differ on an untested branch. This experimental interpreter cannot certify IBM i compatibility or production readiness. Verify critical cases on the target server before deployment. See [current limitations](#current-limitations-and-ibm-i-compatibility).
 
 Use trusted inputs locally. When contributing examples or fixtures to this public repository, use synthetic data and leave out proprietary source code.
+
+## Install the CLI
+
+Pick the archive for the machine that will run the program from [GitHub Releases](https://github.com/magofdl/rpgiv-rs/releases). Download `SHA256SUMS` from the same release. The CLI includes SQLite and runs offline without Rust, Python or an IBM i connection.
+
+| Platform | Archive |
+| --- | --- |
+| Windows x64 | `rpgiv-windows-x64.zip` |
+| Linux x86_64 | `rpgiv-linux-x64.tar.gz` |
+| Linux aarch64 | `rpgiv-linux-arm64.tar.gz` |
+| macOS Intel | `rpgiv-macos-x64.tar.gz` |
+| macOS Apple Silicon | `rpgiv-macos-arm64.tar.gz` |
+
+On Windows, open PowerShell in the download directory. Check the hash before extracting into a fresh directory.
+
+```powershell
+$file = "rpgiv-windows-x64.zip"
+$hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+if ((Get-Content SHA256SUMS) -notcontains "$hash  $file") { throw "Checksum mismatch" }
+Expand-Archive $file -DestinationPath rpgiv-cli
+cd rpgiv-cli
+.\rpgiv.exe --version
+.\rpgiv.exe run examples/price.rpgle
+```
+
+On Linux or macOS, check your CPU with `uname -m`. Change the filename below to match your download. Use `sha256sum` instead of `shasum -a 256` on Linux if needed.
+
+```sh
+file=rpgiv-macos-arm64.tar.gz
+shasum -a 256 "$file" | grep -Fx -f SHA256SUMS &&
+  mkdir rpgiv-cli && tar -xzf "$file" -C rpgiv-cli &&
+  cd rpgiv-cli && ./rpgiv --version && ./rpgiv run examples/price.rpgle
+```
+
+The example displays `0.3` in JSON. Add the extracted directory to your user PATH to run `rpgiv` from anywhere. Run `rpgiv --help` or `rpgiv verify --help`. To uninstall a portable copy, remove its PATH entry and extracted directory after saving your own files. Archives include three examples. Clone the repository for the full example suite and development commands below.
+
+These builds have no publisher certificate or Apple notarization. Follow your organization's software policy. If a download is blocked, build from reviewed source. Use a private directory for generated data. On Windows permissions are inherited from the parent directory.
+
+### Optional package managers
+
+Release assets include local manifests. Verify their checksums before use. These commands use the downloaded manifests directly, without a central catalog listing.
+
+- **Scoop** on Windows — `scoop install .\rpgiv.json`.
+- **WinGet** on Windows — `winget install --manifest .\magofdl.rpgiv.yaml` where local manifests are permitted.
+- **Homebrew** on macOS or Linux — create a local tap with `brew tap-new local/rpgiv`, copy the formula with `cp rpgiv.rb "$(brew --repository local/rpgiv)/Formula/"`, then run `brew install local/rpgiv/rpgiv`.
+
+### Build from source
+
+Install [stable Rust and Cargo](https://rust-lang.org/tools/install/). Windows needs the Visual Studio C++ build tools with MSVC and a Windows SDK. On Ubuntu or Debian install `build-essential`. On macOS run `xcode-select --install`. From the repository root run `cargo install --locked --path .` and ensure Cargo's bin directory is on PATH. Run `cargo uninstall rpgiv-rs` to remove it.
 
 ## Quick start
 
