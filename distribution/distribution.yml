@@ -1,0 +1,63 @@
+name: Portable CLI
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, package: linux-x64 }
+          - { os: ubuntu-22.04-arm, package: linux-arm64 }
+          - { os: windows-2022, package: windows-x64 }
+          - { os: macos-15, package: macos-arm64 }
+          - { os: macos-15-intel, package: macos-x64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: cargo +stable fmt --check
+      - run: cargo +stable clippy --locked --all-targets -- -D warnings
+      - run: cargo +stable test --locked
+      - run: cargo +stable build --locked --release
+      - run: python distribution/package.py ${{ matrix.package }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rpgiv-${{ matrix.package }}
+          path: target/dist/*
+          if-no-files-found: error
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    needs: build
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          path: target/dist
+          merge-multiple: true
+      - run: python3 distribution/manifests.py "$GITHUB_REF_NAME"
+      - run: cd target/dist && sha256sum -c SHA256SUMS
+      - name: Publish complete release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "rpgiv $GITHUB_REF_NAME" --notes-file distribution/notes.md target/dist/*
+          gh release edit "$GITHUB_REF_NAME" --draft=false
