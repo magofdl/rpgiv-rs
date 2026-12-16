@@ -18,7 +18,7 @@ jobs:
           - { os: ubuntu-22.04, package: linux-x64 }
           - { os: ubuntu-22.04-arm, package: linux-arm64 }
           - { os: windows-2022, package: windows-x64 }
-          - { os: macos-15, package: macos-arm64 }
+          - { os: macos-26, package: macos-arm64 }
           - { os: macos-15-intel, package: macos-x64 }
     runs-on: ${{ matrix.os }}
     steps:
