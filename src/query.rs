@@ -180,7 +180,7 @@ impl Machine<'_> {
             32,
             Some(move || {
                 budget
-                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |x| x.checked_sub(1))
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |x| x.checked_sub(1))
                     .is_err()
             }),
         )
