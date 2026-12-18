@@ -288,7 +288,7 @@ fn disk_format_and_external_structure_share_storage() {
     ];
     let r = run(&cards, &f);
     assert_eq!(r.error, None);
-    assert_eq!(r.output(), ["A00200007", "A00200008"]);
+    assert_eq!(r.output(), ["hex:41002F00007F", "hex:41002F00008F"]);
     assert!(matches!(r.effects.last(),Some(Effect::Update{row,..}) if row["QTY"]=="8"));
 }
 #[test]
@@ -367,7 +367,8 @@ fn shared_disk_fields_keep_independent_positions_and_external_views() {
             c("SECOND", "DSPLY", "", "", ""),
             c("", "READ", "GOLDR", "", ""),
             c("FIRST", "DSPLY", "", "", ""),
-            c("", "MOVEL", "'012EE'", "SECOND", ""),
+            c("", "Z-ADD", "12", "UNITS", ""),
+            c("", "MOVEL", "'EE'", "TAG", ""),
             c("FIRST", "DSPLY", "", "", ""),
             c("", "ADD", "1", "UNITS", ""),
             c("SECOND", "DSPLY", "", "", ""),
@@ -376,7 +377,14 @@ fn shared_disk_fields_keep_independent_positions_and_external_views() {
         assert_eq!(r.error, None);
         assert_eq!(
             r.output(),
-            ["003AA", "CC009", "007BB", "DD004", "EE012", "013EE"]
+            [
+                "hex:003F4141",
+                "hex:4343009F",
+                "hex:007F4242",
+                "hex:4444004F",
+                "hex:4545012F",
+                "hex:013F4545"
+            ]
         );
     }
 }

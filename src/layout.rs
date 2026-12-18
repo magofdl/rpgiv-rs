@@ -1,4 +1,4 @@
-//! Synthetic fixed-width ASCII interchange. No native IBM packed bytes.
+//! Physical record images with packed BCD and synthetic ASCII text and zoned fields.
 use super::*;
 impl Machine<'_> {
     pub(super) fn layout_name(&self, name: &str) -> String {
@@ -15,7 +15,7 @@ impl Machine<'_> {
             return true;
         }
         if let (Kind::Record(x), Kind::Record(y)) = (a, b)
-            && let (Some(left), Some(right)) = (self.layouts.get(x), self.layouts.get(y))
+            && let (Some(left), Some(right)) = (self.layout(x), self.layout(y))
         {
             return left == right;
         }
@@ -23,7 +23,10 @@ impl Machine<'_> {
     }
     pub(super) fn in_range(&mut self, k: &str, end: &Expr, down: bool) -> Res<bool> {
         let limit = self.eval(end)?;
-        if !matches!(self.field(k)?.0, Kind::Int | Kind::Decimal(_, 0)) {
+        if !matches!(
+            self.field(k)?.0,
+            Kind::Int | Kind::Decimal(_, 0) | Kind::Packed(_, 0)
+        ) {
             return Err("FOR requires integer counter".into());
         }
         Ok(matches!(
@@ -40,7 +43,7 @@ impl Machine<'_> {
             return self.eval(e);
         };
         match (t, s.as_str()) {
-            (Kind::Decimal(p, 0), "*HIVAL" | "*LOVAL") => {
+            (Kind::Decimal(p, 0) | Kind::Packed(p, 0), "*HIVAL" | "*LOVAL") => {
                 let n = pow(*p) - BigInt::from(1);
                 Ok(Value::Num(Number::from_integer(if s == "*LOVAL" {
                     -n
@@ -51,7 +54,7 @@ impl Machine<'_> {
             (Kind::Char(w), _) if s.starts_with(char::from(39)) => {
                 Ok(Value::Text(s[1..].chars().cycle().take(*w).collect()))
             }
-            (Kind::Decimal(p, 0), _) if s.starts_with(char::from(39)) => {
+            (Kind::Decimal(p, 0) | Kind::Packed(p, 0), _) if s.starts_with(char::from(39)) => {
                 decimal(&s[1..].chars().cycle().take(*p as usize).collect::<String>())
             }
             _ => Err("unsupported figurative constant for target".into()),
@@ -100,12 +103,10 @@ impl Machine<'_> {
         Ok(())
     }
     fn width(&self, k: &str) -> Res<usize> {
-        match self.field(k)?.0 {
-            Kind::Char(w) => Ok(w),
-            Kind::Ind => Ok(1),
-            Kind::Decimal(p, _) => Ok(p as usize),
-            _ => Err(format!("unsupported ASCII layout for {k}")),
-        }
+        self.field(k)?
+            .0
+            .storage_width()
+            .ok_or_else(|| format!("unsupported layout for {k}"))
     }
     pub(super) fn size(&self, k: &str) -> Res<usize> {
         if matches!(self.field(k)?.0, Kind::Int) {
@@ -122,26 +123,18 @@ impl Machine<'_> {
         }
         Ok(size)
     }
-    pub(super) fn pack(&self, k: &str) -> Res<String> {
+    pub(super) fn pack(&self, k: &str) -> Res<Vec<u8>> {
+        let mut out = Vec::with_capacity(self.size(k)?);
         let mut fields = vec![];
         self.leaves(k, &mut fields)?;
-        let mut text = String::new();
         for name in fields {
-            let w = self.width(&name)?;
-            if text.len() + w > 65535 {
-                return Err("record width limit".into());
-            }
-            let raw = self.formatted(&name)?;
-            if matches!(self.field(&name)?.0, Kind::Decimal(..)) {
-                text += &encode_decimal(&raw, w)?;
-            } else {
-                text += &raw
-            }
+            let (ty, value) = self.field(&name)?;
+            out.extend(encode(ty, value)?);
         }
-        Ok(text)
+        Ok(out)
     }
-    pub(super) fn unpack(&mut self, k: &str, text: &str) -> Res<()> {
-        if !text.is_ascii() || text.len() != self.size(k)? {
+    pub(super) fn unpack(&mut self, k: &str, text: &[u8]) -> Res<()> {
+        if text.len() != self.size(k)? {
             return Err("record width mismatch".into());
         }
         let mut fields = vec![];
@@ -150,13 +143,9 @@ impl Machine<'_> {
         let mut values = vec![];
         for name in fields {
             let end = pos + self.width(&name)?;
-            let mut raw = text[pos..end].to_owned();
+            let v = decode(&self.field(&name)?.0, &name, &text[pos..end])?;
+            values.push((name, v));
             pos = end;
-            if let Kind::Decimal(_, scale) = self.field(&name)?.0 {
-                decode_decimal(&mut raw, scale)?;
-            }
-            let v = self.convert(&name, &raw)?;
-            values.push((name, v))
         }
         for (name, v) in values {
             self.assign(&name, v)?
@@ -164,7 +153,133 @@ impl Machine<'_> {
         Ok(())
     }
 }
-
+impl Kind {
+    pub(super) fn storage_width(&self) -> Option<usize> {
+        match self {
+            Self::Char(w) => Some(*w),
+            Self::Ind => Some(1),
+            Self::Decimal(p, _) => Some(*p as usize),
+            Self::Packed(p, _) => Some(*p as usize / 2 + 1),
+            _ => None,
+        }
+    }
+    pub(super) fn same_value_type(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Decimal(p, s), Self::Packed(q, t))
+            | (Self::Packed(p, s), Self::Decimal(q, t)) => p == q && s == t,
+            _ => self == other,
+        }
+    }
+}
+impl Value {
+    pub(super) fn image(b: Vec<u8>) -> Self {
+        if b.iter().all(|v| matches!(v, 32..=126)) {
+            Self::Text(String::from_utf8(b).unwrap())
+        } else {
+            Self::Bytes(b)
+        }
+    }
+    pub(super) fn bytes(&self) -> Res<Vec<u8>> {
+        match self {
+            Self::Text(s) if s.is_ascii() => Ok(s.as_bytes().to_vec()),
+            Self::Bytes(b) => Ok(b.clone()),
+            _ => Err("expected text or record bytes".into()),
+        }
+    }
+}
+pub(super) fn encode(ty: &Kind, value: &Value) -> Res<Vec<u8>> {
+    match ty {
+        Kind::Decimal(p, s) | Kind::Packed(p, s) => {
+            let raw = match value {
+                Value::Small(n) => n.render(true),
+                Value::Num(n) => format_num(n, *s),
+                _ => return Err("expected decimal".into()),
+            };
+            if matches!(ty, Kind::Packed(..)) {
+                packed(&raw, *p, *s)
+            } else {
+                Ok(encode_decimal(&raw, *p as usize)?.into_bytes())
+            }
+        }
+        Kind::Ind => Ok(value.render().into_bytes()),
+        _ => value.bytes(),
+    }
+}
+pub(super) fn decode(ty: &Kind, key: &str, b: &[u8]) -> Res<Value> {
+    if matches!(ty, Kind::Char(_)) {
+        return Ok(Value::image(b.to_vec()));
+    }
+    let raw = match ty {
+        Kind::Packed(p, s) => unpacked(b, *p, *s)?,
+        _ => {
+            if !b.is_ascii() {
+                return Err("invalid ASCII decimal".into());
+            }
+            let mut raw = String::from_utf8(b.to_vec()).unwrap();
+            if let Kind::Decimal(_, s) = ty {
+                decode_decimal(&mut raw, *s)?
+            }
+            raw
+        }
+    };
+    Machine::convert_as(ty, key, &raw)
+}
+// The input is already cast to the declared scale. The extra high nibble
+// for an even precision is padding, never an additional significant digit.
+pub(super) fn packed(raw: &str, p: u32, s: u32) -> Res<Vec<u8>> {
+    let magnitude = raw.strip_prefix('-').unwrap_or(raw);
+    if !(1..=63).contains(&p)
+        || s > p
+        || magnitude.is_empty()
+        || magnitude.starts_with('.')
+        || magnitude.ends_with('.')
+        || magnitude.matches('.').count() > 1
+        || magnitude.split_once('.').map_or(0, |(_, d)| d.len()) != s as usize
+        || !magnitude
+            .replace('.', "")
+            .bytes()
+            .all(|v| v.is_ascii_digit())
+    {
+        return Err("invalid packed decimal".into());
+    }
+    let digits = encode_decimal(magnitude, p as usize)?;
+    let mut nibbles = vec![0; usize::from(p.is_multiple_of(2))];
+    nibbles.extend(digits.bytes().map(|d| d - b'0'));
+    nibbles.push(if raw.starts_with('-') && nibbles.iter().any(|d| *d != 0) {
+        13
+    } else {
+        15
+    });
+    Ok(nibbles
+        .chunks_exact(2)
+        .map(|n| (n[0] << 4) | n[1])
+        .collect())
+}
+pub(super) fn unpacked(b: &[u8], p: u32, s: u32) -> Res<String> {
+    if !(1..=63).contains(&p) || s > p || b.len() != p as usize / 2 + 1 {
+        return Err("invalid packed width".into());
+    }
+    let mut n: Vec<_> = b.iter().flat_map(|v| [v >> 4, v & 15]).collect();
+    let negative = match n.pop() {
+        Some(11 | 13) => true,
+        Some(10 | 12 | 14 | 15) => false,
+        _ => return Err("invalid packed sign".into()),
+    };
+    if p.is_multiple_of(2) && n.remove(0) != 0 {
+        return Err("invalid packed padding".into());
+    }
+    if n.iter().any(|d| *d > 9) {
+        return Err("invalid packed digit".into());
+    }
+    let mut raw: String = n.iter().map(|d| char::from(b'0' + d)).collect();
+    let leading = raw.bytes().take_while(|d| *d == b'0').count();
+    raw.drain(..leading.min((p - s).saturating_sub(1) as usize));
+    decode_decimal(&mut raw, s)?;
+    if negative && n.iter().any(|d| *d != 0) {
+        raw.insert(0, '-')
+    }
+    Ok(raw)
+}
 pub(super) fn encode_decimal(raw: &str, w: usize) -> Res<String> {
     let mut text = String::new();
     let digits = raw.trim_start_matches('-').replace('.', "");

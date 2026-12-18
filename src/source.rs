@@ -120,7 +120,13 @@ pub fn link_modules(main: &str, modules: &[&str], members: &Row) -> Res<Program>
             .iter()
             .position(|s| matches!(s.op, Op::Entry(None)))
             .ok_or("service requires NOMAIN")?;
+        // Inline layouts are private to the parser invocation that numbered them.
         for s in &mut p.body {
+            if let Op::Declare(_, Kind::Record(id), _) = &mut s.op
+                && id.starts_with("@inline:")
+            {
+                *id = format!("#{unit}:{id}");
+            }
             if let Op::Begin(name, proc, _) = &mut s.op {
                 if !*proc {
                     return Err("service subroutines unsupported".into());
@@ -132,7 +138,10 @@ pub fn link_modules(main: &str, modules: &[&str], members: &Row) -> Res<Program>
                 owners.insert(name.clone(), unit + 1);
             }
         }
-        for (name, layout) in p.templates {
+        for (mut name, layout) in p.templates {
+            if name.starts_with("@inline:") {
+                name = format!("#{unit}:{name}");
+            }
             if let Some(old) = root.templates.insert(name.clone(), layout.clone())
                 && old != layout
             {

@@ -35,7 +35,7 @@ fn valid(k: &str) -> bool {
         && k.starts_with(|c: char| c.is_ascii_alphabetic())
         && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
-fn layout(record: &str, cols: &Columns, keys: &[String]) -> Res<String> {
+fn layout(record: &str, cols: &Columns, keys: &[String], screen: bool) -> Res<String> {
     if !valid(record) || cols.is_empty() || cols.len() > 256 {
         return Err(format!("provide a DDS layout for {record}"));
     }
@@ -45,6 +45,8 @@ fn layout(record: &str, cols: &Columns, keys: &[String]) -> Res<String> {
             return Err(format!("provide DDS for field {name}"));
         }
         let spec = match t {
+            Kind::Packed(w, d) if screen => format!("{w:5}S{d:2}"),
+            Kind::Packed(w, d) => format!("{w:5}P{d:2}"),
             Kind::Decimal(w, d) => format!("{w:5}S{d:2}"),
             Kind::Int => "   10S 0".into(),
             Kind::Char(w) | Kind::VarChar(w) => format!("{w:5}A"),
@@ -61,9 +63,9 @@ fn layout(record: &str, cols: &Columns, keys: &[String]) -> Res<String> {
 }
 fn sample(ty: &Kind, i: usize) -> String {
     match ty {
-        Kind::Decimal(w, d) if w == d => "0".into(),
-        Kind::Decimal(w, d) if w - d == 1 => (i % 10).to_string(),
-        Kind::Int | Kind::Decimal(..) => (i + 1).to_string(),
+        Kind::Decimal(w, d) | Kind::Packed(w, d) if w == d => "0".into(),
+        Kind::Decimal(w, d) | Kind::Packed(w, d) if w - d == 1 => (i % 10).to_string(),
+        Kind::Int | Kind::Decimal(..) | Kind::Packed(..) => (i + 1).to_string(),
         Kind::Ind => "0".into(),
         _ => char::from(b'A' + (i % 26) as u8).to_string(),
     }
@@ -115,7 +117,7 @@ fn add_screens(
         let mut text = String::new();
         let mut lines = String::new();
         if !display.is_empty() {
-            for col in layout("SCREEN", display, &[])?.lines().skip(1) {
+            for col in layout("SCREEN", display, &[], true)?.lines().skip(1) {
                 lines += &format!("{col:37}O\n");
             }
         }
@@ -277,7 +279,8 @@ fn rows(cols: &Columns, keys: &[String], seed: &Row, n: usize) -> Vec<Row> {
                         _ => 3,
                     })
                     .collect()
-            } else if keys.contains(k) && matches!(t,Kind::Decimal(w,d) if w-d<=2) {
+            } else if keys.contains(k) && matches!(t,Kind::Decimal(w,d)|Kind::Packed(w,d) if w-d<=2)
+            {
                 "0".into()
             } else {
                 sample(t, i)
@@ -422,7 +425,7 @@ impl Program {
                 unqualified == Some(id),
                 base.tables.get(id).and_then(|v| v.first()),
             )?;
-            let text = layout(&model.record, &model.columns, &model.keys)?;
+            let text = layout(&model.record, &model.columns, &model.keys, false)?;
             notes.insert(format!(
                 "Synthetic DDS {id} uses record {}. Review fields, types and key order.",
                 model.record

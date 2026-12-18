@@ -78,10 +78,10 @@ fn boundaries() {
 #[test]
 fn layout() {
     let r = run(
-        "dcl-ds model qualified template extname('BINS'); end-ds; dcl-ds a likeds(model); dcl-s n like(model.num); dcl-s s char(12) inz(*all'9'); n=17; a.num=n; a.area='Z'; a.qty=89; %subst(s:2:%size(a))=a; dsply s; clear a; a=%subst(s:2:%size(a)); dsply a.qty; %subst(a:2:3)='033'; dsply a.num;",
+        "dcl-ds model qualified template extname('BINS'); end-ds; dcl-ds a likeds(model); dcl-s n like(model.num); dcl-s s char(12) inz(*all'9'); n=17; a.num=n; a.area='Z'; a.qty=89; %subst(s:2:%size(a))=a; dsply s; clear a; a=%subst(s:2:%size(a)); dsply a.qty; n=33; a.num=n; %subst(s:3:2)=%subst(a:2:2); clear a; a=%subst(s:2:%size(a)); dsply a.num;",
     );
     assert_eq!(r.error, None);
-    assert_eq!(r.output(), ["9Z0170008999", "89", "33"]);
+    assert_eq!(r.output(), ["hex:395A017F00089F3939393939", "89", "33"]);
 }
 #[test]
 fn loops() {
@@ -119,9 +119,9 @@ fn private_helpers() {
 fn fractional_layout() {
     let mut f = Fixture::default();
     f.dds.push("     A          R AMOUNTS\n     A            COST           5P 2\n     A            RATE           3S 3".into());
-    let r=parse("**free\ndcl-ds a qualified extname('AMOUNTS'); end-ds; dcl-s buf char(8); a.cost=-12.34; a.rate=0.051; buf=a; dsply buf; clear a; a=buf; dsply a.cost; dsply a.rate;").unwrap().run(&f);
+    let r=parse("**free\ndcl-ds a qualified extname('AMOUNTS'); end-ds; dcl-s buf char(6); a.cost=-12.34; a.rate=0.051; buf=a; dsply buf; clear a; a=buf; dsply a.cost; dsply a.rate;").unwrap().run(&f);
     assert_eq!(r.error, None);
-    assert_eq!(r.output(), ["0123M051", "-12.34", "0.051"]);
+    assert_eq!(r.output(), ["hex:01234D303531", "-12.34", "0.051"]);
 }
 #[test]
 fn pointer_depth() {

@@ -107,7 +107,7 @@ impl Machine<'_> {
             Kind::Pointer => return Err("cannot load pointer".into()),
             Kind::Char(_) | Kind::VarChar(_) => Value::Text(raw.to_owned()),
             Kind::Void | Kind::Record(_) => return Err("expected scalar".into()),
-            Kind::Int | Kind::Decimal(..) => decimal(raw)?,
+            Kind::Int | Kind::Decimal(..) | Kind::Packed(..) => decimal(raw)?,
             Kind::Ind => Value::Flag(match raw {
                 "1" => true,
                 "0" => false,
@@ -167,8 +167,8 @@ impl Machine<'_> {
     pub(super) fn formatted(&self, name: &str) -> Res<String> {
         let (t, v) = self.field(name)?;
         let text = match (t, v) {
-            (Kind::Decimal(..), Value::Small(n)) => n.render(true),
-            (Kind::Decimal(_, s), Value::Num(n)) => format_num(n, *s),
+            (Kind::Decimal(..) | Kind::Packed(..), Value::Small(n)) => n.render(true),
+            (Kind::Decimal(_, s) | Kind::Packed(_, s), Value::Num(n)) => format_num(n, *s),
             _ => v.render(),
         };
         Ok(text)

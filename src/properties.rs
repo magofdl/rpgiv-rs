@@ -74,3 +74,35 @@ fn scale_63_has_no_integral_digit_budget() {
     }
     assert!(decimal(&format!("1.{}", "0".repeat(63))).is_err());
 }
+
+proptest! {
+    #![proptest_config(config())]
+
+    #[test]
+    fn packed_round_trip(
+        ds in prop::collection::vec(0u8..10, 1..=63),
+        scale in 0u32..=63,
+        neg in any::<bool>(),
+    ) {
+        let p = ds.len() as u32;
+        let scale = scale.min(p);
+        let n = ds.iter().fold(BigInt::zero(), |a, d| a * 10 + *d);
+        let n = if neg { -n } else { n };
+        let raw = format_num(&Number::new(n, pow(scale)), scale);
+        let bytes = layout::packed(&raw, p, scale).unwrap();
+        prop_assert_eq!(bytes.len(), p as usize / 2 + 1);
+        prop_assert_eq!(layout::unpacked(&bytes, p, scale).unwrap(), raw);
+    }
+}
+
+#[test]
+fn packed_invalid_and_signs() {
+    for bytes in [[0x10, 0x0f], [0x0a, 0x0f], [0x01, 0xaf], [0x01, 0x20]] {
+        assert!(layout::unpacked(&bytes, 2, 0).is_err());
+    }
+    assert!(layout::packed("100", 2, 0).is_err());
+    assert!(layout::unpacked(&[0x0f], 2, 0).is_err());
+    assert_eq!(layout::packed("0", 1, 0).unwrap(), [0x0f]);
+    assert_eq!(layout::unpacked(&[0x12, 0x3c], 3, 2).unwrap(), "1.23");
+    assert_eq!(layout::unpacked(&[0x12, 0x3d], 3, 2).unwrap(), "-1.23");
+}

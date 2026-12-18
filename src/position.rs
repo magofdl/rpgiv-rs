@@ -1,4 +1,4 @@
-//! Global fixed-position fields share a synthetic ASCII backing record.
+//! Global fixed-position fields share a byte backing record.
 use super::*;
 #[derive(Default)]
 pub(super) struct Views {
@@ -24,16 +24,15 @@ impl Machine<'_> {
         let mut bytes = vec![b' '; len];
         self.declare(name.into(), &Kind::Char(len), Value::Text(" ".repeat(len)))?;
         for (field, ty, start) in fields {
-            let w = match ty {
-                Kind::Char(w) => *w,
-                Kind::Decimal(w, _) => *w as usize,
-                _ => return Err("invalid positional type".into()),
-            };
+            let w = ty
+                .storage_width()
+                .filter(|_| !matches!(ty, Kind::Ind))
+                .ok_or("invalid positional type")?;
             if *start == 0 || start - 1 + w > len {
                 return Err("field exceeds positional layout".into());
             }
-            if matches!(ty, Kind::Decimal(..)) {
-                bytes[start - 1..start - 1 + w].fill(b'0')
+            if matches!(ty, Kind::Decimal(..) | Kind::Packed(..)) {
+                bytes[start - 1..start - 1 + w].copy_from_slice(&layout::encode(ty, &ty.init())?);
             }
             // A legacy external DS can also bind an existing display field.
             if external_file.is_some_and(|id| {
@@ -44,25 +43,18 @@ impl Machine<'_> {
                         .get(field)
                         .is_some_and(|files| files.contains(id))
             }) {
-                if self.field(field)?.0 != *ty {
+                if !self.field(field)?.0.same_value_type(ty) {
                     return Err(format!("incompatible shared field {field}"));
                 }
+                self.vars.get_mut(field).unwrap().0 = ty.clone();
                 self.charge(name.len() + field.len() + 64)?;
                 self.views
                     .mirrors
                     .entry(field.clone())
                     .or_default()
                     .push((name.into(), start - 1));
-                let raw = self.formatted(field)?;
-                let piece = if matches!(ty, Kind::Decimal(..)) {
-                    super::layout::encode_decimal(&raw, w)?
-                } else {
-                    raw
-                };
-                if !piece.is_ascii() || piece.len() != w {
-                    return Err("invalid shared field width".into());
-                }
-                bytes[start - 1..start - 1 + w].copy_from_slice(piece.as_bytes());
+                let piece = layout::encode(ty, &self.field(field)?.1)?;
+                bytes[start - 1..start - 1 + w].copy_from_slice(&piece);
             } else {
                 self.declare(field.clone(), ty, ty.init())?;
             }
@@ -75,7 +67,7 @@ impl Machine<'_> {
                 .or_insert(self.views.groups.len());
         }
         self.views.groups.push(group);
-        self.write_view(name, Value::Text(String::from_utf8(bytes).unwrap()))
+        self.write_view(name, Value::image(bytes))
     }
     pub(super) fn write_view(&mut self, k: &str, value: Value) -> Res<()> {
         let group = &self.views.groups[self.views.owner[k]];
@@ -86,21 +78,12 @@ impl Machine<'_> {
         let (_, start, end) = group.iter().find(|(key, _, _)| key == k).unwrap();
         let ty = &self.vars[k].0;
         let value = ty.cast(value)?;
-        let piece = if let Kind::Decimal(p, scale) = ty {
-            let raw = match value {
-                Value::Small(n) => n.render(true),
-                Value::Num(n) => format_num(&n, *scale),
-                _ => return Err("expected decimal".into()),
-            };
-            super::layout::encode_decimal(&raw, *p as usize)?
-        } else {
-            value.render()
-        };
-        if !piece.is_ascii() || piece.len() != end - start {
+        let piece = layout::encode(ty, &value)?;
+        if piece.len() != end - start {
             return Err("invalid positional bytes".into());
         }
-        let mut bytes = self.vars[&group[0].0].1.render();
-        bytes.replace_range(*start..*end, &piece);
+        let mut bytes = self.vars[&group[0].0].1.bytes()?;
+        bytes[*start..*end].copy_from_slice(&piece);
         let mut edits = Vec::new();
         let mut mirrors = Vec::new();
         for (key, a, b) in group {
@@ -119,24 +102,22 @@ impl Machine<'_> {
                 }
             }
             let t = &self.vars[key].0;
-            let mut raw = bytes[*a..*b].to_owned();
-            if let Kind::Decimal(_, scale) = t {
-                // A character write can temporarily blank a numeric overlay.
-                // Preserve its bytes until the program fills in all digits.
-                if raw.contains(' ') && raw.bytes().all(|b| b == b' ' || b.is_ascii_digit()) {
-                    edits.push((key, None));
-                    continue;
-                }
-                super::layout::decode_decimal(&mut raw, *scale)?;
+            let raw = &bytes[*a..*b];
+            if matches!(t, Kind::Decimal(..))
+                && raw.contains(&b' ')
+                && raw.iter().all(|b| *b == b' ' || b.is_ascii_digit())
+            {
+                edits.push((key, None));
+                continue;
             }
-            edits.push((key, Some(Self::convert_as(t, key, &raw)?)));
+            edits.push((key, Some(layout::decode(t, key, raw)?)));
         }
         // Commit only after every numeric overlay and the work budget validate.
         for (record, offset, raw) in mirrors {
-            let Value::Text(buffer) = &mut self.vars.get_mut(record).unwrap().1 else {
-                return Err("invalid external record".into());
-            };
-            buffer.replace_range(offset..offset + raw.len(), raw);
+            let buffer = &mut self.vars.get_mut(record).unwrap().1;
+            let mut data = buffer.bytes()?;
+            data[offset..offset + raw.len()].copy_from_slice(raw);
+            *buffer = Value::image(data);
         }
         for (key, v) in edits {
             if let Some(value) = v {

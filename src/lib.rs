@@ -45,6 +45,7 @@ pub enum Value {
     Num(Number),
     Small(Compact),
     Text(String),
+    Bytes(Vec<u8>),
     Flag(bool),
     Proc(String),
 }
@@ -54,6 +55,7 @@ pub enum Kind {
     Int,
     Void,
     Decimal(u32, u32),
+    Packed(u32, u32),
     Char(usize),
     VarChar(usize),
     Ind,
@@ -208,6 +210,10 @@ fn format_num(n: &Number, scale: u32) -> String {
 impl Value {
     fn render(&self) -> String {
         match self {
+            Self::Bytes(b) => format!(
+                "hex:{}",
+                b.iter().map(|v| format!("{v:02X}")).collect::<String>()
+            ),
             Self::Unit => String::new(),
             Self::Proc(s) => s.clone(),
             Self::Text(s) => s.clone(),
@@ -224,6 +230,7 @@ impl Kind {
     fn init(&self) -> Value {
         match self {
             Self::Record(_) | Self::Void => Value::Unit,
+            Self::Packed(p, s) => Self::Decimal(*p, *s).init(),
             Self::Int => Value::Small(Compact::ZERO),
             Self::Decimal(_, s) if *s <= 18 => Value::Small(Compact::from_parts(0, *s).unwrap()),
             Self::Decimal(..) => Value::Num(Number::zero()),
@@ -235,6 +242,11 @@ impl Kind {
     }
     fn cast(&self, v: Value) -> Res<Value> {
         match (self, v) {
+            (Self::Packed(p, s), v) => Self::Decimal(*p, *s).cast(v),
+            (Self::Char(w), Value::Bytes(mut b)) => {
+                b.resize(*w, b' ');
+                Ok(Value::image(b))
+            }
             (Self::Int, v) => {
                 let i = Kind::Decimal(10, 0).cast(v)?;
                 if let Value::Small(n) = i
@@ -291,6 +303,14 @@ fn binary(op: &str, l: Value, r: Value) -> Res<Value> {
     if matches!(op, "=" | "<>" | "<" | ">" | "<=" | ">=") {
         let ord = match (&l, &r) {
             (Num(a), Num(b)) => a.cmp(b),
+            (Bytes(_), Bytes(_) | Text(_)) | (Text(_), Bytes(_)) => {
+                let mut a = l.bytes()?;
+                let mut b = r.bytes()?;
+                let w = a.len().max(b.len());
+                a.resize(w, b' ');
+                b.resize(w, b' ');
+                a.cmp(&b)
+            }
             (Text(a), Text(b)) => a.trim_end_matches(' ').cmp(b.trim_end_matches(' ')),
             (Proc(a), Proc(b)) => a.cmp(b),
             (Flag(a), Text(b)) if matches!(b.as_str(), "0" | "1") => a.cmp(&(b == "1")),
@@ -525,9 +545,7 @@ impl Machine<'_> {
                 ))
             }
             Expr::Substring(args) => {
-                let Value::Text(t) = self.eval(&args[0])? else {
-                    return Err("expected text".into());
-                };
+                let t = self.eval(&args[0])?.bytes()?;
                 let start = functions::positive(self.eval(&args[1])?)? - 1;
                 let end = if args.len() == 2 {
                     t.len()
@@ -536,7 +554,7 @@ impl Machine<'_> {
                         .checked_add(functions::positive(self.eval(&args[2])?)?)
                         .ok_or("substring bounds")?
                 };
-                Ok(Value::Text(
+                Ok(Value::image(
                     t.get(start..end).ok_or("substring bounds")?.into(),
                 ))
             }
@@ -592,7 +610,7 @@ impl Machine<'_> {
             }
             Expr::Lit(v) => Ok(v.clone()),
             Expr::Var(k) if matches!(self.field(k)?.0, Kind::Record(_)) => {
-                Ok(Value::Text(self.pack(k)?))
+                Ok(Value::image(self.pack(k)?))
             }
             Expr::Var(k) => Ok(self.field(k)?.1.clone()),
             Expr::Binary(op, l, r) if op == "AND" => {
@@ -649,7 +667,7 @@ impl Machine<'_> {
                 // RPG III result columns can repeat an external field definition.
                 if self.db.unqualified_fields.contains_key(k) || self.terminal.declared.contains(k)
                 {
-                    if self.field(k)?.0 != *t {
+                    if !self.field(k)?.0.same_value_type(t) {
                         return Err(format!("incompatible result field {k}"));
                     }
                 } else {
@@ -686,39 +704,22 @@ impl Machine<'_> {
                 return Ok(start);
             }
             MoveLeft(k, e) => {
-                let Value::Text(src) = self.eval(e)? else {
-                    return Err("MOVEL requires text".into());
-                };
-                let Value::Text(mut text) = self.field(k)?.1.clone() else {
-                    return Err("MOVEL requires text".into());
-                };
-                if !src.is_ascii() {
-                    return Err("non-ASCII MOVEL".into());
-                }
-                let len = text.len().min(src.len());
-                text.replace_range(..len, &src[..len]);
-                self.assign(k, Value::Text(text))?
+                let src = self.eval(e)?.bytes()?;
+                self.move_bytes(k, &src, true, false)?
             }
             Move(k, e) => {
                 let source = self.eval(e)?;
-                let v = match (&self.field(k)?.1.clone().promote(), source.promote()) {
-                    (Value::Text(dest), Value::Text(src)) => {
-                        let n = dest.len().min(src.len());
-                        if !src.is_ascii() {
-                            return Err("non-ASCII MOVE".into());
+                if matches!(self.field(k)?.0, Kind::Char(_)) {
+                    self.move_bytes(k, &source.bytes()?, false, false)?;
+                } else {
+                    let v = match (&self.field(k)?.1.clone().promote(), source.promote()) {
+                        (Value::Num(a), Value::Num(b)) if a.is_zero() && b.is_integer() => {
+                            Value::Num(b)
                         }
-                        Value::Text(format!(
-                            "{}{}",
-                            &dest[..dest.len() - n],
-                            &src[src.len() - n..]
-                        ))
-                    }
-                    (Value::Num(a), Value::Num(b)) if a.is_zero() && b.is_integer() => {
-                        Value::Num(b)
-                    }
-                    _ => return Err("unsupported MOVE operands".into()),
-                };
-                self.assign(k, v)?
+                        _ => return Err("unsupported MOVE operands".into()),
+                    };
+                    self.assign(k, v)?
+                }
             }
             Leave(to) => return Ok(*to),
             OnError(to) => {
@@ -736,28 +737,22 @@ impl Machine<'_> {
                 let pos = functions::positive(self.eval(start)?)? - 1;
                 let count = functions::positive(self.eval(len)?)?;
                 let end = pos.checked_add(count).ok_or("substring bounds")?;
-                let Value::Text(replacement) = self.eval(rhs)? else {
-                    return Err("expected text".into());
-                };
+                let mut replacement = self.eval(rhs)?.bytes()?;
                 let record = matches!(self.field(k)?.0, Kind::Record(_));
                 let mut text = if record {
                     self.pack(k)?
-                } else if let Value::Text(s) = &self.field(k)?.1 {
-                    s.clone()
                 } else {
-                    return Err("expected text".into());
+                    self.field(k)?.1.bytes()?
                 };
                 if end > text.len() {
                     return Err("substring bounds".into());
                 }
-                let Value::Text(piece) = Kind::Char(count).cast(Value::Text(replacement))? else {
-                    unreachable!()
-                };
-                text.replace_range(pos..end, &piece);
+                replacement.resize(count, b' ');
+                text[pos..end].copy_from_slice(&replacement);
                 if record {
                     self.unpack(k, &text)?
                 } else {
-                    self.assign(k, Value::Text(text))?
+                    self.assign(k, Value::image(text))?
                 }
             }
             SetIndex(k, index, e) => {
@@ -787,9 +782,7 @@ impl Machine<'_> {
             }
             Signature(..) | Result(_) => return Err("expected value invocation".into()),
             Set(k, e) if matches!(self.slot(k)?.0, Kind::Record(_)) => {
-                let Value::Text(text) = self.eval(e)? else {
-                    return Err("record requires text".into());
-                };
+                let text = self.eval(e)?.bytes()?;
                 self.unpack(k, &text)?
             }
             Set(k, e @ Expr::Fill(_)) => {
@@ -887,11 +880,9 @@ impl Machine<'_> {
                         let mut fields = vec![];
                         for (key, ty, _) in &self.layouts[&layout] {
                             fields.push((key.clone(), ty.clone(), len + 1));
-                            len += match ty {
-                                Kind::Char(n) => *n,
-                                Kind::Decimal(n, _) => *n as usize,
-                                _ => return Err("unsupported external RPG III type".into()),
-                            }
+                            len += ty
+                                .storage_width()
+                                .ok_or("unsupported external RPG III type")?;
                         }
                         self.positioned(name, len, &fields, Some(id))?;
                     } else if *qualified {
@@ -995,6 +986,9 @@ impl Program {
                     | "division by zero"
                     | "decimal overflow"
                     | "invalid decimal"
+                    | "invalid packed sign"
+                    | "invalid packed digit"
+                    | "invalid packed padding"
                     | "array index out of bounds"
             )
         {

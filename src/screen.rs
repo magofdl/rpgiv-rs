@@ -48,7 +48,8 @@ pub(super) struct Terminal {
 struct Subfile {
     limit: usize,
     rrn: String,
-    rows: Map<usize, Row>,
+    // Keep hidden binary fields intact across WRITE, READC and CHAIN.
+    rows: Map<usize, Map<String, Value>>,
     dirty: BTreeSet<usize>,
     current: Option<usize>,
 }
@@ -107,7 +108,7 @@ impl<'a> Machine<'a> {
         }
         for (k, t) in &ws.types {
             if let Some((existing, _)) = self.vars.get(k) {
-                if existing != t {
+                if !existing.same_value_type(t) {
                     return Err(format!("incompatible display field {k}"));
                 }
             } else {
@@ -294,11 +295,11 @@ impl<'a> Machine<'a> {
                 return Err(format!("invalid changed record {rrn}"));
             }
             let edits = self.edits(subdef, patch)?;
-            let mut values = Row::new();
+            let mut values = Map::new();
             for (k, v) in edits {
                 let text = v.render();
                 self.charge(k.len() + text.len())?;
-                values.insert(k, text);
+                values.insert(k, v);
             }
             changes.push((rrn, values));
         }
@@ -346,7 +347,10 @@ impl<'a> Machine<'a> {
             self.permit("UPDATE", file)?;
             list.current.ok_or("no current subfile record")?
         } else {
-            if !matches!(self.field(&list.rrn)?.0, Kind::Int | Kind::Decimal(_, 0)) {
+            if !matches!(
+                self.field(&list.rrn)?.0,
+                Kind::Int | Kind::Decimal(_, 0) | Kind::Packed(_, 0)
+            ) {
                 return Err("expected integer RRN field".into());
             }
             let n = self
@@ -360,8 +364,12 @@ impl<'a> Machine<'a> {
         };
         self.charge(fmt.len() + 64)?;
         let row = self.screen_row(def)?;
+        let mut stored = Map::new();
+        for key in row.keys() {
+            stored.insert(key.clone(), self.field(key)?.1.clone());
+        }
         let list = self.terminal.lists.get_mut(fmt).unwrap();
-        list.rows.insert(rrn, row.clone());
+        list.rows.insert(rrn, stored);
         list.current = None;
         list.dirty.remove(&rrn);
         self.report.effects.push(Effect::Subfile {
@@ -388,11 +396,16 @@ impl<'a> Machine<'a> {
         let field = list.rrn.clone();
         if let Some(i) = rrn {
             let row = list.rows[&i].clone();
-            if !matches!(self.field(&field)?.0, Kind::Int | Kind::Decimal(_, 0)) {
+            if !matches!(
+                self.field(&field)?.0,
+                Kind::Int | Kind::Decimal(_, 0) | Kind::Packed(_, 0)
+            ) {
                 return Err("expected integer RRN field".into());
             }
             self.assign(&field, decimal(&i.to_string())?)?;
-            self.load(&row)?;
+            for (key, value) in row {
+                self.assign(&key, value)?;
+            }
         }
         for k in [fmt, file, ""] {
             if number.is_some() {

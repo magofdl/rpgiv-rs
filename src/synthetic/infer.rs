@@ -14,7 +14,7 @@ pub(super) struct Hints {
     pub input: Row,
 }
 pub(super) fn numeric(kind: &Kind) -> bool {
-    matches!(kind, Kind::Decimal(..) | Kind::Int)
+    matches!(kind, Kind::Decimal(..) | Kind::Packed(..) | Kind::Int)
 }
 fn literal(e: &Expr) -> Option<Kind> {
     match e {

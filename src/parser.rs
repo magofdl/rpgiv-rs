@@ -103,9 +103,11 @@ impl Tokens {
         };
         self.need(")")?;
         match t.as_str() {
-            "PACKED" | "ZONED" if (1..=63).contains(&p) && scale <= p => {
-                Ok(Kind::Decimal(p, scale))
-            }
+            "PACKED" | "ZONED" if (1..=63).contains(&p) && scale <= p => Ok(if t == "PACKED" {
+                Kind::Packed(p, scale)
+            } else {
+                Kind::Decimal(p, scale)
+            }),
             "VARCHAR" if (1..=65535).contains(&p) && scale == 0 => Ok(Kind::VarChar(p as usize)),
             "CHAR" if (1..=65535).contains(&p) && scale == 0 => Ok(Kind::Char(p as usize)),
             _ => Err(format!("unsupported type or size {t}")),
@@ -338,7 +340,7 @@ impl Tokens {
                 "RESULT" => {
                     let name = self.name()?;
                     let ty = self.kind()?;
-                    if !matches!(ty, Kind::Char(_) | Kind::Decimal(..)) {
+                    if !matches!(ty, Kind::Char(_) | Kind::Decimal(..) | Kind::Packed(..)) {
                         return Err("invalid RPG III result type".into());
                     }
                     Op::ResultField(name, ty)
@@ -1122,9 +1124,9 @@ pub(super) fn link(
 
 enum Declaration {
     ExternalEnd,
-    Structure(Option<String>),
+    Structure,
     Positioned(String, usize, Vec<(String, Kind, usize)>),
-    Template(String, Vec<(String, Kind, u32)>),
+    Template(String, Vec<(String, Kind, u32)>, bool),
     Interface(Kind, Vec<Parameter>),
     Prototype(String, Kind, String, Vec<Parameter>),
 }
@@ -1157,23 +1159,27 @@ impl Declarations {
                     None
                 }
             }
-            Some(Structure(prefix)) => {
+            Some(Structure) => {
                 if t.eat("END-DS") {
                     None
                 } else {
-                    let field = t.name()?;
-                    let name = prefix
-                        .as_ref()
-                        .map_or_else(|| field.clone(), |p| format!("{p}.{field}"));
-                    self.block = Some(Structure(prefix));
+                    let name = t.name()?;
+                    self.block = Some(Structure);
                     Some(Op::Declare(name, t.kind()?, None))
                 }
             }
-            Some(Template(name, mut fields)) => {
+            Some(Template(name, mut fields, instance)) => {
                 if t.eat("END-DS") {
-                    if fields.is_empty() || self.templates.insert(name, fields).is_some() {
+                    let layout = if instance {
+                        format!("@inline:{}", self.templates.len())
+                    } else {
+                        name.clone()
+                    };
+                    if fields.is_empty() || self.templates.insert(layout.clone(), fields).is_some()
+                    {
                         return Err("empty or duplicate template".into());
                     }
+                    instance.then_some(Op::Declare(name, Kind::Record(layout), None))
                 } else {
                     let field = t.name()?;
                     let kind = t.kind()?;
@@ -1195,9 +1201,9 @@ impl Declarations {
                         0
                     };
                     fields.push((field, kind, n));
-                    self.block = Some(Template(name, fields));
+                    self.block = Some(Template(name, fields, instance));
+                    None
                 }
-                None
             }
             Some(Interface(result, mut params)) => {
                 if t.eat("END-PI") {
@@ -1261,10 +1267,10 @@ impl Declarations {
                         )));
                     }
                     let qualified = t.eat("QUALIFIED");
-                    self.block = Some(if qualified && t.eat("TEMPLATE") {
-                        Template(name, vec![])
+                    self.block = Some(if qualified {
+                        Template(name, vec![], !t.eat("TEMPLATE"))
                     } else {
-                        Structure(qualified.then_some(name))
+                        Structure
                     });
                     None
                 }

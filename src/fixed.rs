@@ -85,7 +85,8 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                     String::new()
                 }
                 "A" | "" if d.is_empty() => format!("char({len})"),
-                "P" | "S" | "" => format!("packed({len}:{})", if d.is_empty() { "0" } else { d }),
+                "S" => format!("zoned({len}:{})", if d.is_empty() { "0" } else { d }),
+                "P" | "" => format!("packed({len}:{})", if d.is_empty() { "0" } else { d }),
                 "N" if d.is_empty() && matches!(len, "" | "1") => "ind".into(),
                 _ => return Err("unsupported D type".into()),
             };
@@ -242,6 +243,9 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                     };
                     format!("{r} = {} {sign} {b}", if a.is_empty() { r } else { a })
                 }
+                "MOVEL(P)" | "MOVE(P)" if a.is_empty() && !r.is_empty() && !b.is_empty() => {
+                    format!("r3 {}P({r}:{b})", op.trim_end_matches("(P)"))
+                }
                 "MOVEL" if a.is_empty() && !r.is_empty() && !b.is_empty() => {
                     format!("MOVEL {b} {r}")
                 }
@@ -269,7 +273,10 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                 _ => return Err(format!("unsupported fixed C operation or operands {op}")),
             };
             if !guard.is_empty() {
-                if !matches!(op.as_str(), "Z-ADD" | "LOOKUP" | "EVAL" | "MOVEL" | "MOVE") {
+                if !matches!(
+                    op.as_str(),
+                    "Z-ADD" | "LOOKUP" | "EVAL" | "MOVEL" | "MOVE" | "MOVEL(P)" | "MOVE(P)"
+                ) {
                     return Err("unsupported guarded operation".into());
                 }
                 Ok(format!("{guard} {body}; endif;"))
@@ -308,7 +315,8 @@ pub fn interface(raw: &str, parameter: bool) -> Res<String> {
         "I" if len == "10" && matches!(d, "" | "0") => "int(10)".into(),
         "N" if matches!(len, "" | "1") && d.is_empty() => "ind".into(),
         "A" | " " if d.is_empty() => format!("char({len})"),
-        "P" | "S" | " " => format!("packed({len}:{})", if d.is_empty() { "0" } else { d }),
+        "S" => format!("zoned({len}:{})", if d.is_empty() { "0" } else { d }),
+        "P" | " " => format!("packed({len}:{})", if d.is_empty() { "0" } else { d }),
         _ => return Err("unsupported fixed interface type".into()),
     };
     Ok(format!("{prefix} {kind} {keywords};"))

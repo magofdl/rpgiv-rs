@@ -263,10 +263,7 @@ impl<'a> Machine<'a> {
                 self.charge(k.len() + path.len() + 64)?;
                 let owners = self.db.unqualified_fields.entry(path.clone()).or_default();
                 if let Some(first) = owners.first() {
-                    if self.vars[&path].0 != t
-                        || self.db.formats[first].zoned.contains(&path)
-                            != self.db.formats[k].zoned.contains(&path)
-                    {
+                    if self.vars[&path].0 != t {
                         return Err(format!(
                             "incompatible shared field {path} in {first} and {k}"
                         ));
@@ -277,9 +274,10 @@ impl<'a> Machine<'a> {
                 owners.insert(k.clone());
             }
             if self.terminal.declared.remove(&path) {
-                if self.field(&path)?.0 != t {
+                if !self.field(&path)?.0.same_value_type(&t) {
                     return Err(format!("incompatible display field {path}"));
                 }
+                self.vars.get_mut(&path).unwrap().0 = t;
             } else {
                 self.declare(path, &t, t.init())?
             }

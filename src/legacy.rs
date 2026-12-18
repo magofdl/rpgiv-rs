@@ -38,28 +38,40 @@ pub(super) fn validate(op: &str, args: &[Expr]) -> Res<()> {
 impl Machine<'_> {
     fn legacy_text(&mut self, e: &Expr) -> Res<String> {
         if let Expr::Var(k) = e
-            && let Kind::Decimal(p, _) = self.field(k)?.0
+            && let Kind::Decimal(p, _) | Kind::Packed(p, _) = self.field(k)?.0
         {
             return layout::encode_decimal(&self.formatted(k)?, p as usize);
         }
-        Ok(self.eval(e)?.render())
+        match self.eval(e)? {
+            Value::Bytes(_) => Err("binary image requires a byte transfer".into()),
+            value => Ok(value.render()),
+        }
+    }
+    pub(super) fn move_bytes(&mut self, k: &str, src: &[u8], left: bool, pad: bool) -> Res<()> {
+        let mut dst = self.field(k)?.1.bytes()?;
+        if pad {
+            dst.fill(b' ')
+        }
+        let n = dst.len().min(src.len());
+        let offset = if left { 0 } else { dst.len() - n };
+        let start = if left { 0 } else { src.len() - n };
+        dst[offset..offset + n].copy_from_slice(&src[start..start + n]);
+        self.assign(k, Value::image(dst))
     }
     fn transfer(&mut self, k: &str, src: &str, left: bool, pad: bool) -> Res<()> {
         if !src.is_ascii() {
             return Err("expected ASCII move".into());
         }
         let kind = self.field(k)?.0.clone();
+        if matches!(kind, Kind::Char(_)) {
+            return self.move_bytes(k, src.as_bytes(), left, pad);
+        }
         if kind == Kind::Ind {
             return self.assign(k, self.convert(k, src)?);
         }
         let mut dst = self.legacy_text(&Expr::Var(k.into()))?;
         if pad {
-            dst = if matches!(kind, Kind::Decimal(..)) {
-                "0"
-            } else {
-                " "
-            }
-            .repeat(dst.len())
+            dst = "0".repeat(dst.len())
         }
         let n = src.len().min(dst.len());
         if left {
@@ -67,7 +79,7 @@ impl Machine<'_> {
         } else {
             dst.replace_range(dst.len() - n.., &src[src.len() - n..])
         }
-        if let Kind::Decimal(_, s) = kind {
+        if let Kind::Decimal(_, s) | Kind::Packed(_, s) = kind {
             layout::decode_decimal(&mut dst, s)?
         }
         self.assign(k, self.convert(k, &dst)?)
@@ -135,7 +147,10 @@ impl Machine<'_> {
                 Ok(())
             }
             "TIME" | "DATE" | "DATEL" => {
-                let width = self.size(k)?;
+                let width = match self.field(k)?.0 {
+                    Kind::Packed(p, _) => p as usize,
+                    _ => self.size(k)?,
+                };
                 let mut text = String::new();
                 if op == "TIME" {
                     let t = self
@@ -207,6 +222,13 @@ impl Machine<'_> {
                 self.transfer(k, &text, true, op == "CATP")
             }
             "MOVE" | "MOVEL" | "MOVEP" | "MOVELP" => {
+                if matches!(self.field(k)?.0, Kind::Char(_))
+                    && let Expr::Var(source) = &args[1]
+                    && matches!(self.field(source)?.0, Kind::Char(_) | Kind::Record(_))
+                {
+                    let bytes = self.eval(&args[1])?.bytes()?;
+                    return self.move_bytes(k, &bytes, op.starts_with("MOVEL"), op.ends_with('P'));
+                }
                 let src = self.legacy_text(&args[1])?;
                 self.transfer(k, &src, op.starts_with("MOVEL"), op.ends_with('P'))
             }
