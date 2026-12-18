@@ -1,5 +1,6 @@
 """Package native or cross builds. Always smoke-test native binaries."""
 import json
+import shutil
 import platform
 import subprocess
 import sys
@@ -62,9 +63,17 @@ with tempfile.TemporaryDirectory(prefix="rpgiv test ") as tmp:
 
     version = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
     assert run("--version").strip() == f"rpgiv {version}"
-    assert "verify" in run("--help")
+    assert "update" in run("--help") and "verify" in run("--help")
+    # Exercise replacement of a running executable on each native runner.
+    backup = Path(tmp) / (exe + (".previous.exe" if windows else ".previous"))
+    shutil.copy2(Path(tmp) / exe, backup)
+    run("update", "--rollback")
+    assert not backup.exists() and run("--version").strip() == f"rpgiv {version}"
     assert json.loads(run("run", "examples/price.rpgle"))["effects"] == [{"display": "0.3"}]
     src = "examples/edit-panel.rpg3"
     run("verify", "--generate", src, "test case")
     result = json.loads(run("verify", src, "examples/edit-panel.rpgle", "test case/plan.json", "--coverage"))
     assert result["passed"] and result["coverage"]["left"]["covered"] > 0
+
+    if not windows:
+        subprocess.run([sys.executable, "distribution/test_update.py", str(Path(tmp) / exe)], check=True)

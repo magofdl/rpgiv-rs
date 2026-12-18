@@ -71,5 +71,7 @@ for os in ("macos", "linux"):
   end
 end
 ''')
+for script in ["update.ps1", "update.sh"]:
+    (out / script).write_bytes((Path("distribution") / script).read_bytes())
 sums = "".join(f"{checksum(p.name)}  {p.name}\n" for p in sorted(out.iterdir()))
 (out / "SHA256SUMS").write_text(sums)

@@ -1,10 +1,16 @@
 mod generate;
+mod update;
 mod verify;
 use rpgiv_rs::{Fixture, convert_rpg3_with_members, parse_rpg3_with_members, parse_with_members};
 use std::{env, fs, process::ExitCode};
-const USAGE: &str = "usage: rpgiv verify --help | rpgiv run FILE [fixture.json] | rpgiv run-rpg3 FILE [fixture.json] | rpgiv diff LEFT RIGHT [fixture.json] | rpgiv convert-rpg3 FILE [fixture.json] | rpgiv inspect-rpg3 FILE";
+const USAGE: &str = "usage: rpgiv update [--check | --rollback] | rpgiv verify --help | rpgiv run FILE [fixture.json] | rpgiv run-rpg3 FILE [fixture.json] | rpgiv diff LEFT RIGHT [fixture.json] | rpgiv convert-rpg3 FILE [fixture.json] | rpgiv inspect-rpg3 FILE";
 fn execute() -> Result<u8, String> {
     let args: Vec<_> = env::args().skip(1).collect();
+    if let [cmd, rest @ ..] = args.as_slice()
+        && cmd == "update"
+    {
+        return update::execute(rest);
+    }
     if let [flag] = args.as_slice() {
         match flag.as_str() {
             "--version" | "-V" => {

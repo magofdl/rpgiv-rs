@@ -1,8 +1,8 @@
-## Shared external fields in RPG III
+## Portable updates and record images
 
-Compatible unqualified fields now share values across logical files and external structures. Each file retains its own cursor and updates. Incompatible DDS definitions still fail. The interpreter also recognizes matching RPG III result fields and display fields in external status structures.
+From v0.1.2 or earlier, verify the standalone updater against SHA256SUMS and run `sh update.sh` on Linux or macOS or `.\update.ps1` in Windows PowerShell with the portable executable on PATH. Future upgrades use `rpgiv update`. Check availability with `rpgiv update --check` or restore the last backup with `rpgiv update --rollback`.
 
-The converter emits the interpreter extension `r3 result` for calculation result definitions. Rust clients that match every `Op` variant should handle `Op::ResultField`. Shared fields do not simulate multiple access paths over a single physical table.
+Packed fields use signed BCD storage. Review saved image expectations and binary report values before migration. Script a competing change during EXFMT and link compatible keyed read views to test confirmation and rejection paths.
 
 ## Installation
 

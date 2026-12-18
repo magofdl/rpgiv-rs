@@ -286,6 +286,25 @@ These builds have no publisher certificate or Apple notarization. Follow your or
 
 ### Update an existing installation
 
+For a portable installation in a writable directory, close any running jobs and use these commands from a terminal.
+
+```sh
+rpgiv update --check
+rpgiv update
+rpgiv --version
+```
+
+Only an explicit update or check contacts GitHub. The updater selects the latest stable release, skips equal or older versions, checks SHA-256 against the same release, and runs the candidate with `--version` before replacing the executable. It keeps one previous executable beside it. Run `rpgiv update --rollback` to restore that copy offline. This consumes the backup. Programs, fixtures, examples and PATH stay in place. Restart any long-lived editor sessions after upgrading.
+
+**Coming from v0.1.2 or earlier?** Those binaries have no update command. Download the matching standalone script from a release that includes it, verify its SHA-256 against that release's `SHA256SUMS`, then run it once from the download directory. It updates the portable executable on PATH. Use the same script with `--rollback` if needed.
+
+- Windows x64 (PowerShell) — `./update.ps1` or `./update.ps1 -Mode '--rollback'`. Follow local script execution policy.
+- macOS or Linux (x64 or ARM64) — `sh update.sh` or `sh update.sh --rollback`. Requires curl, tar, standard shell utilities and shasum or sha256sum.
+
+Use a trusted, user-owned installation directory. Reserve the adjacent `.previous` file (Windows uses `.previous.exe` and `.retired.exe`) for the updater. Checksums detect corrupt downloads. They do not authenticate a compromised release. Use your original package manager for managed installations.
+
+#### Manual update and troubleshooting
+
 Run `rpgiv --version` and locate the command with `Get-Command rpgiv -All` in PowerShell or `type -a rpgiv` in Bash or Zsh. Close tools running the CLI. Keep your own programs and fixtures outside the installation directory.
 
 For a portable install, download the matching archive and `SHA256SUMS` from the [new release](https://github.com/magofdl/rpgiv-rs/releases/latest). Follow the checksum and extraction steps above in a **new directory**. Test the extracted executable there before replacing the old `rpgiv.exe` or `rpgiv`. Keep a backup for rollback. If you keep the same executable path, PATH and editor settings can stay unchanged. Open a fresh terminal and check `rpgiv --version` and the resolved path again. Rerun a known scenario before switching your team.
@@ -365,7 +384,7 @@ See the [example fixture](examples/fixture.json) for the [item processing progra
 | `context`, `date` | The `%CTX('channel')` extension looks up an exact key. `%DATE()` returns the configured text without reading the clock or validating the calendar date. |
 | `deny` | Exact denial rules such as `["WRITE:INVOICE","CALL:SEND","READ:STOCK"]`. Checks run before the effect. Earlier events remain in the report. |
 
-The built-in `CALLP send(destination : content)` test double records arguments without transmitting anything. Local procedures take precedence over test doubles. Missing tables, responses, dates, keys, or schemas raise errors when needed. Permission checks are simulated. The interpreter makes no external calls, server queries, or network requests.
+The built-in `CALLP send(destination : content)` test double records arguments without transmitting anything. Local procedures take precedence over test doubles. Missing tables, responses, dates, keys, or schemas raise errors when needed. Permission checks are simulated. RPG execution makes no external calls, server queries, or network requests. The separate CLI updater contacts GitHub on request.
 
 ## Supported language
 
