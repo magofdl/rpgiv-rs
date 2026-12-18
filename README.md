@@ -296,7 +296,7 @@ rpgiv --version
 
 Only an explicit update or check contacts GitHub. The updater selects the latest stable release, skips equal or older versions, checks SHA-256 against the same release, and runs the candidate with `--version` before replacing the executable. It keeps one previous executable beside it. Run `rpgiv update --rollback` to restore that copy offline. This consumes the backup. Programs, fixtures, examples and PATH stay in place. Restart any long-lived editor sessions after upgrading.
 
-**Coming from v0.1.2 or earlier?** Those binaries have no update command. Download the matching standalone script from a release that includes it, verify its SHA-256 against that release's `SHA256SUMS`, then run it once from the download directory. It updates the portable executable on PATH. Use the same script with `--rollback` if needed.
+**Coming from v0.1.2 or earlier?** Those binaries have no update command. Windows users on v0.1.3 who encounter a missing Get-FileHash command can also use the standalone script from v0.1.4 or later. Download the matching standalone script from a release that includes it, verify its SHA-256 against that release's `SHA256SUMS`, then run it once from the download directory. It updates the portable executable on PATH. Use the same script with `--rollback` if needed.
 
 - Windows x64 (PowerShell) — `./update.ps1` or `./update.ps1 -Mode '--rollback'`. Follow local script execution policy.
 - macOS or Linux (x64 or ARM64) — `sh update.sh` or `sh update.sh --rollback`. Requires curl, tar, standard shell utilities and shasum or sha256sum.

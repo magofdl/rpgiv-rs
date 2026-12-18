@@ -48,7 +48,11 @@ try {
         $sums = Join-Path $tmp 'SHA256SUMS'
         Invoke-WebRequest -UseBasicParsing "$url/SHA256SUMS" -OutFile $sums -TimeoutSec 60
         Invoke-WebRequest -UseBasicParsing "$url/$name" -OutFile $zip -TimeoutSec 120
-        $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try {
+            $digest = $sha.ComputeHash([IO.File]::ReadAllBytes($zip))
+            $hash = [BitConverter]::ToString($digest).Replace('-', '').ToLowerInvariant()
+        } finally { $sha.Dispose() }
         if ((Get-Content -LiteralPath $sums) -notcontains "$hash  $name") { throw 'Checksum mismatch' }
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $next = Join-Path $tmp 'rpgiv.exe'

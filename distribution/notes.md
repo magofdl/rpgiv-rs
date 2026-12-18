@@ -1,3 +1,7 @@
+## Windows updater compatibility
+
+SHA-256 verification now uses .NET directly, including when Windows PowerShell cannot load Get-FileHash. If an older Windows updater fails, run this release’s standalone update.ps1 on your portable installation.
+
 ## Free-form identifiers
 
 Use Ñ, ñ, #, @ and $ directly in free-form RPG names. Existing ASCII literal and fixed-column restrictions still apply.
