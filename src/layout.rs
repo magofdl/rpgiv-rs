@@ -251,7 +251,9 @@ pub(super) fn packed(raw: &str, p: u32, s: u32) -> Res<Vec<u8>> {
         15
     });
     Ok(nibbles
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|n| (n[0] << 4) | n[1])
         .collect())
 }
