@@ -97,6 +97,9 @@ impl Hints {
             .collect();
         for s in &p.body {
             match &s.op {
+                Op::ResultField(k, ty) => {
+                    h.declared.insert(k.clone(), ty.clone());
+                }
                 Op::Declare(k, ty, init) => {
                     h.declared.insert(k.clone(), ty.clone());
                     if let Some(e) = init {

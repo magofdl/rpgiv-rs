@@ -749,7 +749,7 @@ impl Draft {
             };
             match self.defs.insert(r.to_ascii_uppercase(), ty.clone()) {
                 Some(old) if old != ty => return Err("incompatible result definitions".into()),
-                None => self.fields.push((line, format!("dcl-s {r} {ty};"))),
+                None => self.fields.push((line, format!("r3 result {r} {ty};"))),
                 _ => (),
             }
         }

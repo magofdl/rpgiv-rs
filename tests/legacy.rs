@@ -335,3 +335,138 @@ fn blank_numeric_overlay_must_be_filled_before_numeric_read() {
     assert_eq!(r.error, None);
     assert_eq!(r.output(), ["07/42"]);
 }
+
+fn logical_files() -> Fixture {
+    serde_json::from_value(serde_json::json!({
+        "members":{
+            "DDS:BLUE":"     A          R BLUER\n     A            TAG            2A\n     A            UNITS          3P 0\n     A          K TAG",
+            "DDS:GOLD":"     A          R GOLDR\n     A            UNITS          3P 0\n     A            TAG            2A\n     A          K TAG"
+        },
+        "tables":{
+            "BLUE":[{"TAG":"AA","UNITS":"3"},{"TAG":"BB","UNITS":"7"}],
+            "GOLD":[{"TAG":"CC","UNITS":"9"},{"TAG":"DD","UNITS":"4"}]
+        }
+    })).unwrap()
+}
+const BLUE: &str = "     FBLUE    UF  E           K        DISK";
+const GOLD: &str = "     FGOLD    IF  E           K        DISK";
+
+#[test]
+fn shared_disk_fields_keep_independent_positions_and_external_views() {
+    for files in [[BLUE, GOLD], [GOLD, BLUE]] {
+        let cards = [
+            files[0].into(),
+            files[1].into(),
+            "     IFIRST     E DSBLUE".into(),
+            "     ISECOND    E DSGOLD".into(),
+            c("", "READ", "BLUER", "", ""),
+            c("SECOND", "DSPLY", "", "", ""),
+            c("", "READ", "GOLD", "", ""),
+            c("FIRST", "DSPLY", "", "", ""),
+            c("", "READ", "BLUE", "", ""),
+            c("SECOND", "DSPLY", "", "", ""),
+            c("", "READ", "GOLDR", "", ""),
+            c("FIRST", "DSPLY", "", "", ""),
+            c("", "MOVEL", "'012EE'", "SECOND", ""),
+            c("FIRST", "DSPLY", "", "", ""),
+            c("", "ADD", "1", "UNITS", ""),
+            c("SECOND", "DSPLY", "", "", ""),
+        ];
+        let r = run(&cards, &logical_files());
+        assert_eq!(r.error, None);
+        assert_eq!(
+            r.output(),
+            ["003AA", "CC009", "007BB", "DD004", "EE012", "013EE"]
+        );
+    }
+}
+#[test]
+fn renamed_disk_column_stays_separate_from_shared_key() {
+    let cards = [
+        BLUE.into(),
+        GOLD.into(),
+        "     IGOLDR".into(),
+        format!("     I{:14}{:32}OTHER", "", "UNITS"),
+        c("", "READ", "BLUE", "", ""),
+        c("", "READ", "GOLD", "", ""),
+        c("TAG", "DSPLY", "", "", ""),
+        c("UNITS", "DSPLY", "", "", ""),
+        c("OTHER", "DSPLY", "", "", ""),
+    ];
+    let r = run(&cards, &logical_files());
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["CC", "3", "9"]);
+}
+
+#[test]
+fn incompatible_disk_definitions_fail_even_on_empty_files() {
+    for replacement in ["4P 0", "3P 1", "3S 0", "3A"] {
+        let mut f = logical_files();
+        f.tables.get_mut("GOLD").unwrap().clear();
+        let fmt = f.members.get_mut("DDS:GOLD").unwrap();
+        *fmt = fmt.replace("3P 0", replacement);
+        let r = run(&[BLUE.into(), GOLD.into()], &f);
+        assert_eq!(
+            r.error.as_deref(),
+            Some("incompatible shared field UNITS in BLUE and GOLD")
+        );
+    }
+    let p = parse("**free\ndcl-s tag char(2); dcl-f blue keyed;").unwrap();
+    assert_eq!(
+        p.run(&logical_files()).error.as_deref(),
+        Some("duplicate TAG")
+    );
+}
+
+#[test]
+fn result_columns_check_existing_disk_fields_without_resetting_them() {
+    for (width, error) in [
+        ("  30", None),
+        ("  40", Some("incompatible result field UNITS")),
+    ] {
+        let cards = [
+            BLUE.into(),
+            GOLD.into(),
+            c("", "READ", "BLUE", "", ""),
+            c("", "ADD", "1", "UNITS", width),
+            c("", "UPDAT", "BLUER", "", ""),
+        ];
+        let r = run(&cards, &logical_files());
+        assert_eq!(r.error.as_deref(), error);
+        if error.is_none() {
+            assert!(
+                matches!(r.effects.last(),Some(Effect::Update{row,..}) if row["UNITS"]=="4" && row["TAG"]=="AA")
+            );
+        }
+    }
+}
+
+#[test]
+fn external_status_and_screen_share_only_compatible_fields() {
+    let cards = [
+        "     FPANEL   CF  E                    WORKSTN".into(),
+        "     F                                        RRN   KSFILE ROWS".into(),
+        "     ISTATS     ESDSJOBDS".into(),
+        c("STATS", "DSPLY", "", "", ""),
+    ];
+    let mut f: Fixture = serde_json::from_str(include_str!("../examples/edit-panel.json")).unwrap();
+    f.workstations.get_mut("PANEL").unwrap().events.clear();
+    f.members.insert(
+        "DDS:JOBDS".into(),
+        "     A          R JOBREC\n     A            AREA           1A".into(),
+    );
+    let r = run(&cards, &f);
+    assert_eq!(r.error.as_deref(), Some("missing context PSDS:AREA"));
+    f.context.insert("PSDS:AREA".into(), "Z".into());
+    let r = run(&cards, &f);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["Z"]);
+    f.members.insert(
+        "DDS:JOBDS".into(),
+        "     A          R JOBREC\n     A            AREA           2A".into(),
+    );
+    assert_eq!(
+        run(&cards, &f).error.as_deref(),
+        Some("incompatible shared field AREA")
+    );
+}

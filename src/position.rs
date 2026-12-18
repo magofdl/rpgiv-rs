@@ -4,6 +4,9 @@ use super::*;
 pub(super) struct Views {
     pub(super) owner: Map<String, usize>,
     pub(super) incomplete: std::collections::BTreeSet<String>,
+    // External layouts are sequential. Mirror a shared field into each backing
+    // record at its own offset, without recursively assigning the other views.
+    mirrors: Map<String, Vec<(String, usize)>>,
     groups: Vec<Vec<(String, usize, usize)>>,
 }
 impl Machine<'_> {
@@ -32,13 +35,24 @@ impl Machine<'_> {
             if matches!(ty, Kind::Decimal(..)) {
                 bytes[start - 1..start - 1 + w].fill(b'0')
             }
-            // A legacy external DS can overlay fields already opened by its own file.
-            if external_file.is_some()
-                && self.db.unqualified_fields.get(field).map(String::as_str) == external_file
-            {
-                if self.views.owner.contains_key(field) || self.field(field)?.0 != *ty {
+            // A legacy external DS can also bind an existing display field.
+            if external_file.is_some_and(|id| {
+                self.terminal.declared.remove(field)
+                    || self
+                        .db
+                        .unqualified_fields
+                        .get(field)
+                        .is_some_and(|files| files.contains(id))
+            }) {
+                if self.field(field)?.0 != *ty {
                     return Err(format!("incompatible shared field {field}"));
                 }
+                self.charge(name.len() + field.len() + 64)?;
+                self.views
+                    .mirrors
+                    .entry(field.clone())
+                    .or_default()
+                    .push((name.into(), start - 1));
                 let raw = self.formatted(field)?;
                 let piece = if matches!(ty, Kind::Decimal(..)) {
                     super::layout::encode_decimal(&raw, w)?
@@ -55,7 +69,10 @@ impl Machine<'_> {
             group.push((field.clone(), start - 1, start - 1 + w));
         }
         for (k, _, _) in &group {
-            self.views.owner.insert(k.clone(), self.views.groups.len());
+            self.views
+                .owner
+                .entry(k.clone())
+                .or_insert(self.views.groups.len());
         }
         self.views.groups.push(group);
         self.write_view(name, Value::Text(String::from_utf8(bytes).unwrap()))
@@ -85,9 +102,21 @@ impl Machine<'_> {
         let mut bytes = self.vars[&group[0].0].1.render();
         bytes.replace_range(*start..*end, &piece);
         let mut edits = Vec::new();
+        let mut mirrors = Vec::new();
         for (key, a, b) in group {
             if *a >= *end || *b <= *start {
                 continue;
+            }
+            if let Some(peers) = self.views.mirrors.get(key) {
+                self.remaining = self
+                    .remaining
+                    .checked_sub(peers.len())
+                    .ok_or("step limit")?;
+                for (record, offset) in peers {
+                    if record != &group[0].0 {
+                        mirrors.push((record, *offset, &bytes[*a..*b]));
+                    }
+                }
             }
             let t = &self.vars[key].0;
             let mut raw = bytes[*a..*b].to_owned();
@@ -101,6 +130,13 @@ impl Machine<'_> {
                 super::layout::decode_decimal(&mut raw, *scale)?;
             }
             edits.push((key, Some(Self::convert_as(t, key, &raw)?)));
+        }
+        // Commit only after every numeric overlay and the work budget validate.
+        for (record, offset, raw) in mirrors {
+            let Value::Text(buffer) = &mut self.vars.get_mut(record).unwrap().1 else {
+                return Err("invalid external record".into());
+            };
+            buffer.replace_range(offset..offset + raw.len(), raw);
         }
         for (key, v) in edits {
             if let Some(value) = v {

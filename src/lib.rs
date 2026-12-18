@@ -91,6 +91,7 @@ pub enum Op {
     Branch(String, usize),
     Legacy(String, Vec<Expr>),
     Declare(String, Kind, Option<Expr>),
+    ResultField(String, Kind),
     Positioned(String, usize, Vec<(String, Kind, usize)>),
     Set(String, Expr),
     Correspond(String, String),
@@ -643,6 +644,17 @@ impl Machine<'_> {
                     t.init()
                 };
                 self.declare(k.clone(), &t, v)?
+            }
+            ResultField(k, t) => {
+                // RPG III result columns can repeat an external field definition.
+                if self.db.unqualified_fields.contains_key(k) || self.terminal.declared.contains(k)
+                {
+                    if self.field(k)?.0 != *t {
+                        return Err(format!("incompatible result field {k}"));
+                    }
+                } else {
+                    self.declare(k.clone(), t, t.init())?;
+                }
             }
             Declare(k, t, e) => {
                 let v = if let Some(e) = e {

@@ -43,7 +43,7 @@ pub(super) struct Database {
     feedback: Row,
     renames: Map<String, Row>,
     pub(super) backing: BTreeSet<String>,
-    pub(super) unqualified_fields: Row,
+    pub(super) unqualified_fields: Map<String, BTreeSet<String>>,
     globals: Vec<(String, Kind)>,
     pub files: Map<String, File>,
     pub equal: Map<String, bool>,
@@ -257,8 +257,24 @@ impl<'a> Machine<'a> {
         }
         for (n, t) in fields {
             let path = self.disk_path(k, &prefix, &n);
+            // Only original, unqualified DDS names participate in disk sharing.
+            // Renamed targets and ordinary declarations still require fresh storage.
             if !qualified && path == n {
-                self.db.unqualified_fields.insert(path.clone(), k.clone());
+                self.charge(k.len() + path.len() + 64)?;
+                let owners = self.db.unqualified_fields.entry(path.clone()).or_default();
+                if let Some(first) = owners.first() {
+                    if self.vars[&path].0 != t
+                        || self.db.formats[first].zoned.contains(&path)
+                            != self.db.formats[k].zoned.contains(&path)
+                    {
+                        return Err(format!(
+                            "incompatible shared field {path} in {first} and {k}"
+                        ));
+                    }
+                    owners.insert(k.clone());
+                    continue;
+                }
+                owners.insert(k.clone());
             }
             if self.terminal.declared.remove(&path) {
                 if self.field(&path)?.0 != t {

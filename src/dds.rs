@@ -10,9 +10,11 @@ pub fn parse_dds(source: &str) -> Res<(String, Vec<(String, Kind)>)> {
 pub(super) struct Format {
     pub name: String,
     pub fields: Vec<(String, Kind)>,
+    pub zoned: std::collections::BTreeSet<String>,
     pub keys: Vec<String>,
 }
 pub(super) fn schema(source: &str) -> Res<Format> {
+    let mut zoned = std::collections::BTreeSet::new();
     let mut keys = vec![];
     if !source.is_ascii() || source.len() > 1_000_000 {
         return Err("expected ASCII DDS <= 1 MB".into());
@@ -65,6 +67,9 @@ pub(super) fn schema(source: &str) -> Res<Format> {
                         if scale > n {
                             return Err(bad());
                         }
+                        if &line[34..35] == "S" {
+                            zoned.insert(name.to_owned());
+                        }
                         Kind::Decimal(n, scale)
                     }
                     _ => return Err(bad()),
@@ -81,5 +86,6 @@ pub(super) fn schema(source: &str) -> Res<Format> {
         name: record.ok_or("missing record")?,
         fields,
         keys,
+        zoned,
     })
 }

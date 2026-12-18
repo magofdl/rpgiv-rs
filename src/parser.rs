@@ -335,6 +335,14 @@ impl Tokens {
             self.get()?;
             let k = self.name()?;
             match k.as_str() {
+                "RESULT" => {
+                    let name = self.name()?;
+                    let ty = self.kind()?;
+                    if !matches!(ty, Kind::Char(_) | Kind::Decimal(..)) {
+                        return Err("invalid RPG III result type".into());
+                    }
+                    Op::ResultField(name, ty)
+                }
                 "RETRN" => Op::ExitProgram,
                 "TAG" => Op::Label(self.name()?),
                 "GOTO" => Op::Branch(self.name()?, 0),
@@ -988,6 +996,7 @@ pub(super) fn link(
         let line = body[i].line;
         let bad = || format!("line {line}: mismatched block");
         match &body[i].op {
+            ResultField(..) if !stack.is_empty() => return Err(bad()),
             Legacy(k, _)
                 if matches!(k.as_str(), "LAYOUT" | "FORMAT" | "RENAME") && !stack.is_empty() =>
             {
