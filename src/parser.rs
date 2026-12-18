@@ -25,9 +25,7 @@ impl Tokens {
     }
     fn name(&mut self) -> Res<String> {
         let k = self.get()?;
-        if k.len() <= 64
-            && k.starts_with(|c: char| c.is_ascii_alphabetic())
-            && k.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        if k.chars().count() <= 64 && k.starts_with(name_start) && k.chars().all(name_char)
             || indicator(&k)
         {
             Ok(k)
@@ -581,6 +579,12 @@ impl Tokens {
         Ok(op)
     }
 }
+fn name_start(c: char) -> bool {
+    c.is_ascii_alphabetic() || matches!(c, 'Ñ' | 'ñ' | '#' | '@' | '$')
+}
+fn name_char(c: char) -> bool {
+    name_start(c) || c.is_ascii_digit() || c == '_'
+}
 fn lex(line: &str) -> Res<Vec<String>> {
     let mut out = vec![];
     let mut it = line.chars().peekable();
@@ -601,7 +605,7 @@ fn lex(line: &str) -> Res<Vec<String>> {
                 s.push(ch)
             }
         } else {
-            if c.is_ascii_alphabetic()
+            if name_start(c)
                 || c == '%'
                 || (c == '*'
                     && it.peek().is_some_and(char::is_ascii_alphabetic)
@@ -633,7 +637,7 @@ fn lex(line: &str) -> Res<Vec<String>> {
                         )
                     }))
             {
-                while let Some(ch) = it.next_if(|x| x.is_ascii_alphanumeric() || *x == '_') {
+                while let Some(ch) = it.next_if(|x| name_char(*x)) {
                     s.push(ch)
                 }
                 if (s.eq_ignore_ascii_case("eval")
@@ -658,7 +662,10 @@ fn lex(line: &str) -> Res<Vec<String>> {
             {
                 s.push(ch)
             }
-            s.make_ascii_uppercase()
+            s.make_ascii_uppercase();
+            if s.contains('ñ') {
+                s = s.replace('ñ', "Ñ");
+            }
         }
         if s.len() > 65536 {
             return Err("token too long".into());
@@ -803,7 +810,7 @@ pub fn parse(src: &str) -> Res<Program> {
             }
         };
         for tok in lex(l).map_err(|e| format!("line {line}: {e}"))? {
-            if !tok.is_ascii() {
+            if !(tok.is_ascii() || tok.starts_with(name_start) && tok.chars().all(name_char)) {
                 return Err(format!("line {line}: non-ASCII token"));
             }
             if tok == ";" {

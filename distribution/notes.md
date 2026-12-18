@@ -1,3 +1,7 @@
+## Free-form identifiers
+
+Use Ñ, ñ, #, @ and $ directly in free-form RPG names. Existing ASCII literal and fixed-column restrictions still apply.
+
 ## Portable updates and record images
 
 From v0.1.2 or earlier, verify the standalone updater against SHA256SUMS and run `sh update.sh` on Linux or macOS or `.\update.ps1` in Windows PowerShell with the portable executable on PATH. Future upgrades use `rpgiv update`. Check availability with `rpgiv update --check` or restore the last backup with `rpgiv update --rollback`.
