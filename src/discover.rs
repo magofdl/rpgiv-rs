@@ -222,6 +222,12 @@ impl Program {
                 unknown_format = true
             }
         }
+        for (name, path) in &f.chain_formats {
+            if files.contains(&path.file) {
+                files.insert(name.clone());
+                out.keys.insert(name.clone(), path.keys.clone());
+            }
+        }
         for s in &p.body {
             use Op::*;
             match &s.op {

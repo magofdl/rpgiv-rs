@@ -8,9 +8,9 @@ The old layout expanded each packed digit to a text position. A synthetic layout
 | DDS S, ZONED | One position per digit, ASCII overpunch | Native EBCDIC zones and CCSID conversion require host validation. |
 | External and positional structures | Offsets count bytes. Writes validate overlapping views before committing. | No implicit alignment or native date encoding. Invalid packed bytes fail immediately. |
 | Qualified structures | Declaration order, %SIZE, %SUBST, LIKEDS, explicit EXTNAME | Whole-image transfers require matching widths. Use a qualified or positional layout for a named buffer. |
-| Shared logical fields | Matching DDS definitions share values and independent cursors. | Logical tables are independent fixtures. They do not model locks or a common physical database. |
+| Shared logical fields | Matching DDS definitions share values and independent cursors. | Optional read_views links identical layouts, keys and initial rows. Alternate sort orders and physical locking are outside this model. |
 | Character images | MOVE, MOVEL, padding, comparison and typed subfile storage | Ordinary string operations and scripted host responses are not general binary transports. |
-| Concurrency checks | Compare a saved image to a reread image and test an actual field mutation. | F03 alone does not exercise confirmation, concurrent updates or transaction isolation. |
+| Concurrency checks | Inject a field change or deletion at EXFMT and check the reread, rejection, writes and refreshed view. | F03 alone does not exercise confirmation, concurrent updates or transaction isolation. |
 
 For generated maintenance programs, first verify the DDS and key order. Then test READC with a changed row, reread the same key through the update file, and distinguish an unchanged record from a competing edit. Check the expected update or rejection against an independent oracle. Compare bytes on IBM i before relying on a production layout.
 

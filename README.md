@@ -195,6 +195,17 @@ The inspector reports `"parses": true` for the sample. The next command runs the
 
 In the panel session, F06 submits changes to rows 3 and 1. READC returns them in ascending record number order. Check that bin A/2 becomes 9 and B/1 becomes 40, while A/10 stays unchanged. F03 exits. Change the quantities under `workstations.PANEL.events[0].changes` to try another case. Each run starts from the original rows. The [cycle example](examples/edit-cycle.rpg3) updates one record and skips the next on F03. The [editor tests](tests/editor.rs) assert the ordered results and exercise invalid edits and permissions.
 
+#### Reproduce a competing edit
+
+Use [the confirmation test](tests/concurrency.rs) as a working example. Run `cargo test --locked --test concurrency`. The program saves a packed image, accepts an edit, then rereads the row after confirmation. The tests check the saved bytes, the decision to update or reject, and the next read through a separate cursor.
+
+- To share changes, add `"read_views":{"SCAN":"BINS"}` at the fixture root. Declare a keyed input file and a keyed update file with identical field layouts, key lists and initial rows. Use separate record format names. This adapter supports the same ordering only.
+- Add `"concurrent":{"file":"BINS","row":1,"fields":{"QTY":"8"}}` to the confirmation event to simulate another writer before control returns from EXFMT. Use `"concurrent":{"file":"BINS","row":1,"delete":true}` for a disappearance. Rows are one-based in current key order. The adapter rejects key changes and files with a pending updatable record. The injected action changes memory and does not count as a program write.
+- A subfile with indicator-conditioned `SFLNXTCHG` (or `"next_changed":"41"` in its format) queues marked rows for READC when the control format is next written. SFLCLR removes pending rows.
+- For a separate read-only lookup, `"chain_formats":{"BYQTY":{"file":"BINS","keys":["AREA","QTY"]}}` defines a full-key CHAIN on an input-only keyed file. It scans in primary order, uses the first match and leaves the cursor in place. It cannot target a linked view.
+
+These scripts exercise application decisions at specific input events. Use IBM i to test real locks, transaction isolation and concurrent jobs.
+
 #### Adapting the scenario to your program
 
 1. Preserve the source columns and use the `.rpg3` extension for the legacy program. Run `inspect-rpg3` to identify unsupported cards before preparing a full scenario.
@@ -211,7 +222,7 @@ In the panel session, F06 submits changes to rows 3 and 1. READC returns them in
 
 - Declare `dcl-f panel workstn sfile(rows:rrn);` or use the supported fixed F form. Supply display DDS in `workstations.PANEL.dds` or describe the logical formats in `formats`. Each EXFMT consumes a scripted event with a format, a key (ENTER or F01–F24), optional input fields and optional changed rows. CA keys cannot submit edits. The simulation records screen effects and supports subfile WRITE, CHAIN by relative record number, UPDATE, READC and SFLCLR.
 - The display subset includes SFL, SFLCTL, CA/CF keys and field usage. SFLPAG and SFLSIZ are validated as metadata. SFLDSP and SFLDSPCTL do not render anything. There is no 5250 terminal, interactive keyboard, pagination or full DDS validation.
-- Multiple logical DISK files can share an unqualified field when its original name, DDS type, length and decimal scale match. Packed and zoned disk fields are distinct. A successful read replaces the shared value, including across external structures with different field offsets. Each file keeps its own cursor, status, table and updates. Shared fields do not simulate multiple access paths over one physical table. Use an input rename for separate storage. RPG III calculation result columns can repeat a compatible external type through the generated `r3 result` extension. Ordinary duplicate declarations still fail.
+- Multiple logical DISK files can share an unqualified field when its original name, DDS type, length and decimal scale match. Packed and zoned disk fields are distinct. A successful read replaces the shared value, including across external structures with different field offsets. Cursors and status remain independent. Tables and changes are separate unless the fixture explicitly links compatible files through `read_views`. Use an input rename for separate storage. RPG III calculation result columns can repeat a compatible external type through the generated `r3 result` extension. Ordinary duplicate declarations still fail.
 - The RPG III cycle subset handles one primary IP or UP DISK file, an optional record indicator and a detail update with an optional indicator. Input specifications can rename fields of a declared disk format. Keep the original DDS column names in table rows and expected writes. Complex I/O specifications, control breaks and jumps between routines remain unsupported.
 - Local TAG/GOTO and CABxx branches can target a labeled ENDSR. CASxx invokes the first matching subroutine. The reader also handles SR markers, continued indicator conditions, guarded blocks, counted DO, DO *HIVAL and program exit through RETRN.
 - The [RPG III tests](tests/legacy.rs) cover COMP, MOVEA transfers between character fields and numbered indicators, constant array subscripts, CAT, SUBST, DEFN *LIKE and DIV followed by MVR. The remainder uses the quotient after assignment to its declared scale. Numeric transfers use the synthetic ASCII layout. Supported operations cover specific operand forms. A successful inspection does not establish whole-program compatibility.
@@ -272,6 +283,14 @@ shasum -a 256 "$file" | grep -Fx -f SHA256SUMS &&
 The example displays `0.3` in JSON. Add the extracted directory to your user PATH to run `rpgiv` from anywhere. Run `rpgiv --help` or `rpgiv verify --help`. To uninstall a portable copy, remove its PATH entry and extracted directory after saving your own files. Archives include three examples. Clone the repository for the full example suite and development commands below.
 
 These builds have no publisher certificate or Apple notarization. Follow your organization's software policy. If a download is blocked, build from reviewed source. Use a private directory for generated data. On Windows permissions are inherited from the parent directory.
+
+### Update an existing installation
+
+Run `rpgiv --version` and locate the command with `Get-Command rpgiv -All` in PowerShell or `type -a rpgiv` in Bash or Zsh. Close tools running the CLI. Keep your own programs and fixtures outside the installation directory.
+
+For a portable install, download the matching archive and `SHA256SUMS` from the [new release](https://github.com/magofdl/rpgiv-rs/releases/latest). Follow the checksum and extraction steps above in a **new directory**. Test the extracted executable there before replacing the old `rpgiv.exe` or `rpgiv`. Keep a backup for rollback. If you keep the same executable path, PATH and editor settings can stay unchanged. Open a fresh terminal and check `rpgiv --version` and the resolved path again. Rerun a known scenario before switching your team.
+
+For a source install, check out the desired release tag in a clean clone and run `cargo install --locked --path . --force`. For a package manager install, use its matching manifest or formula from the new release. These local manifests do not automatically track releases.
 
 ### Optional package managers
 

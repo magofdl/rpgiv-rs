@@ -22,11 +22,23 @@ pub struct ScreenFormat {
     pub keys: Row,
     pub subfile: Option<String>,
     pub clear: Option<String>,
+    pub next_changed: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ConcurrentChange {
+    pub file: String,
+    pub row: usize,
+    #[serde(default)]
+    pub fields: Row,
+    #[serde(default)]
+    pub delete: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ScreenInput {
+    pub concurrent: Option<ConcurrentChange>,
     pub format: String,
     pub key: String,
     #[serde(default)]
@@ -51,6 +63,7 @@ struct Subfile {
     // Keep hidden binary fields intact across WRITE, READC and CHAIN.
     rows: Map<usize, Map<String, Value>>,
     dirty: BTreeSet<usize>,
+    deferred: BTreeSet<usize>,
     current: Option<usize>,
 }
 
@@ -147,6 +160,12 @@ impl<'a> Machine<'a> {
             for (k, v) in &def.keys {
                 key_number(k)?;
                 indicators.insert(ind(v)?);
+            }
+            if let Some(id) = &def.next_changed {
+                ind(id)?;
+                if !lists.iter().any(|(name, _)| name == fmt) {
+                    return Err("SFLNXTCHG requires a subfile".into());
+                }
             }
             if let Some(id) = &def.clear {
                 ind(id)?;
@@ -254,8 +273,12 @@ impl<'a> Machine<'a> {
             let list = self.terminal.lists.get_mut(sf).unwrap();
             list.rows.clear();
             list.dirty.clear();
+            list.deferred.clear();
             list.current = None;
             self.report.effects.push(Effect::ClearSubfile(sf.clone()));
+        } else if let Some(sf) = &def.subfile {
+            let list = self.terminal.lists.get_mut(sf).unwrap();
+            list.dirty.append(&mut list.deferred);
         }
         self.report.effects.push(Effect::Write {
             file: fmt.into(),
@@ -302,6 +325,9 @@ impl<'a> Machine<'a> {
                 values.insert(k, v);
             }
             changes.push((rrn, values));
+        }
+        if let Some(change) = &event.concurrent {
+            self.concurrent_change(change)?;
         }
         for (k, v) in fields {
             self.assign(&k, v)?
@@ -364,6 +390,11 @@ impl<'a> Machine<'a> {
         };
         self.charge(fmt.len() + 64)?;
         let row = self.screen_row(def)?;
+        let requeue = if let Some(id) = &def.next_changed {
+            matches!(self.field(&ind(id)?)?.1, Value::Flag(true))
+        } else {
+            false
+        };
         let mut stored = Map::new();
         for key in row.keys() {
             stored.insert(key.clone(), self.field(key)?.1.clone());
@@ -372,6 +403,11 @@ impl<'a> Machine<'a> {
         list.rows.insert(rrn, stored);
         list.current = None;
         list.dirty.remove(&rrn);
+        if requeue {
+            list.deferred.insert(rrn);
+        } else {
+            list.deferred.remove(&rrn);
+        }
         self.report.effects.push(Effect::Subfile {
             format: fmt.into(),
             rrn,

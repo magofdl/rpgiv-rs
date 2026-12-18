@@ -182,6 +182,56 @@ pub(super) fn prepare(p: &Program, f: &Fixture) -> Res<(Database, Layouts)> {
             db.globals.extend(db.formats.remove(&name).unwrap().fields)
         }
     }
+    let specs: Map<_, _> = p
+        .body
+        .iter()
+        .filter_map(|s| match &s.op {
+            Op::File(spec) => Some((spec.name.as_str(), spec)),
+            _ => None,
+        })
+        .collect();
+    for (view, base) in &f.read_views {
+        let Some(reader) = specs.get(view.as_str()) else {
+            return Err(format!("unknown read view {view}"));
+        };
+        if reader.update
+            || reader.add
+            || !reader.keyed
+            || !specs
+                .get(base.as_str())
+                .is_some_and(|s| s.update && s.keyed)
+            || db.formats[view].fields != db.formats[base].fields
+            || db.formats[view].keys != db.formats[base].keys
+            || f.tables.get(view) != f.tables.get(base)
+        {
+            return Err(format!("incompatible read view {view}"));
+        }
+    }
+    // An alternate format describes another keyed lookup over the same input rows.
+    for (name, path) in &f.chain_formats {
+        let Some(fmt) = db.formats.get(&path.file) else {
+            return Err(format!("unknown CHAIN file {}", path.file));
+        };
+        if !specs
+            .get(path.file.as_str())
+            .is_some_and(|spec| spec.keyed && !spec.update && !spec.add)
+            || f.read_views.contains_key(&path.file)
+            || name.is_empty()
+            || name.len() > 64
+            || db.formats.contains_key(name)
+            || formats.contains_key(name)
+            || path.keys.is_empty()
+            || path.keys.len() > 32
+            || path.keys.iter().collect::<BTreeSet<_>>().len() != path.keys.len()
+            || path
+                .keys
+                .iter()
+                .any(|key| !fmt.fields.iter().any(|(col, _)| col == key))
+        {
+            return Err(format!("invalid alternate CHAIN format {name}"));
+        }
+        db.aliases.insert(name.clone(), path.file.clone());
+    }
     Ok((db, layouts))
 }
 fn compare(a: &[Value], b: &[Value]) -> Res<Ordering> {
@@ -343,6 +393,66 @@ impl<'a> Machine<'a> {
             _ => a.keys.iter().map(|e| self.eval(e)).collect(),
         }
     }
+    // File positions refer to gaps. A change before the gap shifts it.
+    fn shift_views(&mut self, base: &str, index: usize, insert: bool) {
+        for (view, source) in &self.fixture.read_views {
+            if source == base
+                && let Some(f) = self.db.files.get_mut(view)
+                && f.position > index
+            {
+                if insert {
+                    f.position += 1
+                } else {
+                    f.position -= 1
+                }
+            }
+        }
+    }
+    fn remove_row(&mut self, k: &str, idx: usize) -> Res<()> {
+        let file = self.db.files.get_mut(k).unwrap();
+        self.remaining = self
+            .remaining
+            .checked_sub(file.order.len() - idx - 1)
+            .ok_or("step limit")?;
+        file.current = None;
+        file.order.remove(idx);
+        if file.position > idx {
+            file.position -= 1
+        }
+        self.shift_views(k, idx, false);
+        Ok(())
+    }
+    pub(super) fn concurrent_change(&mut self, change: &ConcurrentChange) -> Res<()> {
+        let k = &change.file;
+        let file = self.db.files.get(k).ok_or("unknown concurrent file")?;
+        if !file.update
+            || file.current.is_some()
+            || change.row == 0
+            || change.row > file.order.len()
+            || change.delete != change.fields.is_empty()
+        {
+            return Err("invalid concurrent change or locked file".into());
+        }
+        let idx = change.row - 1;
+        if change.delete {
+            return self.remove_row(k, idx);
+        }
+        let mut size = 0;
+        for (name, value) in &change.fields {
+            if !file.columns.contains(name) || file.keys.contains(name) {
+                return Err("invalid concurrent column or key".into());
+            }
+            self.convert(&self.disk_path(k, &file.prefix, name), value)?;
+            size += 64 + name.len() + value.len();
+        }
+        self.charge(size)?;
+        let file = self.db.files.get_mut(k).unwrap();
+        file.changes
+            .entry(file.order[idx])
+            .or_default()
+            .extend(change.fields.clone());
+        Ok(())
+    }
     fn stored(&self, k: &str, index: usize) -> &Row {
         let file = &self.db.files[k];
         let rows = &self.fixture.tables[k];
@@ -371,7 +481,15 @@ impl<'a> Machine<'a> {
         };
         file.current = None;
         let prefix = file.prefix.clone();
-        let keys = file.keys.clone();
+        let alternate = self.fixture.chain_formats.get(&a.file);
+        let keys = if let Some(path) = alternate {
+            if a.op != "CHAIN" || a.special.is_some() || a.keys.len() != path.keys.len() {
+                return Err("alternate format requires full CHAIN key".into());
+            }
+            path.keys.clone()
+        } else {
+            file.keys.clone()
+        };
         let mut pos = file.position;
         if let Some(dest) = receiver {
             let Kind::Record(id) = &self.field(dest)?.0 else {
@@ -403,14 +521,25 @@ impl<'a> Machine<'a> {
                 v.clone(),
             )?;
         }
-        let len = self.db.files[k].order.len();
+        let source = self.fixture.read_views.get(k).unwrap_or(k);
+        let len = self
+            .db
+            .files
+            .get(source)
+            .ok_or("read view source not open")?
+            .order
+            .len();
         let op = a.op.as_str();
         let action = if matches!(op, "READP" | "READE") {
             "READ"
         } else {
             op
         };
-        if let Err(e) = self.permit(action, k).and_then(|_| self.permit(op, k)) {
+        if let Err(e) = self
+            .permit(action, k)
+            .and_then(|_| self.permit(op, k))
+            .and_then(|_| self.permit(op, &a.file))
+        {
             if !a.handle {
                 return Err(e);
             }
@@ -419,7 +548,22 @@ impl<'a> Machine<'a> {
             return Ok(());
         }
         let mut equal = false;
-        if matches!(a.special, Some(Search::Low)) {
+        if alternate.is_some() {
+            // The base file is sorted on its own key, not the alternate one.
+            for i in 0..len {
+                self.tick()?;
+                if compare(
+                    &self.row_key(k, &prefix, &keys, self.stored(source, i))?,
+                    &target,
+                )?
+                .is_eq()
+                {
+                    pos = i;
+                    equal = true;
+                    break;
+                }
+            }
+        } else if matches!(a.special, Some(Search::Low)) {
             pos = 0
         } else if matches!(a.special, Some(Search::High)) {
             pos = len
@@ -429,7 +573,7 @@ impl<'a> Machine<'a> {
                 self.tick()?;
                 let mid = lo + (hi - lo) / 2;
                 let cmp = compare(
-                    &self.row_key(k, &prefix, &keys, self.stored(k, mid))?,
+                    &self.row_key(k, &prefix, &keys, self.stored(source, mid))?,
                     &target,
                 )?;
                 if cmp.is_lt() || op == "SETGT" && cmp.is_eq() {
@@ -441,7 +585,7 @@ impl<'a> Machine<'a> {
             pos = lo;
             equal = pos < len
                 && compare(
-                    &self.row_key(k, &prefix, &keys, self.stored(k, pos))?,
+                    &self.row_key(k, &prefix, &keys, self.stored(source, pos))?,
                     &target,
                 )?
                 .is_eq();
@@ -467,7 +611,7 @@ impl<'a> Machine<'a> {
                 if pos < len
                     && (op == "READ"
                         || compare(
-                            &self.row_key(k, &prefix, &keys, self.stored(k, pos))?,
+                            &self.row_key(k, &prefix, &keys, self.stored(source, pos))?,
                             &target,
                         )?
                         .is_eq())
@@ -482,10 +626,10 @@ impl<'a> Machine<'a> {
         if let Some(i) = idx {
             let dest = receiver.map(|r| format!("{r}.")).unwrap_or(prefix);
             let mut row = Row::new();
-            for (col, raw) in self.stored(k, i) {
-                let value = self.db.files[k]
+            for (col, raw) in self.stored(source, i) {
+                let value = self.db.files[source]
                     .changes
-                    .get(&self.db.files[k].order[i])
+                    .get(&self.db.files[source].order[i])
                     .and_then(|v| v.get(col))
                     .unwrap_or(raw);
                 row.insert(
@@ -500,7 +644,9 @@ impl<'a> Machine<'a> {
             self.load(&row)?
         }
         let file = self.db.files.get_mut(k).unwrap();
-        file.position = pos;
+        if alternate.is_none() {
+            file.position = pos;
+        }
         if file.update && !a.no_lock && receiver.is_none() {
             file.current = idx
         }
@@ -568,6 +714,7 @@ impl<'a> Machine<'a> {
             file.position += 1
         }
         file.current = None;
+        self.shift_views(&k, lo, true);
         self.report.effects.push(Effect::Write {
             file: name.into(),
             row,
@@ -599,16 +746,7 @@ impl<'a> Machine<'a> {
             row.extend(changes.clone())
         }
         self.charge(name.len() + row.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>())?;
-        let file = self.db.files.get_mut(&k).unwrap();
-        self.remaining = self
-            .remaining
-            .checked_sub(file.order.len() - idx - 1)
-            .ok_or("step limit")?;
-        file.current = None;
-        file.order.remove(idx);
-        if file.position > idx {
-            file.position -= 1
-        }
+        self.remove_row(&k, idx)?;
         self.report.effects.push(Effect::Delete {
             file: name.into(),
             row,

@@ -1,9 +1,17 @@
 //! Deterministic host adapters. No system clock, network or database.
 use super::*;
 pub type Row = Map<String, String>;
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChainFormat {
+    pub file: String,
+    pub keys: Vec<String>,
+}
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Fixture {
+    pub read_views: Row,
+    pub chain_formats: Map<String, ChainFormat>,
     pub entry: Option<String>,
     pub workstations: Map<String, Workstation>,
     pub feedback: Map<String, Vec<Row>>,

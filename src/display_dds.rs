@@ -126,7 +126,18 @@ pub fn parse_display_dds(text: &str) -> Res<Workstation> {
         if !line[29..44].trim().is_empty() {
             return Err(bad());
         }
-        if keyword == "SFLCLR" && cond.len() == 2 && line[9..11] == *cond && def.clear.is_none() {
+        if keyword == "SFLNXTCHG"
+            && lists.contains(&current)
+            && cond.len() == 2
+            && line[9..11] == *cond
+            && def.next_changed.is_none()
+        {
+            def.next_changed = Some(cond.into());
+        } else if keyword == "SFLCLR"
+            && cond.len() == 2
+            && line[9..11] == *cond
+            && def.clear.is_none()
+        {
             def.clear = Some(cond.into());
         } else if !cond.is_empty() {
             return Err(bad());

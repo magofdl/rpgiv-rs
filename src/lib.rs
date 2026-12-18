@@ -26,7 +26,7 @@ pub use rpg3::{
 };
 mod host;
 mod screen;
-pub use screen::{ScreenFormat, ScreenInput, Workstation};
+pub use screen::{ConcurrentChange, ScreenFormat, ScreenInput, Workstation};
 mod query;
 mod sql;
 pub use files::{Access, FileSpec, Search};
