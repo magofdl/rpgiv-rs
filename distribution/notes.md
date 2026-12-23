@@ -1,16 +1,16 @@
-## Windows updater compatibility
+## Check RPG sources before compiling on IBM i
 
-SHA-256 verification now uses .NET directly, including when Windows PowerShell cannot load Get-FileHash. If an older Windows updater fails, run this release’s standalone update.ps1 on your portable installation.
+Run `rpgiv check sources --json --rpgppopt lvl2` to scan a directory of RPG units and their copies without executing them. See the [checker guide](https://github.com/magofdl/rpgiv-rs/blob/v0.1.5/docs/compile-checks.md) for catalog inputs, diagnostics and exit codes.
 
-## Free-form identifiers
+- Multi-row FETCH recognizes literal counts, host variables and qualified counts. SQL5011 reason 21 flags a missing destination array. DIM(%ELEM(...)) receives a conditional warning for reason 22. Check the target precompiler and the allocated capacity.
+- The scanner handles nested and labeled SQL blocks and distinguishes labels from host variables.
+- Two ordinary RPG statements on a line can trigger RNF5508. After an SQL terminator the checker instead reports `sql-trailing-code` under `incomplete`. The precompiler may omit the following assignment even when compilation succeeds. Put it on its own line.
 
-Use Ñ, ñ, #, @ and $ directly in free-form RPG names. Existing ASCII literal and fixed-column restrictions still apply.
+These are static checks. Confirm compilation, binding and runtime behavior on IBM i.
 
-## Portable updates and record images
+## Upgrade
 
-From v0.1.2 or earlier, verify the standalone updater against SHA256SUMS and run `sh update.sh` on Linux or macOS or `.\update.ps1` in Windows PowerShell with the portable executable on PATH. Future upgrades use `rpgiv update`. Check availability with `rpgiv update --check` or restore the last backup with `rpgiv update --rollback`.
-
-Packed fields use signed BCD storage. Review saved image expectations and binary report values before migration. Script a competing change during EXFMT and link compatible keyed read views to test confirmation and rejection paths.
+For a portable v0.1.4 installation run `rpgiv update`, then `rpgiv --version`. Use `rpgiv update --rollback` to restore the previous executable.
 
 ## Installation
 
