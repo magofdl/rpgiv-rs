@@ -36,6 +36,7 @@ pub(super) struct Expanded {
     pub unknown: Vec<(String, Position)>,
     pub problems: Vec<(String, Position)>,
     /// How each inclusion was requested, to model what the SQL precompiler sees.
+    pub relative_paths: Vec<(String, Position)>,
     pub requests: Vec<Option<Directive>>,
 }
 impl Expanded {
@@ -281,6 +282,11 @@ impl Expander<'_> {
                                 at,
                             ));
                         } else if let Some(copy) = (self.resolve)(name, file) {
+                            let path = name.trim_matches(['\'', '"']);
+                            if path.contains('/') && !path.starts_with('/') && !path.contains(',') {
+                                let position = self.out.position(at, if full { 1 } else { 7 });
+                                self.out.relative_paths.push((path.to_owned(), position));
+                            }
                             self.file(&copy.file, &copy.text, Some(at), Some(kind), depth + 1);
                         } else {
                             let position = self.out.position(at, 1);

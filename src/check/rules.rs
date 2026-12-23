@@ -37,6 +37,7 @@ pub(super) fn run(
     m: &Model,
     catalog: &Catalog,
     options: &Options,
+    target: &super::Target,
 ) -> (Vec<Finding>, Vec<Gap>) {
     let mut r = Rules {
         e,
@@ -111,6 +112,7 @@ pub(super) fn run(
     }
     r.preprocessor(options);
     r.finish();
+    r.environment(target);
     (r.findings, r.gaps)
 }
 
@@ -980,6 +982,73 @@ impl<'a> Rules<'a> {
         need
     }
 
+    fn environment(&mut self, target: &super::Target) {
+        let mut uncertain = Map::new();
+        for def in self
+            .m
+            .defs
+            .iter()
+            .flat_map(|d| std::iter::once(d).chain(&d.members))
+        {
+            if !def.name.contains(['@', '$', '#']) {
+                continue;
+            }
+            match target.ccsid {
+                Some(37) => (),
+                Some(273) if def.name.contains('@') => self.report(
+                    "target-ccsid",
+                    Some("RNF3301"),
+                    Certainty::Conditional,
+                    &def.tok,
+                    format!(
+                        "{} uses @ under TGTCCSID(273), risking RNF3301 or RNF0604.",
+                        def.name
+                    ),
+                    "Check listing severity. Compare TGTCCSID(37) with the same UTF-8 source."
+                        .into(),
+                    None,
+                ),
+                Some(273) => (),
+                _ => {
+                    uncertain.entry(&def.name).or_insert(&def.tok);
+                }
+            }
+        }
+        if let Some(first) = uncertain.values().min_by_key(|t| t.at) {
+            self.gaps.push(Gap::new(
+                "target-ccsid",
+                "RPG names contain @, $ or # and the target CCSID is unknown or unmodeled.".into(),
+                "Check the RPG listing and pass the effective --tgtccsid (37 or 273).",
+                uncertain.keys().map(|s| (*s).clone()).collect(),
+                Some(self.position(first)),
+            ));
+        }
+        if !self.m.calcs.iter().any(|c| c.sql) || target.matching_incdir == Some(true) {
+            return;
+        }
+        let action = "Inspect the inner RPG listing. If needed, pass INCDIR through CRTSQLRPGI COMPILEOPT('INCDIR(''/root'')') with your IFS root. Outer INCDIR alone may not reach RPG.";
+        for (path, at) in &self.e.relative_paths {
+            if target.matching_incdir == Some(false) {
+                self.findings.push(Finding {
+                    rule: "compile-incdir",
+                    ibm_message: Some("RNF0273"),
+                    certainty: Certainty::Conditional,
+                    message: format!("RPG may miss {path} without INCDIR (possible SQL9019)."),
+                    action: action.into(),
+                    at: at.clone(),
+                    declared_at: None,
+                });
+            } else {
+                self.gaps.push(Gap::new(
+                    "compile-incdir",
+                    format!("Resolved {path} locally, but the RPG compiler's INCDIR is unknown."),
+                    action,
+                    vec![path.clone()],
+                    Some(at.clone()),
+                ));
+            }
+        }
+    }
     fn finish(&mut self) {
         if !self.absent.is_empty() {
             let items = self

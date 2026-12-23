@@ -15,6 +15,21 @@ cargo run --locked -- check examples/check/after --catalog examples/check/catalo
 
 The first command exits with 1 and reports RNF3523, RNF7062, RNF0655 and SQL5011, each with its file, line and chain of copies. The second exits with 3. It finds no errors, but the SQL still needs the precompiler. `rpgiv run` on the same file only says that a member is missing.
 
+## Check the effective RPG compiler settings
+
+Use the settings from the RPG compiler listing. These examples assume the same local source tree and different native environments.
+
+```sh
+rpgiv check sources --rpgppopt lvl2 --tgtccsid 273 --compile-incdir none
+rpgiv check sources --rpgppopt lvl2 --tgtccsid 37 --compile-incdir matched
+```
+
+- `--tgtccsid` describes the target, independent of the source file encoding. For declarations containing `@`, CCSID 273 produces a conditional finding. A synthetic IBM i 7.5 test with UTF-8 source and `@amount` produced RNF3301 and RNF0604 at 273 and severity 00 at 37. Check listing severity even when the command returns zero. The test does not establish a failure for `$` or `#` at 273. With an omitted value, `*JOB` or an unmodeled CCSID, declarations containing any of these three characters produce an incomplete check. Supply the effective number when known. This rule does not transcode source or validate every character.
+- `--compile-incdir` describes the **inner RPG compiler** search path for SQL units. Use `none` for an empty list, or `matched` only after confirming that the roots cover all relative copies. Omit it for unknown or mixed coverage. Locally resolved relative slash paths in active `/COPY` and `/INCLUDE` directives then produce an incomplete check. An empty list produces a conditional RNF0273 finding because the working directory may still resolve a path. Absolute paths, library members and missing local copies are outside this rule.
+- Local `--include`, SQL preprocessor visibility and native RPG lookup are separate. In an IBM i 7.5 test, a unit in `sub/` copied `inc/test.rpgleinc` from the project root. With `RPGPPOPT(*LVL2)`, outer `INCDIR` alone left the RPG include list empty and produced RNF0273 and SQL9019. Passing the root through `COMPILEOPT('TGTCCSID(37) INCDIR(''/root'')')` resolved the copy. Substitute the actual IFS root and appropriate CCSID. See IBM's [CRTSQLRPGI reference](https://www.ibm.com/docs/en/i/7.5.0?topic=c-create-sql-ile-rpg-object).
+
+Rust callers can pass a `check::Target` to `check::check_with_target`. The existing `check::check` treats both settings as unknown. Conditional findings exit with 1 and can block a trial. Incomplete checks alone exit with 3. The general SQL precompiler check remains incomplete even when both settings are known.
+
 ## Run it before a local trial
 
 Put the trial command after `--`. The trial starts only when the check finds no errors.

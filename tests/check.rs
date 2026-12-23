@@ -782,3 +782,116 @@ fn digits_check_does_not_infer_errors_from_interpreter_support() {
         &[],
     );
 }
+
+#[test]
+fn target_ccsid_distinguishes_evidence_from_unknown_options() {
+    let tmp = Temp::new("ccsid");
+    tmp.write(
+        "src/test.rpgle",
+        "**free\r\ndcl-s @amount int(10) inz(12);\r\ndcl-s temp_@amount like(@amount);\r\ntemp_@amount = @amount;\r\n*inlr=*on;\r\nreturn;\r\n",
+    );
+    let dir = tmp.path("src");
+    let unknown = cli(&dir, &[], 3);
+    assert_eq!(
+        unknown["units"][0]["incomplete"][0]["check"],
+        "target-ccsid"
+    );
+    let risk = cli(&dir, &["--tgtccsid", "273"], 1);
+    assert_eq!(risk["static_check"]["errors"]["conditional"], 2);
+    assert_eq!(risk["static_check"]["errors"]["definite"], 0);
+    assert_eq!(risk["units"][0]["findings"][1]["line"], 3);
+    cli(&dir, &["--tgtccsid", "37"], 0);
+    cli(&dir, &["--tgtccsid", "*JOB"], 3);
+    cli(&dir, &["--tgtccsid", "0"], 2);
+    tmp.write(
+        "src/test.rpgle",
+        "**free\n// @ignored\ndcl-s $price int(10);\ndcl-s #code char(1) inz('@');\n",
+    );
+    cli(&dir, &["--tgtccsid", "273"], 0);
+    cli(&dir, &[], 3);
+}
+
+#[test]
+fn sql_local_resolution_does_not_prove_native_incdir() {
+    let tmp = Temp::new("incdir");
+    tmp.write("src/inc/defs.rpgleinc", "**free\ndcl-s @amount int(10);\n");
+    tmp.write(
+        "src/sub/test.sqlrpgle",
+        "**free\n/copy 'inc/defs.rpgleinc'\nexec sql set :@amount = 1;\n",
+    );
+    let dir = tmp.path("src");
+    let unknown = cli(&dir, &["--rpgppopt", "lvl2", "--tgtccsid", "37"], 3);
+    assert!(
+        unknown["units"][0]["incomplete"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["check"] == "compile-incdir")
+    );
+    let risk = cli(
+        &dir,
+        &[
+            "--rpgppopt",
+            "lvl2",
+            "--compile-incdir",
+            "none",
+            "--tgtccsid",
+            "273",
+        ],
+        1,
+    );
+    let findings = &risk["units"][0]["findings"];
+    assert_eq!(risk["static_check"]["errors"]["conditional"], 2);
+    assert_eq!(findings[0]["included_from"][0]["line"], 2);
+    assert_eq!(findings[1]["ibm_message"], "RNF0273");
+    assert_eq!(findings[1]["line"], 2);
+    let ok = cli(
+        &dir,
+        &[
+            "--rpgppopt",
+            "lvl2",
+            "--compile-incdir",
+            "matched",
+            "--tgtccsid",
+            "37",
+        ],
+        3,
+    );
+    assert_eq!(ok["static_check"]["incomplete"], 1);
+    assert_eq!(ok["units"][0]["incomplete"][0]["check"], "sql-precompiler");
+    cli(&dir, &["--compile-incdir", "maybe"], 2);
+}
+
+#[test]
+fn native_sql_copy_contrast_keeps_the_local_inputs_constant() {
+    let tmp = Temp::new("native-copy");
+    tmp.write("src/inc/test.rpgleinc", "**free\r\ndcl-s x int(10);\r\n");
+    tmp.write("src/sub/read.sqlrpgle", "**free\r\n/copy 'inc/test.rpgleinc'\r\nexec sql values 7 into :x;\r\n*inlr=*on;\r\nreturn;\r\n");
+    let dir = tmp.path("src");
+    for (roots, code) in [("none", 1), ("matched", 3)] {
+        let report = cli(
+            &dir,
+            &[
+                "--rpgppopt",
+                "lvl2",
+                "--tgtccsid",
+                "37",
+                "--compile-incdir",
+                roots,
+            ],
+            code,
+        );
+        let unit = &report["units"][0];
+        assert_eq!(unit["copies"], json!(["inc/test.rpgleinc"]));
+        assert_eq!(unit["interpreter"], "supported");
+        assert_eq!(
+            unit["findings"].as_array().unwrap().len(),
+            usize::from(code == 1)
+        );
+    }
+    tmp.write(
+        "src/sub/read.sqlrpgle",
+        "**free\n/copy 'inc/test.rpgleinc'\nx = 7;\n",
+    );
+    cli(&dir, &["--compile-incdir", "none"], 0);
+}

@@ -1,5 +1,7 @@
 //! `rpgiv check`: examine every unit of a directory, then optionally launch the local trial.
-use rpgiv_rs::check::{Catalog, Certainty, Copy, Options, Preprocessor, Unit, check};
+use rpgiv_rs::check::{
+    Catalog, Certainty, Copy, Options, Preprocessor, Target, Unit, check_with_target,
+};
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
@@ -17,6 +19,8 @@ Check complete RPG units and their copies before compiling on IBM i. Nothing in 
   --catalog DIR        External descriptions: NAME.pf, NAME.lf, NAME.dds or *.json. Repeatable.
   --define NAME        Condition defined by the compile command. Repeatable.
   --rpgppopt VALUE     none, lvl1 or lvl2, as passed to CRTSQLRPGI.
+  --tgtccsid VALUE     Effective RPG CCSID (37, 273, or *JOB if unknown).
+  --compile-incdir V   RPG compiler search roots for relative SQL unit copies: matched or none.
   --report FILE        Write the JSON report to a new file.
   --json               Print the JSON report instead of the summary.
   --run-anyway         Run PROGRAM even when the check finds errors.
@@ -36,6 +40,7 @@ struct Arguments {
     members: BTreeMap<String, PathBuf>,
     catalogs: Vec<PathBuf>,
     options: Options,
+    target: Target,
     report: Option<PathBuf>,
     json: bool,
     anyway: bool,
@@ -61,6 +66,26 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
                 let pair = value()?;
                 let (name, path) = pair.split_once('=').ok_or("--member needs NAME=PATH")?;
                 out.members.insert(operand(name), path.into());
+            }
+            "--tgtccsid" => {
+                let v = value()?;
+                out.target.ccsid = if v.eq_ignore_ascii_case("*JOB") {
+                    None
+                } else {
+                    Some(
+                        v.parse::<u16>()
+                            .ok()
+                            .filter(|n| *n != 0)
+                            .ok_or("--tgtccsid needs a positive CCSID or *JOB")?,
+                    )
+                };
+            }
+            "--compile-incdir" => {
+                out.target.matching_incdir = Some(match value()?.to_ascii_lowercase().as_str() {
+                    "matched" => true,
+                    "none" => false,
+                    _ => return Err("--compile-incdir must be matched or none".into()),
+                });
             }
             "--rpgppopt" => {
                 out.options.preprocessor = Some(
@@ -257,12 +282,13 @@ fn units(a: &Arguments, library: &Library) -> Result<Vec<Unit>, String> {
     let catalog = catalog(&a.catalogs)?;
     let resolve = |name: &str, from: &str| library.resolve(name, from);
     let inspect = |path: &Path| -> Result<Unit, String> {
-        let unit = check(
+        let unit = check_with_target(
             &shown(&a.root, path),
             &read(path)?,
             &resolve,
             &catalog,
             &a.options,
+            &a.target,
         );
         library.failed.borrow_mut().take().map_or(Ok(unit), Err)
     };

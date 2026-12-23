@@ -84,6 +84,14 @@ pub struct Options {
     pub defined: Vec<String>,
     pub preprocessor: Option<Preprocessor>,
 }
+/// Effective RPG compiler settings, independent of the local copy resolver.
+#[derive(Default)]
+pub struct Target {
+    /// None means unknown, including *JOB without an effective CCSID.
+    pub ccsid: Option<u16>,
+    /// Whether the RPG compiler has the matching search roots for relative IFS paths.
+    pub matching_incdir: Option<bool>,
+}
 #[derive(Debug, Serialize)]
 pub struct Unit {
     pub source: String,
@@ -104,9 +112,21 @@ pub fn check(
     catalog: &Catalog,
     options: &Options,
 ) -> Unit {
+    check_with_target(file, text, resolve, catalog, options, &Target::default())
+}
+
+/// Check with known native settings. No native command is run.
+pub fn check_with_target(
+    file: &str,
+    text: &str,
+    resolve: &Resolver,
+    catalog: &Catalog,
+    options: &Options,
+    target: &Target,
+) -> Unit {
     let expanded = expand::expand(file, text, &options.defined, resolve);
     let model = model::build(&expanded);
-    let (mut findings, mut incomplete) = rules::run(&expanded, &model, catalog, options);
+    let (mut findings, mut incomplete) = rules::run(&expanded, &model, catalog, options, target);
     for (message, at) in &expanded.problems {
         findings.push(Finding {
             rule: "directive",
