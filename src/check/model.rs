@@ -72,6 +72,8 @@ pub(super) struct Calc {
 pub(super) struct Model {
     pub defs: Vec<Def>,
     pub calcs: Vec<Calc>,
+    /// Opening parentheses on the parameterless DCL-PROC EXPORT keyword.
+    pub procedure_export_args: Vec<Tok>,
     /// Structural errors: description and position.
     pub problems: Vec<(String, Position)>,
     /// First token after the end of an ordinary free-form RPG statement on its line.
@@ -525,6 +527,16 @@ impl Builder<'_> {
         match op {
             "DCL-PROC" => {
                 let name = toks.get(1).map_or("", |t| t.text.as_str());
+                let mut depth = 0usize;
+                for pair in toks.get(2..).unwrap_or_default().windows(2) {
+                    if pair[0].is("(") {
+                        depth += 1;
+                    } else if pair[0].is(")") {
+                        depth = depth.saturating_sub(1);
+                    } else if depth == 0 && pair[0].is("EXPORT") && pair[1].is("(") {
+                        self.m.procedure_export_args.push(pair[1].clone());
+                    }
+                }
                 self.begin_proc(name, first.at);
             }
             "END-PROC" => {

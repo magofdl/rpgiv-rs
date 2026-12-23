@@ -1783,3 +1783,52 @@ fn nullable_sum_is_a_runtime_risk_only_for_unprotected_targets() {
         }
     }
 }
+
+#[test]
+fn procedure_export_rejects_arguments_but_allows_extproc_on_the_prototype() {
+    let tmp = Temp::new("procedure-export");
+    let root = tmp.path("src");
+    let src = "**free
+ctl-opt nomain;
+dcl-proc nombre export(*dclcase);
+ dcl-pi *n;
+ end-pi;
+ return;
+end-proc;";
+    tmp.write("src/demo.rpgle", src);
+    let r = cli(&root, &[], 1);
+    let issues = r["units"][0]["findings"].as_array().unwrap();
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0]["ibm_message"], "RNF1507");
+    assert_eq!(issues[0]["certainty"], "definite");
+    assert_eq!(issues[0]["line"], 3);
+    assert_eq!(issues[0]["column"], 23);
+    let plain = src.replace("export(*dclcase)", "export");
+    tmp.write("src/demo.rpgle", &plain);
+    cli(&root, &[], 0);
+    for external in ["'nombre'", "*dclcase"] {
+        tmp.write(
+            "src/demo.rpgle",
+            plain.replace(
+                "dcl-proc",
+                &format!("dcl-pr nombre extproc({external});\nend-pr;\ndcl-proc"),
+            ),
+        );
+        cli(&root, &[], 0);
+    }
+    free(
+        "ctl-opt nomain;\ndcl-s item char(1) export(*dclcase);\ndcl-proc demo export; // export(*dclcase)\ndsply 'export(*dclcase)';\nend-proc;",
+        &[],
+    );
+    let u = unit_with(
+        "**free\nctl-opt nomain;\n/copy helper",
+        &[(
+            "helper",
+            "**free\ndcl-proc demo ExPoRt\n  ('alias');\nend-proc;",
+        )],
+        "{}",
+        &Options::default(),
+    );
+    assert_eq!(found(&u), [("procedure-export-argument", 3)]);
+    assert_eq!(u.findings[0].at.included_from[0].line, 3);
+}

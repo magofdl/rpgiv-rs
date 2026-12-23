@@ -145,6 +145,7 @@ These checks cover free-form operations. They do not infer date widths from DDS 
 
 | Rule | IBM message | Condition |
 | --- | --- | --- |
+| `procedure-export-argument` | RNF1507 | The [free-form procedure statement](https://www.ibm.com/docs/en/i/7.5.0?topic=specifications-free-form-procedure-statement) accepts plain `EXPORT`. Use `DCL-PR nombre EXTPROC('nombre')` for an explicit external name or `EXTPROC(*DCLCASE)` for declared case. [Data definitions](https://www.ibm.com/docs/en/i/7.5.0?topic=keywords-exportexternal-name) have a separate EXPORT syntax. |
 | `invalid-rpg-digits` | RNF0604 | IBM i 7.5 rejected `%DIGITS` in an RPG expression. For a six-digit nonnegative integer, `%editc(%dec(total:6:0):'X')` compiled in the synthetic comparison. Verify formatting for your data. |
 | `external-name-case` | RNF3523, RNF2120 | A literal in `EXTNAME` or `EXTDESC` contains lowercase letters |
 | `external-name-constant` | RNF0202 | A free-form external name is neither a literal nor a named constant |
@@ -209,6 +210,8 @@ In a synthetic IBM i 7.5 comparison, both layouts compiled with severity 00. In 
 With either `FOR :qty ROWS` or `FOR :bounds.lim ROWS`, an undimensioned destination DS produced SQL5011 reason 21 at severity 30. The corresponding `DIM(9)` cases compiled with severity 00.
 
 The scanner does not validate SQL label matching or the full SQL PL grammar.
+
+The checker reports one RNF1507 location at the opening parenthesis of each invalid procedure EXPORT. The synthetic IBM i 7.5 listing for `EXPORT(*DCLCASE)` contained two severity 20 messages for that one error. The rule does not verify binder symbols or case-sensitive linkage.
 
 The `%DIGITS` check matches an RPG token outside comments, literals and embedded SQL. It does not infer compiler errors from unsupported interpreter functions. The synthetic IBM i 7.5 listings showed RNF0604 at severity 20 and a secondary severity 30 diagnostic, RNF7416 for direct assignment or RNF7421 for concatenation. The checker reports the common token error only. In the direct assignment check, both native commands returned zero. The listing showed maximum severity 30 with `%DIGITS` and 00 with `%EDITC`. Inspect the listing even when the command succeeds.
 

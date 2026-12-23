@@ -120,6 +120,18 @@ pub(super) fn run(
             None,
         );
     }
+    // ILE RPG Reference, Free-Form Procedure Statement. Data EXPORT has different syntax.
+    for paren in &m.procedure_export_args {
+        r.report(
+            "procedure-export-argument",
+            Some("RNF1507"),
+            Certainty::Definite,
+            paren,
+            "EXPORT takes no argument on DCL-PROC.".into(),
+            "Use plain EXPORT. Specify the external name or *DCLCASE on EXTPROC in the matching prototype.".into(),
+            None,
+        );
+    }
     for (message, at) in &m.problems {
         r.findings.push(Finding {
             rule: "structure",
