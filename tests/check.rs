@@ -54,7 +54,7 @@ fn templates_are_valid_in_definitions() {
         "dcl-s num char(%len(tName)) dim(%elem(tList));",
         "dcl-ds row likeds(tSku) inz(*likeds);",
         "dcl-s name like(tName);",
-        "dcl-enum sizes; sku %size(tSku); end-enum;",
+        "dcl-enum sizes;\nsku %size(tSku);\nend-enum;",
         "dcl-s num int(10);\nnum = %size(tSku) + %elem(tList);",
     ] {
         free(&format!("{TEMPLATES}{line}"), &[]);
@@ -517,4 +517,112 @@ fn reports_are_never_overwritten() {
     );
     cli(&root, &["--unknown"], 2);
     cli(&tmp.path("absent"), &[], 2);
+}
+
+#[test]
+fn fetch_with_a_host_count_checks_the_destination() {
+    let prolog = "dcl-s qty int(10);\ndcl-ds res qualified;\namount int(10);\nend-ds;\n";
+    for count in [":qty", "99"] {
+        let stmt = format!("exec sql fetch next from colors for {count} rows into :res;");
+        let result = free(&format!("{prolog}{stmt}"), &[("host-structure-array", 6)]);
+        let issue = &result.findings[0];
+        assert_eq!(issue.ibm_message, Some("SQL5011"));
+        assert_eq!(issue.certainty, Certainty::Definite);
+        assert!(issue.message.contains("reason 21"));
+        assert_eq!(issue.declared_at.as_ref().unwrap().line, 3);
+    }
+    free(
+        &format!("{prolog}exec sql select shade into :res from colors fetch first 1 row only;"),
+        &[],
+    );
+}
+
+#[test]
+fn fetch_with_elem_dimension_reports_the_original_copy() {
+    let decl = "**free\ndcl-ds t qualified dim(99) template;\n key int(10);\nend-ds;\ndcl-s p pointer;\ndcl-ds target likeds(t) dim(%elem(t)) based(p);\n";
+    let run = |source: &str| unit_with(source, &[("defs", decl)], "{}", &Options::default());
+    let head = "**free\n/copy defs\ndcl-s qty int(10);\n";
+    for count in [":qty", "99"] {
+        let result = run(&format!(
+            "{head}exec sql fetch next from c for {count} rows into :target;"
+        ));
+        assert_eq!(found(&result), [("host-array-elem-dimension", 4)]);
+        let issue = &result.findings[0];
+        assert_eq!(issue.ibm_message, Some("SQL5011"));
+        assert_eq!(issue.certainty, Certainty::Conditional);
+        assert!(issue.message.contains("reason 22"));
+        let at = issue.declared_at.as_ref().unwrap();
+        assert_eq!(at.file, "defs");
+        assert_eq!(at.line, 6);
+        assert_eq!(at.included_from[0].line, 2);
+    }
+    assert!(found(&run(&format!("{head}exec sql values 3 into :qty;"))).is_empty());
+}
+
+#[test]
+fn fetch_does_not_confuse_other_dimensions_or_local_shadows() {
+    let head = "dcl-c lim 99;\ndcl-s qty int(10);\ndcl-ds t qualified dim(lim) template;\n  shade char(2);\nend-ds;\n";
+    let fetch = "exec sql fetch next from c for :qty rows into :buf;";
+    for dimension in ["lim", "99"] {
+        for count in [":qty", "99"] {
+            let stmt = fetch.replace(":qty", count);
+            free(
+                &format!("{head}dcl-ds buf likeds(t) dim({dimension});\n{stmt}"),
+                &[],
+            );
+        }
+    }
+    free(
+        &format!(
+            "{head}dcl-ds buf likeds(t) dim(%elem(t));\ndcl-proc local;\ndcl-ds buf likeds(t) dim(99);\n{fetch}\nend-proc;"
+        ),
+        &[],
+    );
+    free(
+        &format!("{head}dcl-ds buf likeds(t) dim(%elem(t));\nqty = %elem(buf);"),
+        &[],
+    );
+}
+
+#[test]
+fn second_statement_is_not_silently_accepted() {
+    let result = free(
+        "dcl-s n int(10);\nn = 2; n = 3;",
+        &[("trailing-statement", 3)],
+    );
+    assert_eq!(result.findings[0].ibm_message, Some("RNF5508"));
+    assert_eq!(result.findings[0].at.column, 8);
+    assert_eq!(result.findings[0].certainty, Certainty::Conditional);
+    free(
+        "dcl-s s char(5);\ns = 'a;b'; // allowed ; comment\nexec sql values 'a;b' into :s;",
+        &[],
+    );
+}
+
+#[test]
+fn compound_sql_delimiters_are_not_rpg_statements() {
+    free(
+        "exec sql create procedure paint() language sql begin
+       values 1;
+       values 2; values 3;
+       end;
+       dsply 'ok';",
+        &[],
+    );
+    free(
+        "exec sql begin atomic
+      values 'a;b'; values 2;
+      begin atomic values 3; values 4; end;
+      values 5; /* ; */ values 6;
+    end;
+    dsply 'done'; // ;",
+        &[],
+    );
+    free(
+        "exec sql begin declare section;
+    dcl-s qty int(10);
+    exec sql end declare section;
+    qty=1; qty=2;",
+        &[("trailing-statement", 5)],
+    );
 }

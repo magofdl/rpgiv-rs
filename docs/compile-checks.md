@@ -78,7 +78,9 @@ A pipeline should stop on 1, 2 and 4. Treat 3 as a list of inputs to supply or p
 | `undefined-reference` | | `LIKE`, `LIKEDS`, `LIKEREC` or `LIKEFILE` names something not declared |
 | `template-host-variable`, `undefined-host-variable` | SQL0312 | An SQL host variable is a template or is not declared |
 | `sql-preprocessor` | SQL0312 | The given `RPGPPOPT` hides the copy that declares a host variable |
-| `host-structure-array` | SQL5011 | A multiple-row `FETCH` targets a structure without `DIM` or `OCCURS` |
+| `host-structure-array` | SQL5011 | A multiple-row `FETCH` (literal count or host count) targets a structure without `DIM` or `OCCURS` (reason 21). Both FETCH rules point to the use and the declaration. |
+| `host-array-elem-dimension` | SQL5011 | A multi-row fetch uses an array with `DIM(%ELEM(...))`. Conditional, observed as reason 22 in IBM i 7.5. Check the actual storage capacity and use a literal or an earlier numeric constant. |
+| `trailing-statement` | RNF5508 | Extra tokens follow a free-form RPG statement on the same line. Conditional, observed on IBM i 7.5. |
 | `structure`, `directive` | | Unbalanced blocks, procedures, structures, literals or `/IF` groups |
 
 An empty message column means that no public source confirmed the identifier.
@@ -94,7 +96,7 @@ An empty message column means that no public source confirmed the identifier.
 
 - The scanner covers `**FREE`, column-limited free form, and F, D, P and C specifications. I and O specifications are only reported as not analyzed.
 - It does not check types, expressions, prototypes, parameter lists, most keywords, SQL syntax or binding.
-- It has not been compared with an IBM i compiler. Message numbers come from public documentation and listings. The compiler may report another number or several messages for one cause. Do not match reports by counting messages.
+- Selected synthetic programs were checked against IBM i 7.5. Other message numbers come from documentation and listings. The scanner cannot establish a successful native build. The compiler may report another number or several messages for one cause. Do not match reports by counting messages.
 - `external-name-case` assumes objects with ordinary uppercase names. Put an extended name in double quotes inside the literal.
 
 ## Sources

@@ -72,6 +72,8 @@ pub(super) struct Model {
     pub calcs: Vec<Calc>,
     /// Structural errors: description and position.
     pub problems: Vec<(String, Position)>,
+    /// First token after the end of an ordinary free-form RPG statement on its line.
+    pub trailing: Vec<Tok>,
     /// First input or output specification. Their columns are not analyzed.
     pub io_specs: Option<Position>,
 }
@@ -116,10 +118,33 @@ struct Lexer {
     name: Option<Tok>,
     /// Inside an SQL `/* */` comment, which may span lines.
     comment: bool,
+    sql_depth: usize,
+    sql_part: usize,
 }
 impl Lexer {
     fn in_sql(&self) -> bool {
         self.out.len() >= 2 && self.out[0].is("EXEC") && self.out[1].is("SQL")
+    }
+    // Keep a compound SQL statement together across lines. Only a standalone
+    // END closes a block, so CASE ... END and END IF do not end the SQL unit.
+    fn inner_sql_separator(&mut self) -> bool {
+        let part = &self.out[self.sql_part.max(2)..];
+        if let [first, rest @ ..] = part {
+            let starts_block = first.is("BEGIN")
+                && !matches!(rest, [a,b] if a.is("DECLARE") && b.is("SECTION"))
+                && !matches!(rest, [a] if a.is("WORK") || a.is("TRANSACTION"));
+            if starts_block || (first.is("CREATE") && rest.iter().any(|t| t.is("BEGIN"))) {
+                self.sql_depth += 1;
+            } else if first.is("END") && rest.is_empty() {
+                self.sql_depth = self.sql_depth.saturating_sub(1);
+            }
+        }
+        self.sql_part = if self.sql_depth == 0 {
+            0
+        } else {
+            self.out.len()
+        };
+        self.sql_depth != 0
     }
     /// Append one line. Returns an error when a literal has no closing quote.
     fn line(&mut self, text: &[char], at: (usize, usize), offset: usize) -> Result<(), usize> {
@@ -142,6 +167,10 @@ impl Lexer {
             if self.in_sql() && c == '/' && next == Some('*') {
                 self.comment = true;
                 i += 2;
+                continue;
+            }
+            if c == ';' && self.in_sql() && self.inner_sql_separator() {
+                i += 1;
                 continue;
             }
             let start = i;
@@ -688,6 +717,14 @@ pub(super) fn build(e: &Expanded) -> Model {
             };
             if let Err(column) = lexer.line(&chars[from..to], line.at, from) {
                 b.problem("Literal has no closing quote.".into(), line.at, column);
+            }
+            // The lexer already filtered comments and quoted semicolons. SQL can
+            // contain compound statements with its own semicolon delimiters.
+            if !lexer.in_sql()
+                && let Some(end) = lexer.out.iter().position(|t| t.is(";"))
+                && let Some(extra) = lexer.out.get(end + 1)
+            {
+                b.m.trailing.push(extra.clone());
             }
             while let Some(end) = lexer.out.iter().position(|t| t.is(";")) {
                 let rest = lexer.out.split_off(end + 1);

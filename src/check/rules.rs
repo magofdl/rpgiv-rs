@@ -64,6 +64,17 @@ pub(super) fn run(
             }
         }
     }
+    for extra in &m.trailing {
+        r.report(
+            "trailing-statement",
+            Some("RNF5508"),
+            Certainty::Conditional,
+            extra,
+            "Another token follows a free-form RPG statement on the same line.".into(),
+            "Place the next statement on its own line and check the target compiler.".into(),
+            None,
+        );
+    }
     for (message, at) in &m.problems {
         r.findings.push(Finding {
             rule: "structure",
@@ -767,10 +778,21 @@ impl<'a> Rules<'a> {
             }
             return;
         }
-        let blocked = toks
-            .windows(3)
-            .any(|w| w[0].is("FOR") && (w[2].is("ROWS") || w[2].is("ROW")))
-            && toks.iter().any(|t| t.is("FETCH"));
+        // A host count is two tokens (: and the name). Never infer an
+        // array requirement from FETCH FIRST in a SELECT statement.
+        let blocked = toks.get(2).is_some_and(|t| t.is("FETCH"))
+            && toks.iter().enumerate().any(|(i, tok)| {
+                tok.is("FOR")
+                    && match &toks[i + 1..] {
+                        [colon, host, row, ..] if colon.is(":") && host.kind == Kind::Word => {
+                            row.is("ROWS") || row.is("ROW")
+                        }
+                        [count, row, ..] if count.kind == Kind::Number => {
+                            row.is("ROWS") || row.is("ROW")
+                        }
+                        _ => false,
+                    }
+            });
         for host in hosts(calc) {
             let Some(name) = self.lookup(calc.scope, &host.text) else {
                 if !host.text.starts_with("SQL") {
@@ -792,22 +814,39 @@ impl<'a> Rules<'a> {
         }
         let into = toks.windows(3).find(|w| w[0].is("INTO") && w[1].is(":"));
         if let Some(target) = into.map(|w| &w[2]).filter(|_| blocked) {
-            let array = self
+            let Some(def) = self
                 .m
                 .defs
                 .iter()
                 .filter(|d| d.name == target.text && (d.scope.is_none() || d.scope == calc.scope))
                 .max_by_key(|d| d.scope.is_some())
-                .map(|d| d.kind == Type::Ds && (d.has("DIM") || d.has("OCCURS")));
-            if array == Some(false) {
+            else {
+                return;
+            };
+            if def.kind != Type::Ds || !(def.has("DIM") || def.has("OCCURS")) {
                 self.report(
                     "host-structure-array",
                     Some("SQL5011"),
                     Certainty::Definite,
                     target,
-                    format!("A multiple-row FETCH needs a data structure with DIM or OCCURS, and {} has neither.", target.text),
+                    format!("A multiple-row FETCH requires a data structure array. {} is not a DS with DIM or OCCURS (reason 21).", target.text),
                     "Declare the target as a data structure array with at least that many rows.".into(),
-                    None,
+                    Some(def.tok.at),
+                );
+            } else if def
+                .key("DIM")
+                .is_some_and(|dim| dim.args.iter().any(|t| t.is("%ELEM")))
+            {
+                // In ILE RPG this is a valid dimension. The IBM i 7.5 SQL
+                // precompiler rejected it with SQL5011 reason 22 in a blocked FETCH.
+                self.report(
+                    "host-array-elem-dimension",
+                    Some("SQL5011"),
+                    Certainty::Conditional,
+                    target,
+                    format!("The SQL precompiler may not resolve DIM(%ELEM(...)) on {} for a multiple-row FETCH (reason 22).", target.text),
+                    "Verify the allocated capacity. Use the same literal or an earlier numeric constant for both dimensions and recompile with CRTSQLRPGI.".into(),
+                    Some(def.tok.at),
                 );
             }
         }
