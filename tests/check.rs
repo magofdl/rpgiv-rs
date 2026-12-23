@@ -1395,3 +1395,86 @@ chain (1) items;",
     );
     assert!(u.warnings.iter().all(|w| w.declared_at.line == 3));
 }
+
+#[test]
+fn no_lock_warning_distinguishes_output_from_update() {
+    let tmp = Temp::new("no-lock-output");
+    tmp.write("catalog/files.json", r#"{"TFILE":{"TREC":["ID"]}}"#);
+    let dir = tmp.path("src");
+    let catalog = tmp.path("catalog");
+    for (usage, count) in [
+        ("*input:*output", 3),
+        ("*update:*output", 0),
+        ("*update", 0),
+    ] {
+        tmp.write(
+            "src/test.rpgle",
+            format!(
+                "**free
+dcl-f tfile keyed usage({usage});
+chain(n) (1) tfile;
+read(n) tfile;
+reade(n) (1) tfile;
+*inlr=*on;"
+            ),
+        );
+        let report = cli(&dir, &["--catalog", &catalog], 0);
+        assert_eq!(report["static_check"]["warnings"], count, "{usage}");
+        for w in report["units"][0]["warnings"].as_array().unwrap() {
+            assert_eq!(w["ibm_message"], "RNF5277");
+            assert_eq!(w["severity"], 10);
+        }
+    }
+}
+
+#[test]
+fn test_date_warning_follows_based_like_across_copies() {
+    let src = "**free
+ctl-opt nomain;
+/copy shape
+/copy vars
+dcl-proc proc1 export;
+dcl-s f zoned(6:0);
+test(de) *ymd v;
+test(de) *ymd f;
+exec sql values 1 into :v;
+end-proc;";
+    let shape = "**free\ndcl-ds t inz template;\nf zoned(8:0) pos(1);\nend-ds;";
+    let vars = "**free\ndcl-s p pointer;\ndcl-s v like(f) based(p);";
+    let run = |shape: &str, vars: &str| {
+        unit_with(
+            src,
+            &[("shape", shape), ("vars", vars)],
+            "{}",
+            &Options {
+                preprocessor: Some(Preprocessor::Level2),
+                ..Options::default()
+            },
+        )
+    };
+    let u = run(shape, vars);
+    assert_eq!(found(&u), []);
+    assert_eq!(gaps(&u), ["sql-precompiler"]);
+    assert_eq!(u.warnings.len(), 1);
+    let w = &u.warnings[0];
+    assert_eq!((w.ibm_message, w.severity, w.at.line), ("RNF5287", 10, 7));
+    assert_eq!(
+        (w.declared_at.file.as_str(), w.declared_at.line),
+        ("vars", 3)
+    );
+    assert!(run(&shape.replace("8:0", "6:0"), vars).warnings.is_empty());
+    assert!(
+        run(shape, &vars.replace("like(f)", "like(v)"))
+            .warnings
+            .is_empty()
+    );
+    assert_eq!(
+        run(
+            shape,
+            &vars.replace("dcl-s v like(f)", "dcl-s mid like(f);\ndcl-s v like(mid)")
+        )
+        .warnings
+        .len(),
+        1
+    );
+}

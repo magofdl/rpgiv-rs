@@ -37,6 +37,7 @@ pub(super) fn collect(e: &Expanded, model: &Model) -> Vec<Warning> {
             .or_else(|| defs.get(&(None, name)))
             .copied()
     };
+    let mut widths = BTreeMap::new();
     let mut out = vec![];
     for calc in model.calcs.iter().filter(|c| !c.sql) {
         let Some(op) = operation(&calc.toks) else {
@@ -53,7 +54,9 @@ pub(super) fn collect(e: &Expanded, model: &Model) -> Vec<Warning> {
             let Some(d) = lookup(calc.scope, &field.text) else {
                 continue;
             };
-            let Some(width) = date_width(d) else { continue };
+            let Some(width) = date_width(d, &lookup, &mut widths) else {
+                continue;
+            };
             if !format.is("*YMD") || field.kind != Kind::Word || width <= 6 {
                 continue;
             }
@@ -85,7 +88,7 @@ pub(super) fn collect(e: &Expanded, model: &Model) -> Vec<Warning> {
             } else {
                 d
             };
-            if !input_only(source) || d.has("TEMPLATE") {
+            if !reads_without_update(source) || d.has("TEMPLATE") {
                 continue;
             }
             out.push(Warning {
@@ -94,24 +97,62 @@ pub(super) fn collect(e: &Expanded, model: &Model) -> Vec<Warning> {
                 severity: 10,
                 at,
                 declared_at: e.position(d.tok.at, d.tok.column),
-                message: format!("{op} uses extender N on input-only file {}.", file.text),
-                action: "Remove N for input-only files. Preserve other extenders.",
+                message: format!(
+                    "{op} uses extender N on {} without update access.",
+                    file.text
+                ),
+                action: "Remove N when reading without update access. Preserve other extenders.",
             });
         }
     }
     out
 }
 
-fn input_only(d: &Def) -> bool {
+fn reads_without_update(d: &Def) -> bool {
     if d.kind != Type::File || d.fixed || d.has("LIKEFILE") || d.has("PRINTER") || d.has("WORKSTN")
     {
         return false;
     }
-    d.key("USAGE")
-        .is_none_or(|k| matches!(k.args.as_slice(),[input] if input.is("*INPUT")))
+    d.key("USAGE").is_none_or(|key| {
+        key.args.iter().any(|arg| arg.is("*INPUT")) && !key.args.iter().any(|arg| arg.is("*UPDATE"))
+    })
 }
 
-fn date_width(d: &Def) -> Option<usize> {
+// Cache by declaration, since a procedure can shadow a global field. Mark
+// each declaration unresolved before following LIKE to stop cyclic chains.
+type Widths = BTreeMap<((usize, usize), usize), Option<usize>>;
+
+fn date_width<'a>(
+    mut d: &'a Def,
+    lookup: &impl Fn(Option<usize>, &str) -> Option<&'a Def>,
+    widths: &mut Widths,
+) -> Option<usize> {
+    let mut path = Vec::new();
+    let width = loop {
+        let id = (d.tok.at, d.tok.column);
+        if let Some(width) = widths.get(&id) {
+            break *width;
+        }
+        widths.insert(id, None);
+        path.push(id);
+        let Some(like) = d.key("LIKE") else {
+            break literal_width(d);
+        };
+        let [target] = like.args.as_slice() else {
+            return None;
+        };
+        if d.kind != Type::Field || target.kind != Kind::Word {
+            return None;
+        }
+        d = lookup(d.scope, &target.text)?;
+    };
+    for id in path {
+        widths.insert(id, width);
+    }
+    width
+}
+
+fn literal_width(d: &Def) -> Option<usize> {
     if d.kind != Type::Field {
         return None;
     }
