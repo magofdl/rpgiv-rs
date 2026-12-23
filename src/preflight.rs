@@ -353,9 +353,10 @@ fn trial(a: &Arguments, errors: usize) -> Result<Value, String> {
 fn summary(units: &[Unit], report: &Value) {
     for unit in units {
         println!(
-            "{}: {} errors, {} incomplete",
+            "{}: {} errors, {} warnings, {} incomplete",
             unit.source,
             unit.findings.len(),
+            unit.warnings.len(),
             unit.incomplete.len()
         );
         let mut groups: BTreeMap<&str, Vec<_>> = BTreeMap::new();
@@ -387,6 +388,13 @@ fn summary(units: &[Unit], report: &Value) {
                 );
             }
             println!("    Action: {}", group[0].action);
+        }
+        for w in &unit.warnings {
+            println!(
+                "  WARNING {}:{}:{} [{}, {}, severity {}] {}",
+                w.at.file, w.at.line, w.at.column, w.rule, w.ibm_message, w.severity, w.message
+            );
+            println!("    Action: {}", w.action);
         }
         for g in &unit.incomplete {
             println!("  INCOMPLETE [{}] {} {}", g.check, g.reason, g.action);
@@ -461,6 +469,7 @@ pub fn execute(args: &[String]) -> Result<u8, String> {
             "status": status,
             "units": units.len(),
             "errors": {"definite": definite, "conditional": conditional, "locations": locations},
+            "warnings": units.iter().map(|u| u.warnings.len()).sum::<usize>(),
             "incomplete": incomplete,
         },
         "units": units,

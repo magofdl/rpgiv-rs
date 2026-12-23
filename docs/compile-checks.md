@@ -82,6 +82,7 @@ A pipeline should stop on 1, 2 and 4. Treat 3 as a list of inputs to supply or p
 | --- | --- |
 | `static_check` | `status` is `clean`, `incomplete` or `errors`. `errors.locations` counts each source position once, even when several units copy it. |
 | `units[].findings` | Rule, expected IBM message, certainty, action, `file`, `line`, `column` and `included_from` |
+| `units[].warnings` | Nonblocking diagnostics with IBM message, severity, operation location, declaration and suggested action. `static_check.warnings` counts all occurrences. |
 | `units[].incomplete` | What was not checked, why, and what to supply |
 | `units[].interpreter` | Whether the local interpreter can load the unit. It is not a compile result. |
 | `trial` | `status` is `not_requested`, `not_run`, `not_started`, `passed` or `failed`. |
@@ -90,6 +91,15 @@ A pipeline should stop on 1, 2 and 4. Treat 3 as a list of inputs to supply or p
 `passed` only means that the trial returned 0. A trial that records known failures and still returns 0 also shows `passed`, so read its own results.
 
 `definite` means the supplied source proves the error. `conditional` means a missing copy or description could change the answer. Both count as errors.
+
+## Nonblocking warnings
+
+Severity 10 warnings appear as `WARNING` in the terminal and separately from errors in JSON. A complete check with only warnings keeps status `clean`, runs the requested trial and exits 0 if it succeeds. Missing descriptions, errors and failed trials retain their usual exit codes.
+
+- **RNF5287** (`test-date-width`). For example, `test(de) *ymd stamp;` with `dcl-s stamp zoned(8:0);` supplies eight digits for a six-digit date. Verify the intended year width. This check covers simple numeric fields declared directly as PACKED or ZONED with literal precision and zero scale. See IBM's [TEST reference](https://www.ibm.com/docs/en/i/7.4.0?topic=codes-test-test-datetimetimestamp).
+- **RNF5277** (`input-only-no-lock`). For example, `chain(n) (1) items;` uses the no-lock extender on an input-only file. The checker recognizes CHAIN, READ, READE, READP and READPE with named free-form files, including one LIKEFILE parent. It leaves update files alone. See IBM's [file operations reference](https://www.ibm.com/docs/en/i/7.4.0?topic=operations-file).
+
+These checks cover free-form operations. They do not infer date widths from DDS or resolve file operands given as record format aliases.
 
 ## What it checks
 

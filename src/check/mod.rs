@@ -6,9 +6,11 @@ mod catalog;
 mod expand;
 mod model;
 mod rules;
+mod warnings;
 pub use catalog::Catalog;
 pub use expand::{Copy, Resolver};
 use serde::Serialize;
+pub use warnings::Warning;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct Site {
@@ -105,6 +107,7 @@ pub struct Unit {
     pub source: String,
     pub sql: bool,
     pub findings: Vec<Finding>,
+    pub warnings: Vec<Warning>,
     pub incomplete: Vec<Gap>,
     /// Whether the local interpreter could load the whole unit. This is not a compile result.
     pub interpreter: String,
@@ -158,6 +161,7 @@ pub fn check_with_target(
         source: file.into(),
         sql: model.calcs.iter().any(|c| c.sql),
         findings,
+        warnings: warnings::collect(&expanded, &model),
         incomplete,
         interpreter: interpreter(&expanded),
         copies,

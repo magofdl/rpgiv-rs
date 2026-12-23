@@ -252,7 +252,7 @@ const OPERATIONS: [&str; 45] = [
 ];
 /// Operations that change or name something without evaluating it as an operand.
 const NAMING: [&str; 5] = ["EXSR", "BEGSR", "ENDSR", "DEFINE", "GOTO"];
-fn operation(toks: &[Tok]) -> Option<&str> {
+pub(super) fn operation(toks: &[Tok]) -> Option<&str> {
     let first = toks.first()?;
     let known = OPERATIONS.contains(&first.text.as_str())
         || matches!(
@@ -262,17 +262,21 @@ fn operation(toks: &[Tok]) -> Option<&str> {
     (known && !assigned(toks)).then_some(first.text.as_str())
 }
 /// Operands of a calculation, without its operation and extender such as `chain(ne)`.
-fn operands(toks: &[Tok]) -> &[Tok] {
+pub(super) fn operands(toks: &[Tok]) -> &[Tok] {
     if operation(toks).is_none() {
         return toks;
     }
-    let extender = toks.len() > 4
+    &toks[if extender(toks).is_some() { 4 } else { 1 }..]
+}
+
+pub(super) fn extender(toks: &[Tok]) -> Option<&str> {
+    (toks.len() > 4
         && toks[1].at == toks[0].at
         && toks[1].column == toks[0].column + toks[0].text.len()
         && toks[1].is("(")
         && toks[3].is(")")
-        && toks[2].text.chars().all(|c| "AEHKMNPRTUXDZ".contains(c));
-    &toks[if extender { 4 } else { 1 }..]
+        && toks[2].text.chars().all(|c| "AEHKMNPRTUXDZ".contains(c)))
+    .then(|| toks[2].text.as_str())
 }
 
 impl<'a> Rules<'a> {

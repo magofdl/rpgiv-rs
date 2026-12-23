@@ -1297,3 +1297,101 @@ end-proc;";
         &[],
     );
 }
+
+#[test]
+fn severity_ten_warnings_allow_a_clean_trial() {
+    let tmp = Temp::new("severity-ten");
+    tmp.write(
+        "src/unit.rpgle",
+        "**free
+dcl-s fecha zoned(8:0);
+dcl-f tfile keyed usage(*input);
+test(de) *ymd fecha;
+chain(n) (1) tfile;
+read(n) tfile;
+reade(ne) (1:2) tfile;
+*inlr=*on;",
+    );
+    tmp.write("catalog/files.json", r#"{"TFILE":{"TREC":["ID"]}}"#);
+    let dir = tmp.path("src");
+    let catalog = tmp.path("catalog");
+    let report = cli(
+        &dir,
+        &["--catalog", &catalog, "--", EXE, "check", "--help"],
+        0,
+    );
+    assert_eq!(report["trial"]["status"], "passed");
+    assert_eq!(report["static_check"]["status"], "clean");
+    assert_eq!(report["static_check"]["warnings"], 4);
+    assert_eq!(report["units"][0]["findings"], json!([]));
+    for (i, w) in report["units"][0]["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(w["severity"], 10);
+        assert_eq!(w["line"], 4 + i);
+        assert_eq!(w["ibm_message"], if i == 0 { "RNF5287" } else { "RNF5277" });
+        assert_eq!(w["declared_at"]["line"], if i == 0 { 2 } else { 3 });
+    }
+    let text = Command::new(EXE)
+        .args(["check", &dir, "--catalog", &catalog])
+        .output()
+        .unwrap();
+    assert!(text.status.success());
+    let summary = String::from_utf8(text.stdout).unwrap();
+    assert!(
+        summary.contains("WARNING") && summary.contains("RNF5277") && summary.contains("RNF5287")
+    );
+    let partial = cli(&dir, &[], 3);
+    assert_eq!(partial["static_check"]["warnings"], 4);
+}
+
+#[test]
+fn warnings_respect_file_and_date_scope_and_keep_real_errors() {
+    let tmp = Temp::new("warning-shadow");
+    tmp.write(
+        "src/unit.rpgle",
+        "**free
+dcl-f data disk(40) usage(*input);
+dcl-s stamp zoned(8:0);
+read data;
+test(de) *iso stamp;
+dcl-proc readOne;
+dcl-f data disk(40) usage(*update);
+dcl-s stamp zoned(6:0);
+read(n) data;
+test(de) *ymd stamp;
+end-proc;",
+    );
+    let dir = tmp.path("src");
+    assert_eq!(cli(&dir, &[], 0)["static_check"]["warnings"], 0);
+    tmp.write(
+        "src/other.rpgle",
+        "**free\ndcl-s d packed(8:0);\ntest(de) *ymd d;\ndcl-s bad like(missing);",
+    );
+    let report = cli(&dir, &[], 1);
+    assert_eq!(report["static_check"]["warnings"], 1);
+    assert_eq!(report["static_check"]["errors"]["definite"], 1);
+}
+
+#[test]
+fn input_warning_tracks_file_parents_and_key_lists() {
+    let u = unit(
+        "**free
+dcl-f source keyed usage(*input) template block(*no);
+dcl-f items likefile(source);
+dcl-f writer keyed usage(*update:*output);
+chain(n) key.id items;
+readp(n) items;
+readpe(n) (%int(1):2) items;
+chain(n) (1) writer;
+chain (1) items;",
+    );
+    assert_eq!(
+        u.warnings.iter().map(|w| w.at.line).collect::<Vec<_>>(),
+        [5, 6, 7]
+    );
+    assert!(u.warnings.iter().all(|w| w.declared_at.line == 3));
+}
