@@ -1,0 +1,520 @@
+//! `rpgiv check`: rules through the library, and directories, copies and trials through the CLI.
+//! Every source is synthetic.
+use rpgiv_rs::check::{Catalog, Certainty, Copy, Options, Preprocessor, Unit, check};
+use serde_json::{Value, json};
+use std::{fs, path::PathBuf, process::Command};
+
+fn unit_with(text: &str, copies: &[(&str, &str)], catalog: &str, options: &Options) -> Unit {
+    let mut external = Catalog::default();
+    external.add_json(catalog).unwrap();
+    let resolve = |name: &str, _: &str| {
+        let (file, text) = copies.iter().find(|c| c.0 == name)?;
+        Some(Copy {
+            file: (*file).into(),
+            text: (*text).into(),
+        })
+    };
+    check("unit.rpgle", text, &resolve, &external, options)
+}
+fn unit(text: &str) -> Unit {
+    unit_with(text, &[], "{}", &Options::default())
+}
+/// Rule and line of every finding.
+fn found(u: &Unit) -> Vec<(&str, usize)> {
+    u.findings.iter().map(|f| (f.rule, f.at.line)).collect()
+}
+fn gaps(u: &Unit) -> Vec<&str> {
+    u.incomplete.iter().map(|g| g.check).collect()
+}
+#[track_caller]
+fn free(body: &str, expected: &[(&str, usize)]) -> Unit {
+    let u = unit(&format!("**free\n{body}"));
+    assert_eq!(found(&u), expected, "{body}\n{:#?}", u.findings);
+    u
+}
+
+const TEMPLATES: &str = "dcl-ds tSku qualified template inz;
+units packed(9:2);
+end-ds;
+dcl-s tList int(10) dim(3) template;
+dcl-s tName char(10) template;
+";
+
+#[test]
+fn templates_are_valid_in_definitions() {
+    for line in [
+        "dcl-c num %size(tSku);",
+        "dcl-c num %size(tSku.units);",
+        "dcl-c num %elem(tList);",
+        "dcl-c num %len(tName);",
+        "dcl-c num %decpos(tSku.units);",
+        "dcl-c num const(%size(tSku));",
+        "dcl-c num (2 * %size(tSku));",
+        "dcl-s num int(10) inz(%size(tSku));",
+        "dcl-s num char(%len(tName)) dim(%elem(tList));",
+        "dcl-ds row likeds(tSku) inz(*likeds);",
+        "dcl-s name like(tName);",
+        "dcl-enum sizes; sku %size(tSku); end-enum;",
+        "dcl-s num int(10);\nnum = %size(tSku) + %elem(tList);",
+    ] {
+        free(&format!("{TEMPLATES}{line}"), &[]);
+    }
+}
+#[test]
+fn templates_have_no_storage() {
+    for line in [
+        "dcl-c num tName;",
+        "dcl-c num 2 + tList;",
+        "dcl-c num const(tName);",
+        "dcl-s other char(10) inz(tName);",
+        "tName = 'A';",
+        "if tSku.units = 1;\nendif;",
+        "show(tName);",
+        "num = %len(tName);",
+        "num = %size(tSku) + tSku.units;",
+        "exec sql set :tName = 'A';",
+    ] {
+        let u = unit(&format!("**free\n{TEMPLATES}{line}"));
+        assert_eq!(u.findings.len(), 1, "{line} {:#?}", u.findings);
+        assert_eq!(u.findings[0].at.line, 7, "{line}");
+        assert_eq!(u.findings[0].certainty, Certainty::Definite);
+        assert_eq!(
+            u.findings[0].declared_at.as_ref().unwrap().file,
+            "unit.rpgle"
+        );
+    }
+}
+#[test]
+fn templates_follow_scope() {
+    free(
+        "dcl-s work char(10) template;
+dcl-proc real;
+  dcl-s work char(10);
+  work = 'A';
+end-proc;
+dcl-proc bad;
+  work = 'A';
+end-proc;",
+        &[("template-use", 8)],
+    );
+    free(
+        "dcl-proc p;\ndcl-pi *n;\n tName char(1);\nend-pi;\ntName = 'A';\nend-proc;\ndcl-s tName char(1) template;",
+        &[],
+    );
+}
+#[test]
+fn fixed_definitions_continue_on_later_cards() {
+    let u = unit(
+        "     D tSku            DS                  QUALIFIED TEMPLATE
+     D  units                         9P 2
+     D num             C                   %SIZE(
+     D                                      tSku)
+     D size            S             10I 0 INZ(
+     D                                      %SIZE(tSku))
+     D bad             C                   CONST(
+     D                                      tSku)
+",
+    );
+    assert_eq!(found(&u), [("template-use", 8)]);
+}
+
+#[test]
+fn user_controlled_open() {
+    let rule = "usropn-without-open";
+    // USROPN alone, with no TEMPLATE anywhere, is the reported combination.
+    let u = free(
+        "dcl-f stock usropn;\ndcl-f bins usropn;\nopen bins;",
+        &[(rule, 2)],
+    );
+    assert_eq!(u.findings[0].ibm_message, Some("RNF7062"));
+    assert_eq!(u.findings[0].certainty, Certainty::Definite);
+    // Implicitly opened, or opened with an extender.
+    free("dcl-f stock;\nread stock;", &[]);
+    free("dcl-f stock usropn;\nopen(e) stock;", &[]);
+    // An SQL cursor, CLOSE or a local file with the same name do not open it.
+    free(
+        "dcl-f stock usropn;\nexec sql open stock;\nclose stock;",
+        &[(rule, 2)],
+    );
+    free(
+        "dcl-f stock usropn;\ndcl-proc p;\ndcl-f stock usropn;\nopen stock;\nend-proc;",
+        &[(rule, 2)],
+    );
+    // A procedure that receives the file may open it.
+    let u = free("dcl-f stock usropn;\nprepare(stock);", &[(rule, 2)]);
+    assert_eq!(u.findings[0].certainty, Certainty::Conditional);
+
+    let fixed = "     FSTOCK     IF   E             DISK    USROPN\n     FBINS      IF   E             DISK    USROPN\n     C                   OPEN      BINS\n";
+    assert_eq!(found(&unit(fixed)), [(rule, 1)]);
+}
+#[test]
+fn template_files() {
+    // USROPN and TEMPLATE on one declaration is a different error from USROPN without OPEN.
+    free(
+        "dcl-f stock template usropn;",
+        &[("template-file-keyword", 2)],
+    );
+    free(
+        "dcl-f stock template rename(stockr: r) prefix(s_) block(*yes);\ndcl-f work likefile(stock) usropn;\nopen work;",
+        &[],
+    );
+    free(
+        "dcl-f stock template;\nread stock;",
+        &[("template-file-use", 3)],
+    );
+}
+#[test]
+fn external_names() {
+    let u = free(
+        "dcl-ds a extname('stock') qualified end-ds;
+dcl-ds b extname('STOCK') qualified end-ds;
+dcl-ds c extname('\"stock\"') qualified end-ds;
+dcl-c name 'stock';
+dcl-ds d extname(name) qualified end-ds;
+dcl-f e extdesc('stock');
+dcl-ds f extname(stock) qualified end-ds;",
+        &[
+            ("external-name-case", 2),
+            ("external-name-case", 6),
+            ("external-name-case", 7),
+            ("external-name-constant", 8),
+        ],
+    );
+    let messages: Vec<_> = u.findings.iter().filter_map(|f| f.ibm_message).collect();
+    assert_eq!(messages, ["RNF3523", "RNF3523", "RNF2120", "RNF0202"]);
+    // Fixed-form names without quotes are folded to uppercase.
+    let fixed = "     D a             E DS                  EXTNAME(stock) QUALIFIED\n";
+    assert_eq!(found(&unit(fixed)), []);
+}
+#[test]
+fn catalog_checks_fields_and_formats() {
+    let catalog = r#"{"STOCK":{"STOCKR":["SKU","UNITS"]}}"#;
+    let run = |body: &str| unit_with(body, &[], catalog, &Options::default());
+    let collision = "**free\ndcl-f stock;\ndcl-s units packed(9:2) template;\nread stock;\n";
+    let u = run(collision);
+    assert_eq!(found(&u), [("file-field-is-template", 2)]);
+    assert_eq!(u.findings[0].certainty, Certainty::Conditional);
+    assert_eq!(gaps(&u), Vec::<&str>::new());
+    // Without the description the tool must say so instead of passing.
+    let blind = unit(collision);
+    assert_eq!(found(&blind), []);
+    assert_eq!(gaps(&blind), ["external-description"]);
+    assert_eq!(
+        found(&run(
+            "**free\ndcl-f stock prefix(s_);\ndcl-s units packed(9:2) template;"
+        )),
+        []
+    );
+    // LIKEREC uses the internal format name.
+    let renamed = "**free\ndcl-f stock template rename(stockr: row);\n";
+    assert_eq!(found(&run(&format!("{renamed}dcl-ds a likerec(row);"))), []);
+    assert_eq!(
+        found(&run(&format!("{renamed}dcl-ds a likerec(stockr);"))),
+        [("undefined-reference", 3)]
+    );
+    assert_eq!(
+        found(&run("**free\ndcl-f stock rename(other: row);")),
+        [("record-format", 2)]
+    );
+}
+
+#[test]
+fn sql_hosts() {
+    let table = "dcl-ds rows qualified dim(5);\na int(10);\nend-ds;\ndcl-ds one qualified;\na int(10);\nend-ds;\n";
+    let fetch = |s: &str| format!("{table}exec sql fetch next from c1 for 5 rows into :{s};");
+    free(&fetch("rows"), &[]);
+    let u = free(&fetch("one"), &[("host-structure-array", 8)]);
+    assert_eq!(u.findings[0].ibm_message, Some("SQL5011"));
+    free(
+        &format!("{table}exec sql fetch next from c1 into :one;"),
+        &[],
+    );
+    let u = free(
+        "exec sql set :total = 1;",
+        &[("undefined-host-variable", 2)],
+    );
+    assert_eq!(u.findings[0].ibm_message, Some("SQL0312"));
+    // Text in literals and comments is not a host variable, and a quote in a comment opens nothing.
+    free(
+        "dcl-s a char(9);
+exec sql set :a = ':b' /* DS's :c
+  isn't here */ -- don't :d
+  ;
+if a = 'x';
+endif;",
+        &[],
+    );
+    let fixed = "     D a               S              9A
+     C/EXEC SQL
+     C+ SET :a = 'x' -- don't :b
+     C+ /* it's :c */
+     C/END-EXEC
+     C                   EVAL      a = 'y'
+";
+    assert_eq!(found(&unit(fixed)), []);
+}
+#[test]
+fn sql_preprocessor_levels() {
+    let copies = [
+        ("outer", "**free\n/copy inner\ndcl-s a int(10);\n"),
+        ("inner", "**free\ndcl-s b int(10);\n"),
+        ("late", "**free\ndcl-s c int(10);\n"),
+    ];
+    let source = "**free\n/copy outer\n/include late\nexec sql set :a = 1;\nexec sql set :b = 1;\nexec sql set :c = 1;\n";
+    let run = |preprocessor| {
+        unit_with(
+            source,
+            &copies,
+            "{}",
+            &Options {
+                preprocessor,
+                ..Options::default()
+            },
+        )
+    };
+    let rule = "sql-preprocessor";
+    let u = run(None);
+    assert_eq!(found(&u), []);
+    assert!(gaps(&u).contains(&rule));
+    assert_eq!(
+        found(&run(Some(Preprocessor::None))),
+        [(rule, 5), (rule, 6)]
+    );
+    assert_eq!(found(&run(Some(Preprocessor::Level1))), [(rule, 6)]);
+    let u = run(Some(Preprocessor::Level2));
+    assert_eq!((found(&u), gaps(&u)), (vec![], vec!["sql-precompiler"]));
+}
+
+#[test]
+fn copies_keep_their_origin() {
+    let copies = [
+        ("outer", "**free\r\n\r\n/copy inner\r\n"),
+        ("inner", "\u{feff}**free\r\ndcl-f stock usropn;\r\n"),
+    ];
+    let u = unit_with("**free\n/copy outer\n", &copies, "{}", &Options::default());
+    assert_eq!(
+        serde_json::to_value(&u.findings[0]).unwrap()["included_from"],
+        json!([{"file":"outer","line":3},{"file":"unit.rpgle","line":2}])
+    );
+    assert_eq!(
+        (u.findings[0].at.file.as_str(), u.findings[0].at.line),
+        ("inner", 2)
+    );
+    // A missing copy is a gap, and claims of absence become conditional.
+    let u = unit("**free\n/copy absent\ndcl-f stock usropn;\ndcl-s a like(b);\n");
+    assert_eq!(found(&u), [("usropn-without-open", 3)]);
+    assert_eq!(u.findings[0].certainty, Certainty::Conditional);
+    assert!(gaps(&u).contains(&"copy-member") && gaps(&u).contains(&"undefined-names"));
+    // A cycle ends with a diagnostic.
+    let u = unit_with(
+        "**free\n/copy a\n",
+        &[("a", "**free\n/copy a\n")],
+        "{}",
+        &Options::default(),
+    );
+    assert_eq!(found(&u), [("directive", 2)]);
+}
+#[test]
+fn conditional_directives() {
+    let source =
+        "**free\n/if defined(LAYOUT)\ndcl-f stock usropn;\n/else\ndcl-f stock template;\n/endif\n";
+    let run = |defined: &[&str]| {
+        let options = Options {
+            defined: defined.iter().map(|s| s.to_string()).collect(),
+            ..Options::default()
+        };
+        unit_with(source, &[], "{}", &options)
+    };
+    assert_eq!(found(&run(&[])), []);
+    assert_eq!(found(&run(&["layout"])), [("usropn-without-open", 3)]);
+    assert!(gaps(&unit("**free\n/if defined(*V7R6M0)\n/endif\n")).contains(&"condition"));
+    free("/if defined(A)", &[("directive", 2)]);
+    let u = unit("      /VENDOR option\n     D a               S              1A\n");
+    assert_eq!((found(&u), gaps(&u)), (vec![], vec!["directive"]));
+}
+#[test]
+fn structure_accepts_names_equal_to_operations() {
+    free(
+        "dcl-s if int(10);
+dcl-s endif int(10);
+dcl-s end int(10);
+if = 1;
+endif += 1;
+end -= 1;
+endif *= 2;
+end **= 2;
+if endif > end;
+endif;
+dow end < if;
+end;",
+        &[],
+    );
+    free("if 1 = 1;\nenddo;", &[("structure", 2), ("structure", 3)]);
+    free(
+        "dcl-ds a;\nb char(1);\ndcl-s c char(1);",
+        &[("structure", 2)],
+    );
+    free("dcl-proc p;", &[("structure", 2)]);
+    free(
+        "dcl-s a char(1) inz('b);",
+        &[("structure", 2), ("structure", 2)],
+    );
+}
+
+struct Temp(PathBuf);
+impl Temp {
+    fn new(label: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("rpgiv-check-{}-{label}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    fn path(&self, file: &str) -> String {
+        self.0.join(file).to_str().unwrap().to_owned()
+    }
+    fn write(&self, file: &str, data: impl AsRef<[u8]>) -> String {
+        let path = self.0.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, data).unwrap();
+        self.path(file)
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+const EXE: &str = env!("CARGO_BIN_EXE_rpgiv");
+#[track_caller]
+fn cli(directory: &str, args: &[&str], code: i32) -> Value {
+    let out = Command::new(EXE)
+        .args(["check", directory, "--json"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(code), "{args:?} {out:?}");
+    if out.stdout.is_empty() {
+        assert!(!out.stderr.is_empty());
+        return Value::Null;
+    }
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+#[test]
+fn example_before_and_after() {
+    let catalog = ["--catalog", "examples/check/catalog", "--rpgppopt", "lvl2"];
+    let before = cli("examples/check/before", &catalog, 1);
+    let mut rules: Vec<_> = before["units"][0]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["ibm_message"].as_str().unwrap())
+        .collect();
+    rules.sort();
+    assert_eq!(rules, ["RNF0655", "RNF3523", "RNF7062", "SQL5011"]);
+    let after = cli("examples/check/after", &catalog, 3);
+    assert_eq!(after["static_check"]["status"], "incomplete");
+    assert_eq!(after["units"][0]["findings"], json!([]));
+    assert_eq!(
+        after["units"][0]["incomplete"][0]["check"],
+        "sql-precompiler"
+    );
+    assert_eq!(after["native"]["compile"], "not_run");
+}
+#[test]
+fn directories_resolve_copies_like_windows_and_ibm_i() {
+    let tmp = Temp::new("copies");
+    tmp.write(
+        "src/Units/One.RPGLE",
+        "**FREE\r\n/COPY '..\\Copies\\Outer.rpgleinc'\r\nx = y;\r\n",
+    );
+    // Single-byte text that is not UTF-8.
+    tmp.write(
+        "src/copies/outer.rpgleinc",
+        b"**free\r\n// a\xf1o\r\n/copy INNER\r\n/copy *LIBL/COPYSRC,DATES\r\n",
+    );
+    tmp.write(
+        "src/copies/inner.rpgle",
+        "**free\r\ndcl-f stock disk(80) usropn;\r\n",
+    );
+    let dates = tmp.write(
+        "other/dates.rpgleinc",
+        "**free\r\ndcl-s x int(10);\r\ndcl-s y int(10);\r\n",
+    );
+    let root = tmp.path("src");
+    let r = cli(&root, &[], 1);
+    // inner.rpgle is copied, so it is not a unit.
+    assert_eq!(r["static_check"]["units"], 1);
+    assert_eq!(
+        r["static_check"]["errors"],
+        json!({"definite":0,"conditional":1,"locations":1})
+    );
+    assert_eq!(
+        r["units"][0]["incomplete"][0]["items"],
+        json!(["*LIBL/COPYSRC,DATES"])
+    );
+    let r = cli(
+        &root,
+        &["--member", &format!("*libl/copysrc,dates={dates}")],
+        1,
+    );
+    let f = &r["units"][0]["findings"][0];
+    assert_eq!(
+        (&f["file"], &f["line"], &f["certainty"]),
+        (&json!("copies/inner.rpgle"), &json!(2), &json!("definite"))
+    );
+    assert_eq!(
+        f["included_from"][1],
+        json!({"file":"Units/One.RPGLE","line":2})
+    );
+    assert_eq!(r["static_check"]["incomplete"], 0);
+    cli(&root, &["--unit", "units\\one.rpgle"], 1);
+    cli(&root, &["--unit", "units/absent.rpgle"], 2);
+}
+#[test]
+fn trial_runs_after_the_check() {
+    let tmp = Temp::new("trial");
+    tmp.write("good/a.rpgle", "**free\ndcl-s a int(10);\na = 1;\n");
+    tmp.write("bad/a.rpgle", "**free\ndcl-f stock usropn;\n");
+    tmp.write("partial/a.rpgle", "**free\n/copy absent\n");
+    let marker = tmp.write("pass.rpgle", "**free\n*inlr = *on;\n");
+    let (good, bad, partial) = (tmp.path("good"), tmp.path("bad"), tmp.path("partial"));
+    let pass = ["--", EXE, "check", "--help"];
+    let fail = ["--", EXE, "check", &marker];
+    assert_eq!(
+        cli(&good, &[], 0)["trial"],
+        json!({"status":"not_requested"})
+    );
+    let r = cli(&good, &pass, 0);
+    assert_eq!(r["static_check"]["status"], "clean");
+    assert_eq!(r["trial"], json!({"status":"passed","exit_code":0}));
+    let r = cli(&good, &fail, 4);
+    assert_eq!(r["static_check"]["status"], "clean");
+    assert_eq!(r["trial"], json!({"status":"failed","exit_code":2}));
+    // A passing trial never hides an incomplete or failed check.
+    assert_eq!(cli(&partial, &pass, 3)["trial"]["status"], "passed");
+    assert_eq!(cli(&bad, &pass, 1)["trial"]["status"], "not_run");
+    let anyway = [&["--run-anyway"], &pass[..]].concat();
+    let r = cli(&bad, &anyway, 1);
+    assert_eq!(
+        (&r["static_check"]["status"], &r["trial"]["status"]),
+        (&json!("errors"), &json!("passed"))
+    );
+    cli(&good, &["--"], 2);
+    let r = cli(&good, &["--", "rpgiv-no-such-program"], 2);
+    assert_eq!(r["trial"]["status"], "not_started");
+}
+#[test]
+fn reports_are_never_overwritten() {
+    let tmp = Temp::new("report");
+    tmp.write("src/a.rpgle", "**free\ndcl-s a int(10);\n");
+    let (root, report) = (tmp.path("src"), tmp.path("report.json"));
+    let printed = cli(&root, &["--report", &report], 0);
+    let saved: Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+    assert_eq!(printed, saved);
+    cli(&root, &["--report", &report], 2);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&report).unwrap()).unwrap(),
+        saved
+    );
+    cli(&root, &["--unknown"], 2);
+    cli(&tmp.path("absent"), &[], 2);
+}

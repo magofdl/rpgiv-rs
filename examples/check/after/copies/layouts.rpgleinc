@@ -1,0 +1,8 @@
+**free
+// A template file has a layout and no data path. RENAME is valid on it.
+dcl-f stock template rename(stockr: rStock);
+dcl-ds tStock extname('STOCK') qualified template end-ds;
+dcl-ds tSku qualified template;
+  units packed(9:2);
+end-ds;
+dcl-c skuBytes %size(tSku);

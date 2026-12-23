@@ -1,9 +1,10 @@
 mod generate;
+mod preflight;
 mod update;
 mod verify;
 use rpgiv_rs::{Fixture, convert_rpg3_with_members, parse_rpg3_with_members, parse_with_members};
 use std::{env, fs, process::ExitCode};
-const USAGE: &str = "usage: rpgiv update [--check | --rollback] | rpgiv verify --help | rpgiv run FILE [fixture.json] | rpgiv run-rpg3 FILE [fixture.json] | rpgiv diff LEFT RIGHT [fixture.json] | rpgiv convert-rpg3 FILE [fixture.json] | rpgiv inspect-rpg3 FILE";
+const USAGE: &str = "usage: rpgiv update [--check | --rollback] | rpgiv verify --help | rpgiv check --help | rpgiv run FILE [fixture.json] | rpgiv run-rpg3 FILE [fixture.json] | rpgiv diff LEFT RIGHT [fixture.json] | rpgiv convert-rpg3 FILE [fixture.json] | rpgiv inspect-rpg3 FILE";
 fn execute() -> Result<u8, String> {
     let args: Vec<_> = env::args().skip(1).collect();
     if let [cmd, rest @ ..] = args.as_slice()
@@ -19,7 +20,7 @@ fn execute() -> Result<u8, String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "Local RPG III and RPG IV interpreter\n{USAGE}\nRun rpgiv verify --help for test generation and coverage."
+                    "Local RPG III and RPG IV interpreter\n{USAGE}\nRun rpgiv verify --help for test generation and coverage.\nRun rpgiv check --help to check units before compiling on IBM i."
                 );
                 return Ok(0);
             }
@@ -28,6 +29,9 @@ fn execute() -> Result<u8, String> {
     }
     if args.first().is_some_and(|s| s == "verify") {
         return verify::execute(&args[1..]);
+    }
+    if args.first().is_some_and(|s| s == "check") {
+        return preflight::execute(&args[1..]);
     }
     if let [cmd, path] = args.as_slice()
         && cmd == "inspect-rpg3"
