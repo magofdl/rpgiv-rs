@@ -1,0 +1,7 @@
+**free
+// STOCK is only wanted for its layout, but USROPN makes it a real file of every unit.
+dcl-f stock usropn rename(stockr: rStock);
+dcl-ds tStock extname('stock') qualified template end-ds;
+dcl-ds tSku qualified template;
+  units packed(9:2);
+end-ds;

@@ -1,0 +1,121 @@
+# Check complete units before compiling on IBM i
+
+`rpgiv check` reads every RPG unit of a directory with its copies and reports errors the IBM i compiler would reject. It runs offline and never executes the RPG. A local trial that runs fragments cannot find these errors, because it skips declarations and directives.
+
+A clean result does not replace `CRTSQLRPGI`, `CRTRPGMOD` or `CRTPGM`. The report always lists those three steps as `not_run`.
+
+## Try it
+
+The [example](../examples/check) has one unit before and after its corrections.
+
+```sh
+cargo run --locked -- check examples/check/before --catalog examples/check/catalog --rpgppopt lvl2
+cargo run --locked -- check examples/check/after --catalog examples/check/catalog --rpgppopt lvl2
+```
+
+The first command exits with 1 and reports RNF3523, RNF7062, RNF0655 and SQL5011, each with its file, line and chain of copies. The second exits with 3. It finds no errors, but the SQL still needs the precompiler. `rpgiv run` on the same file only says that a member is missing.
+
+## Run it before a local trial
+
+Put the trial command after `--`. The trial starts only when the check finds no errors.
+
+```sh
+rpgiv check sources --rpgppopt lvl2 --report check.json -- python3 run_trial.py new-output
+```
+
+In PowerShell, quote operands that contain commas or asterisks.
+
+```powershell
+.\rpgiv.exe check .\sources --include .\shared `
+  --member '*LIBL/COPYSRC,DATES=.\shared\dates.rpgleinc' `
+  --catalog .\dds --rpgppopt lvl2 --report check.json -- py -3 run_trial.py new-output
+$LASTEXITCODE
+```
+
+The trial needs no change. It starts without a shell, in the current directory, and its output goes to stderr. To launch a `.ps1` file, use `powershell -File trial.ps1` after `--`. If a trial blocks subprocesses, keep this order, with `rpgiv` outside.
+
+To run the trial despite static errors, add `--run-anyway`. The exit code stays 1.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | No errors, nothing incomplete, and the trial passed if requested |
+| 1 | The static check found errors |
+| 2 | Bad arguments, an unreadable file, or a trial that did not start |
+| 3 | No errors, but some checks are incomplete |
+| 4 | No errors, and the trial returned a nonzero code |
+
+A pipeline should stop on 1, 2 and 4. Treat 3 as a list of inputs to supply or points to confirm on IBM i, not as a pass. Any unit with embedded SQL exits with 3 at best.
+
+## Read the report
+
+`--report FILE` writes JSON to a new file and never replaces one. `--json` prints the same document.
+
+| Field | Content |
+| --- | --- |
+| `static_check` | `status` is `clean`, `incomplete` or `errors`. `errors.locations` counts each source position once, even when several units copy it. |
+| `units[].findings` | Rule, expected IBM message, certainty, action, `file`, `line`, `column` and `included_from` |
+| `units[].incomplete` | What was not checked, why, and what to supply |
+| `units[].interpreter` | Whether the local interpreter can load the unit. It is not a compile result. |
+| `trial` | `status` is `not_requested`, `not_run`, `not_started`, `passed` or `failed`. |
+| `native` | `sql_precompile`, `compile` and `bind`, always `not_run` |
+
+`passed` only means that the trial returned 0. A trial that records known failures and still returns 0 also shows `passed`, so read its own results.
+
+`definite` means the supplied source proves the error. `conditional` means a missing copy or description could change the answer. Both count as errors.
+
+## What it checks
+
+| Rule | IBM message | Condition |
+| --- | --- | --- |
+| `external-name-case` | RNF3523, RNF2120 | A literal in `EXTNAME` or `EXTDESC` contains lowercase letters |
+| `external-name-constant` | RNF0202 | A free-form external name is neither a literal nor a named constant |
+| `usropn-without-open` | RNF7062 | A file has `USROPN` and its scope has no `OPEN` for it. `TEMPLATE` is not involved. |
+| `template-file-keyword` | | One declaration combines `TEMPLATE` with `USROPN` or another keyword that `LIKEFILE` does not inherit. `RENAME` and `PREFIX` are valid. |
+| `template-file-use` | RNF0655 | An operation uses a template file |
+| `template-use` | RNF0655 | A template is used as storage. `%SIZE` and `%ELEM` are valid anywhere. `%LEN` and `%DECPOS` are valid only in definitions. |
+| `file-field-is-template` | RNF0655 | A file brings in a field with the name of an unqualified template. Needs a catalog, and is always conditional. |
+| `record-format` | | `RENAME` or `EXTNAME` names a format that the catalog does not have |
+| `undefined-reference` | | `LIKE`, `LIKEDS`, `LIKEREC` or `LIKEFILE` names something not declared |
+| `template-host-variable`, `undefined-host-variable` | SQL0312 | An SQL host variable is a template or is not declared |
+| `sql-preprocessor` | SQL0312 | The given `RPGPPOPT` hides the copy that declares a host variable |
+| `host-structure-array` | SQL5011 | A multiple-row `FETCH` targets a structure without `DIM` or `OCCURS` |
+| `structure`, `directive` | | Unbalanced blocks, procedures, structures, literals or `/IF` groups |
+
+An empty message column means that no public source confirmed the identifier.
+
+## Supply the missing inputs
+
+- **Copies.** Operands are matched without regard to case, with `/` or `\`, in the checked directory, then each `--include`, then the directory of the requesting file. `LIB/FILE,MEMBER` also matches `FILE/MEMBER.rpgleinc`. Use `--member NAME=PATH` for anything else.
+- **External descriptions.** `--catalog DIR` reads DDS files named `FILE.pf`, `FILE.lf` or `FILE.dds`, and JSON such as `{"STOCK": {"STOCKR": ["SKU", "UNITS"]}}`. Without them, fields and formats appear under `external-description`.
+- **Conditions.** `*ILERPG` is defined. Other conditions with an asterisk, such as `*V7R6M0`, are read as not defined and reported under `condition`. Pass `--define` for each one that applies.
+- **Precompiler option.** Without `--rpgppopt`, host variables declared in copies are reported under `sql-preprocessor`.
+
+## Limits
+
+- The scanner covers `**FREE`, column-limited free form, and F, D, P and C specifications. I and O specifications are only reported as not analyzed.
+- It does not check types, expressions, prototypes, parameter lists, most keywords, SQL syntax or binding.
+- It has not been compared with an IBM i compiler. Message numbers come from public documentation and listings. The compiler may report another number or several messages for one cause. Do not match reports by counting messages.
+- `external-name-case` assumes objects with ordinary uppercase names. Put an extended name in double quotes inside the literal.
+
+## Sources
+
+The rules were written from these documents. No code was copied from any project.
+
+- ILE RPG Reference SC09-2508, V6R1: [TEMPLATE, LIKEFILE, USROPN, EXTNAME and LIKEREC](https://public.dhe.ibm.com/systems/power/docs/systemi/v6r1/en_US/sc092508.pdf). The current edition is the [7.6 reference](https://www.ibm.com/docs/it/ssw_ibm_i_76/pdf/sc092508.pdf#page=448). Its site refused automated downloads, so compare any rule you depend on with that edition.
+- ILE RPG Programmer's Guide SC09-2507, V6R1: [copy file search](https://public.dhe.ibm.com/systems/power/docs/systemi/v6r1/en_US/sc092507.pdf).
+- Embedded SQL Programming, V6R1: [RPGPPOPT and host structure arrays](https://public.dhe.ibm.com/systems/power/docs/systemi/v6r1/en_US/rzajp.pdf).
+- IBM Support: [why use the TEMPLATE keyword](https://www.ibm.com/support/pages/why-use-template-keyword).
+- Message texts seen in public threads: [RNF7062](https://archive.midrange.com/rpg400-l/200406/msg00512.html), [RNF2120](https://archive.midrange.com/rpg400-l/202001/msg00093.html), [RNF0655](https://archive.midrange.com/rpg400-l/201306/msg00119.html), [RNF0202 and RNF3523](https://archive.midrange.com/rpg400-l/202404/msg00081.html).
+
+These open-source repositories were read, never executed. Their RPG sources served as a control for false positives.
+
+| Repository | License | Commit | Use |
+| --- | --- | --- | --- |
+| [codefori/vscode-rpgle](https://github.com/codefori/vscode-rpgle) | MIT | `3ef9ac1` | Ideas for one-line declarations and variables named like operations, plus control sources |
+| [tom-writes-code/rpgle-repl](https://github.com/tom-writes-code/rpgle-repl) | MIT | `88c64cf` | Control sources. They exposed quotes inside SQL comments. |
+| [OSSILE/OSSILE](https://github.com/OSSILE/OSSILE) | MIT | `2da15df` | Control sources |
+| [IBM/ibmi-company_system](https://github.com/IBM/ibmi-company_system) | MIT | `37bb912` | Control sources |
+| [IBM/ibmi-tobi](https://github.com/IBM/ibmi-tobi) | Apache-2.0 | `5097923` | Control sources |
+| [IBM/vscode-ibmi-testing](https://github.com/IBM/vscode-ibmi-testing) | Apache-2.0 | `6edd2e0` | Control sources |
+| [smeup/jariko](https://github.com/smeup/jariko) | Apache-2.0 | `c16003a` | Control sources. They exposed vendor directives in column 7. |
+| [rpgleparser/rpgleparser](https://github.com/rpgleparser/rpgleparser) | See its LICENSE.md | `1cd596d` | Control sources |

@@ -135,6 +135,17 @@ Keep plans, reports, and saved failures local when inputs are private. They can 
 - The default seed is 1. The default case count is 100 with generators and 1 without them. Override these with `--seed` and `--cases` (1 to 100,000). Cases can repeat. Use dedicated fixed plans for boundaries you must exercise. A seed reproduces the sequence with the same plan, sources and tool version.
 - Exit codes are 0 for success, 1 for a counterexample, insufficient coverage or missing dependencies, and 2 for a setup or file error. CI should require exit 0.
 
+## Check complete units before compiling on IBM i
+
+`check` reads every unit of a directory with its copies and reports declaration, `TEMPLATE`, `USROPN`, `EXTNAME` and host variable errors that would stop the compiler. It can then launch your local trial. The report separates errors, incomplete checks and the trial result.
+
+```sh
+cargo run --locked -- check examples/check/before --catalog examples/check/catalog
+rpgiv check sources --report check.json -- python3 run_trial.py new-output
+```
+
+It does not replace the IBM i compiler. See [rules, exit codes, Windows use, limits and sources](docs/compile-checks.md).
+
 ## When to use it
 
 - **Understand an unfamiliar program.** Run it with a small JSON test scenario (a *fixture*). Change one input at a time and inspect displayed values, selected fields, writes, external calls, sends, and errors. The report does not trace every instruction or read.
@@ -538,6 +549,7 @@ Rust callers inspecting the AST should handle `Value::Small`. Use `Compact::rati
 2. [lib.rs](src/lib.rs) exposes the AST through `Program::statements()`. The machine executes instructions with resolved jumps, an explicit stack, and conversions at the destination.
 3. [files.rs](src/files.rs) resolves schemas and maintains positions and changes per run. [sql.rs](src/sql.rs) manages cursors.
 4. [host.rs](src/host.rs) handles fixtures, permissions, and effects. [main.rs](src/main.rs) handles files, JSON, and exit codes.
+5. [check](src/check/mod.rs) scans whole units without executing them and does not share the interpreter's parser. [preflight.rs](src/preflight.rs) finds copies, starts the trial and writes the report.
 
 To add an operation, define its AST variant, parse the operands, and implement execution in the machine. For interactions with the environment, model the data in Fixture, check permissions, and record the effect in order. Add an independently calculated expected result, a mutation that must differ, and a rejection test for unsupported variants.
 

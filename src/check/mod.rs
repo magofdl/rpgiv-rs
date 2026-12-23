@@ -1,0 +1,159 @@
+//! Static checks to run before compiling on IBM i. Nothing is executed or contacted.
+//!
+//! The interpreter's parser stops at the first unsupported statement. This module reads whole
+//! units with a tolerant scanner instead, so one missing copy does not hide later errors.
+mod catalog;
+mod expand;
+mod model;
+mod rules;
+pub use catalog::Catalog;
+pub use expand::{Copy, Resolver};
+use serde::Serialize;
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct Site {
+    pub file: String,
+    pub line: usize,
+}
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct Position {
+    pub file: String,
+    pub line: usize,
+    pub column: usize,
+    /// Directives that brought the file in, innermost first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub included_from: Vec<Site>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Certainty {
+    /// The supplied source is enough to prove the violation.
+    Definite,
+    /// A missing input or an undocumented compiler decision could change the result.
+    Conditional,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct Finding {
+    pub rule: &'static str,
+    /// Message IBM i is expected to issue, when public documentation or listings identify it.
+    pub ibm_message: Option<&'static str>,
+    pub certainty: Certainty,
+    pub message: String,
+    pub action: String,
+    #[serde(flatten)]
+    pub at: Position,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub declared_at: Option<Position>,
+}
+/// Something that could not be checked with the supplied inputs. Never counted as an error.
+#[derive(Clone, Debug, Serialize)]
+pub struct Gap {
+    pub check: &'static str,
+    pub reason: String,
+    pub action: String,
+    pub items: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<Position>,
+}
+impl Gap {
+    fn new(
+        check: &'static str,
+        reason: String,
+        action: &str,
+        items: Vec<String>,
+        at: Option<Position>,
+    ) -> Self {
+        Self {
+            check,
+            reason,
+            action: action.into(),
+            items,
+            at,
+        }
+    }
+}
+/// RPG preprocessor option of CRTSQLRPGI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Preprocessor {
+    None,
+    Level1,
+    Level2,
+}
+#[derive(Default)]
+pub struct Options {
+    pub defined: Vec<String>,
+    pub preprocessor: Option<Preprocessor>,
+}
+#[derive(Debug, Serialize)]
+pub struct Unit {
+    pub source: String,
+    pub sql: bool,
+    pub findings: Vec<Finding>,
+    pub incomplete: Vec<Gap>,
+    /// Whether the local interpreter could load the whole unit. This is not a compile result.
+    pub interpreter: String,
+    /// Files read through /COPY or /INCLUDE.
+    pub copies: Vec<String>,
+}
+
+/// Check one compilation unit. `resolve` supplies copy members by their written operand.
+pub fn check(
+    file: &str,
+    text: &str,
+    resolve: &Resolver,
+    catalog: &Catalog,
+    options: &Options,
+) -> Unit {
+    let expanded = expand::expand(file, text, &options.defined, resolve);
+    let model = model::build(&expanded);
+    let (mut findings, mut incomplete) = rules::run(&expanded, &model, catalog, options);
+    for (message, at) in &expanded.problems {
+        findings.push(Finding {
+            rule: "directive",
+            ibm_message: None,
+            certainty: Certainty::Definite,
+            message: message.clone(),
+            action: "Correct the compiler directives.".into(),
+            at: at.clone(),
+            declared_at: None,
+        });
+    }
+    findings.sort_by(|a, b| (&a.at, a.rule).cmp(&(&b.at, b.rule)));
+    incomplete.extend(expanded.gaps());
+    let mut copies: Vec<_> = expanded.inclusions[1..]
+        .iter()
+        .map(|i| i.file.clone())
+        .collect();
+    copies.sort();
+    copies.dedup();
+    Unit {
+        source: file.into(),
+        sql: model.calcs.iter().any(|c| c.sql),
+        findings,
+        incomplete,
+        interpreter: interpreter(&expanded),
+        copies,
+    }
+}
+fn interpreter(e: &expand::Expanded) -> String {
+    if !e.missing.is_empty() {
+        return "not attempted: missing copy members".into();
+    }
+    let free = e.lines.iter().all(|l| l.card == expand::Card::Free);
+    if !free && e.lines.iter().any(|l| l.card == expand::Card::Free) {
+        return "not attempted: mixed column modes across copies".into();
+    }
+    let mut text = String::from(if free { "**free\n" } else { "" });
+    for l in &e.lines {
+        text.push_str(&l.text);
+        text.push('\n');
+    }
+    match crate::parse(&text) {
+        Ok(_) => "supported".into(),
+        // Line numbers in the parser message refer to expanded text, not to a user file.
+        Err(e) => match e.strip_prefix("line ").and_then(|s| s.split_once(": ")) {
+            Some((_, reason)) => format!("unsupported: {reason}"),
+            None => format!("unsupported: {e}"),
+        },
+    }
+}

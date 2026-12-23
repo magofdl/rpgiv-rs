@@ -4,6 +4,7 @@ use num_rational::BigRational as Number;
 use num_traits::Zero;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap as Map;
+pub mod check;
 mod synthetic;
 pub use synthetic::{GenerateOptions, Generated};
 mod discover;
