@@ -733,11 +733,27 @@ impl<'a> Rules<'a> {
         let Some(parent) = def.key("LIKEFILE").and_then(|k| k.args.first()).cloned() else {
             return;
         };
-        let known = self
-            .m
-            .defs
-            .iter()
-            .any(|d| d.kind == Type::File && d.name == parent.text);
+        for key in &def.keys {
+            if matches!(key.name.as_str(), "RENAME" | "PREFIX") {
+                self.report(
+                    "likefile-keyword",
+                    Some("RNF2577"),
+                    Certainty::Definite,
+                    &def.tok,
+                    format!(
+                        "{} is inherited from LIKEFILE({}) and cannot be specified here.",
+                        key.name, parent.text
+                    ),
+                    "Review the parent file definition before changing inherited names.".into(),
+                    None,
+                );
+            }
+        }
+        let known = self.m.defs.iter().any(|d| {
+            d.kind == Type::File
+                && d.name == parent.text
+                && (d.scope.is_none() || d.scope == def.scope)
+        });
         if !known {
             self.undefined("LIKEFILE", &parent, false);
         }
@@ -852,6 +868,23 @@ impl<'a> Rules<'a> {
             }
         }
     }
+    // A local template derived from a global field still depends on the
+    // global definition. A concrete local declaration shadows it.
+    fn global_scale_source(&self, proc_id: usize, field: &str) -> Option<&Name> {
+        let locals = self.local.get(&proc_id);
+        let Some(local) = locals.and_then(|names| names.get(field)) else {
+            return self.global.get(field);
+        };
+        if local.real || local.template.is_none() {
+            return None;
+        }
+        let base = local.like.as_ref()?;
+        if locals.is_some_and(|names| names.contains_key(base)) {
+            return None;
+        }
+        self.global.get(base)
+    }
+
     fn definition(&mut self, def: &Def, scope: Option<usize>, siblings: &[Def]) {
         for key in &def.keys {
             self.check_digits(&key.args);
@@ -865,24 +898,18 @@ impl<'a> Rules<'a> {
                 && field.kind == Kind::Word
                 && !siblings.iter().any(|d| d.name == field.text)
             {
-                if let Some(name) = self.lookup(scope, &field.text) {
-                    if let Some(proc_id) = scope
-                        && !self
-                            .local
-                            .get(&proc_id)
-                            .is_some_and(|names| names.contains_key(&field.text))
-                    {
-                        let message = format!(
-                            "Local {} scale depends on global %DECPOS({}). IBM i 7.5 may ignore the keyword.",
-                            key.name, field.text
-                        );
-                        self.report(
-                            "global-decpos-scale", Some("RNF3320"), Certainty::Conditional, field,
-                            message, "Verify the scale in the listing. Use a confirmed literal or a local numeric definition.".into(),
-                            name.seen.first().copied(),
-                        );
-                    }
-                } else {
+                if let Some(source) = scope.and_then(|id| self.global_scale_source(id, &field.text))
+                {
+                    let message = format!(
+                        "Local {} scale uses %DECPOS({}) with a global type dependency. IBM i 7.5 may ignore the keyword.",
+                        key.name, field.text
+                    );
+                    self.report(
+                        "global-decpos-scale", Some("RNF3320"), Certainty::Conditional, field,
+                        message, "Compute the scale in a global constant or use a confirmed literal. Verify the listing.".into(),
+                        source.seen.first().copied(),
+                    );
+                } else if self.lookup(scope, &field.text).is_none() {
                     let reason = format!(
                         "Cannot evaluate %DECPOS({}) for {} at declaration time (possible RNF3320).",
                         field.text, key.name

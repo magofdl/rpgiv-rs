@@ -105,7 +105,8 @@ A pipeline should stop on 1, 2 and 4. Treat 3 as a list of inputs to supply or p
 | `file-field-is-template` | RNF0655 | A global file brings in a field with the name of an unqualified template. Needs a catalog, and is always conditional. |
 | `prototype-field-collision` | RNF0516 | An EXTPGM prototype and an explicit unqualified subfield share a case-insensitive name in the same scope. A matching PR/PI pair is allowed. |
 | `undefined-field` | RNF7030 | A simple field in `%DECPOS` or a free-form `CHAIN` or `SETLL` key is unresolved. Conditional. Missing copies or descriptions leave the name incomplete. |
-| `global-decpos-scale` | RNF3320 | A local PACKED or ZONED declaration takes its scale directly from `%DECPOS(globalField)`. Conditional. Check the keyword in the listing, including severity 20 messages. |
+| `global-decpos-scale` | RNF3320 | A local PACKED or ZONED declaration uses `%DECPOS` on a global field or a local template derived directly from it. Conditional. Check the keyword in the listing, including severity 20 messages. |
+| `likefile-keyword` | RNF2577 | A file declared with `LIKEFILE` also specifies `RENAME` or `PREFIX`. These belong on the parent. |
 | `file-parameter-parent` | RNF7535 | A direct file argument and a prototype's LIKEFILE parameter have different RPG parents. Conditional. |
 | `record-format` | | `RENAME` or `EXTNAME` names a format that the catalog does not have |
 | `undefined-reference` | | `LIKE`, `LIKEDS`, `LIKEREC` or `LIKEFILE` names something not declared |
@@ -123,9 +124,9 @@ An empty message column means that no public source confirmed the identifier.
 
 A local file exposes its record formats to `LIKEREC` within the procedure. Its fields do not become standalone variables. Use a record data structure for I/O. A global template field can still trigger RNF0655 when used directly as storage. See IBM's [file description specifications](https://www.ibm.com/docs/en/i/7.4.0?topic=specifications-file-description).
 
-For a parameter defined with `LIKEFILE(parent)`, compare the RPG parent used by the caller with the one used in the prototype. Referencing the same DDS object and copying attributes such as QUALIFIED and BLOCK does not establish a common parent. The checker compares simple named file arguments in parenthesized calls, following one explicit LIKEFILE link. It does not validate forwarded parameters or full signatures. See the [ILE RPG Reference, LIKEFILE](https://www.ibm.com/docs/it/ssw_ibm_i_76/pdf/sc092508.pdf#page=508).
+For a parameter defined with `LIKEFILE(parent)`, compare the RPG parent used by the caller with the one used in the prototype. Referencing the same DDS object and copying attributes such as QUALIFIED and BLOCK does not establish a common parent. In the synthetic IBM i 7.5 comparison, `dcl-f tfile likefile(myT) extfile('TFILE');` compiled both with and without EXTFILE. Putting RENAME or PREFIX on the derived file produced RNF2577. The checker compares simple named file arguments in parenthesized calls, following one explicit LIKEFILE link. It does not validate forwarded parameters or full signatures. See the [ILE RPG Reference, LIKEFILE](https://www.ibm.com/docs/it/ssw_ibm_i_76/pdf/sc092508.pdf#page=508).
 
-The scale check covers the direct form `packed(precision:%decpos(x))` and its zoned counterpart. A synthetic IBM i 7.5 comparison reported RNF3320 for a local zoned subfield referencing a global numeric field. A local operand or a confirmed literal scale cleared the diagnostic. Ordinary expressions and same-scope declarations are outside this rule. The checker does not calculate the resulting scale, validate key types or predict secondary compiler messages.
+The scale check covers the direct form `packed(precision:%decpos(x))` and its zoned counterpart. A synthetic IBM i 7.5 comparison reported RNF3320 for a local zoned subfield referencing a global numeric field. A local template declared with `like(x)` still produced RNF3320 when `x` was global. A concrete local numeric operand, a confirmed literal scale or a global `dcl-c scaleX %decpos(x);` used as `zoned(63:scaleX)` cleared the diagnostic. The check follows one previously declared local template and leaves ordinary expressions alone. The checker does not calculate the resulting scale, validate key types or predict secondary compiler messages.
 
 ### Trace SQL host types
 

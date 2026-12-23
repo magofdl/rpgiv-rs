@@ -1244,3 +1244,56 @@ end-proc;";
         free(&local.replacen("dcl-s x packed(12:2);", "", 1), &[]);
     }
 }
+
+#[test]
+fn likefile_inherits_rename_and_prefix_but_allows_extfile() {
+    let src = "**free
+dcl-f myT keyed usage(*input) template block(*no) extdesc('TFILE') qualified;
+dcl-pr consume;
+ f likefile(myT);
+end-pr;
+dcl-proc load;
+dcl-f tfile likefile(myT) extfile('TFILE');
+consume(tfile);
+end-proc;";
+    let run = |s: &str| unit_with(s, &[], r#"{"TFILE":{"TREC":["ID"]}}"#, &Options::default());
+    assert!(run(src).findings.is_empty());
+    for spec in ["rename(trec:locrec)", "prefix(n)"] {
+        let u = run(&src.replace("extfile('TFILE')", spec));
+        assert_eq!(found(&u), [("likefile-keyword", 7)]);
+        assert_eq!(u.findings[0].ibm_message, Some("RNF2577"));
+    }
+    let independent = src.replace(
+        "likefile(myT) extfile('TFILE')",
+        "keyed qualified block(*no)",
+    );
+    assert_eq!(found(&run(&independent)), [("file-parameter-parent", 8)]);
+}
+
+#[test]
+fn decpos_local_template_does_not_hide_global_type_dependency() {
+    let src = "ctl-opt nomain;
+dcl-s x packed(12:2);
+dcl-proc sample export;
+dcl-s bufX like(x) template;
+dcl-ds buf qualified;
+ n zoned(63:%decpos(bufX));
+end-ds;
+end-proc;";
+    let u = free(src, &[("global-decpos-scale", 7)]);
+    assert_eq!(u.findings[0].ibm_message, Some("RNF3320"));
+    assert_eq!(u.findings[0].declared_at.as_ref().unwrap().line, 3);
+    free(&src.replace("like(x)", "packed(12:2)"), &[]);
+    free(
+        &src.replace("dcl-s bufX", "dcl-s x packed(12:2);\ndcl-s bufX"),
+        &[],
+    );
+    free(
+        &src.replace(
+            "dcl-proc sample",
+            "dcl-c scaleX %decpos(x);\ndcl-proc sample",
+        )
+        .replace("63:%decpos(bufX)", "63:scaleX"),
+        &[],
+    );
+}
