@@ -1,6 +1,7 @@
 //! `rpgiv check`: examine every unit of a directory, then optionally launch the local trial.
 use rpgiv_rs::check::{
-    Catalog, Certainty, Copy, Naming, Options, Preprocessor, Target, Unit, check_with_target,
+    Availability, Catalog, Certainty, Copy, Naming, Opening, Options, Preprocessor, Target, Unit,
+    check_with_target,
 };
 use serde_json::{Value, json};
 use std::{
@@ -17,6 +18,7 @@ Check complete RPG units and their copies before compiling on IBM i. Nothing in 
   --include DIR        Search DIR for copy members. Repeatable, in order.
   --member NAME=PATH   Supply a copy operand exactly as written, such as *LIBL/COPYSRC,DATES=dates.rpgleinc.
   --catalog DIR        External descriptions: NAME.pf, NAME.lf, NAME.dds or *.json. Repeatable.
+  --printer NAME=STATE Simulate a printer file as available, redirected or missing. Repeatable.
   --define NAME        Condition defined by the compile command. Repeatable.
   --rpgppopt VALUE     none, lvl1 or lvl2, as passed to CRTSQLRPGI.
   --naming VALUE       Effective CRTSQLRPGI naming convention (sql or sys).
@@ -40,6 +42,7 @@ struct Arguments {
     include: Vec<PathBuf>,
     members: BTreeMap<String, PathBuf>,
     catalogs: Vec<PathBuf>,
+    printers: BTreeMap<String, Availability>,
     options: Options,
     target: Target,
     report: Option<PathBuf>,
@@ -63,6 +66,25 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
             "--catalog" => out.catalogs.push(value()?.into()),
             "--define" => out.options.defined.push(value()?),
             "--report" => out.report = Some(value()?.into()),
+            "--printer" => {
+                let pair = value()?;
+                let (name, state) = pair.split_once('=').ok_or("--printer needs NAME=STATE")?;
+                let state = match state.to_ascii_lowercase().as_str() {
+                    "missing" => Availability::Missing,
+                    "available" => Availability::Available,
+                    "redirected" => Availability::Redirected,
+                    _ => {
+                        return Err(
+                            "--printer state must be available, redirected or missing".into()
+                        );
+                    }
+                };
+                if name.trim().is_empty()
+                    || out.printers.insert(name.to_uppercase(), state).is_some()
+                {
+                    return Err("empty or duplicate --printer name".into());
+                }
+            }
             "--member" => {
                 let pair = value()?;
                 let (name, path) = pair.split_once('=').ok_or("--member needs NAME=PATH")?;
@@ -290,7 +312,7 @@ fn units(a: &Arguments, library: &Library) -> Result<Vec<Unit>, String> {
     let catalog = catalog(&a.catalogs)?;
     let resolve = |name: &str, from: &str| library.resolve(name, from);
     let inspect = |path: &Path| -> Result<Unit, String> {
-        let unit = check_with_target(
+        let mut unit = check_with_target(
             &shown(&a.root, path),
             &read(path)?,
             &resolve,
@@ -298,6 +320,11 @@ fn units(a: &Arguments, library: &Library) -> Result<Vec<Unit>, String> {
             &a.options,
             &a.target,
         );
+        for printer in &mut unit.printers {
+            if let Some(state) = a.printers.get(&printer.name) {
+                printer.assess(*state);
+            }
+        }
         library.failed.borrow_mut().take().map_or(Ok(unit), Err)
     };
     let place = &library.places[0];
@@ -395,6 +422,26 @@ fn summary(units: &[Unit], report: &Value) {
                 w.at.file, w.at.line, w.at.column, w.rule, w.ibm_message, w.severity, w.message
             );
             println!("    Action: {}", w.action);
+        }
+        for p in &unit.printers {
+            let opening = match p.opening {
+                Opening::ProgramEntry => "implicit OPEN at program entry",
+                Opening::ProcedureEntry => "implicit OPEN at procedure entry",
+                Opening::Explicit => "USROPN, explicit OPEN only",
+            };
+            let state = match p.availability {
+                Availability::Unverified => "unverified",
+                Availability::Available => "simulated available",
+                Availability::Redirected => "simulated redirection",
+                Availability::Missing => "simulated missing",
+            };
+            println!(
+                "  RUNTIME {}:{} PRINTER {} ({opening}, {state})",
+                p.at.file, p.at.line, p.name
+            );
+            if let Some(risk) = p.risk {
+                println!("    {risk}");
+            }
         }
         for g in &unit.incomplete {
             println!("  INCOMPLETE [{}] {} {}", g.check, g.reason, g.action);

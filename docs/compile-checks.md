@@ -83,6 +83,7 @@ A pipeline should stop on 1, 2 and 4. Treat 3 as a list of inputs to supply or p
 | `static_check` | `status` is `clean`, `incomplete` or `errors`. `errors.locations` counts each source position once, even when several units copy it. |
 | `units[].findings` | Rule, expected IBM message, certainty, action, `file`, `line`, `column` and `included_from` |
 | `units[].warnings` | Nonblocking diagnostics with IBM message, severity, operation location, declaration and suggested action. `static_check.warnings` counts all occurrences. |
+| `units[].printers` | Runtime printer inventory with declaration location, opening mode, simulated availability and optional risk. |
 | `units[].incomplete` | What was not checked, why, and what to supply |
 | `units[].interpreter` | Whether the local interpreter can load the unit. It is not a compile result. |
 | `trial` | `status` is `not_requested`, `not_run`, `not_started`, `passed` or `failed`. |
@@ -91,6 +92,23 @@ A pipeline should stop on 1, 2 and 4. Treat 3 as a list of inputs to supply or p
 `passed` only means that the trial returned 0. A trial that records known failures and still returns 0 also shows `passed`, so read its own results.
 
 `definite` means the supplied source proves the error. `conditional` means a missing copy or description could change the answer. Both count as errors.
+
+## Check printer dependencies before a trial
+
+A program-described file such as `dcl-f QPRINT printer(212) usage(*output);` can pass static checks and still fail at the implicit OPEN. Check the job library list and any overrides before running the program. A DDS catalog supplies descriptions only. It cannot establish runtime availability. See IBM's [rules for file names](https://www.ibm.com/docs/en/i/7.5.0?topic=considerations-rules-file-names).
+
+```sh
+rpgiv check sources --json
+rpgiv check sources --printer QPRINT=missing
+rpgiv check sources --printer QPRINT=available
+rpgiv check sources --printer QPRINT=redirected
+```
+
+The default state is `unverified`. Each repeatable `--printer` option sets the assumed state of a logical RPG file name across the selected units. A simulated missing file with implicit opening reports the risk of CPF4101 reason 03 and RNX1216. These messages are possible outcomes observed in a lab. The checker does not predict the exact native failure. An available or redirected file is a scenario assumption. No actual override, print job or network request occurs.
+
+The inventory covers free-form PRINTER definitions, fixed F cards and LIKEFILE references to previously declared printer files. Templates do not open. The opening mode distinguishes `program_entry`, `procedure_entry` and `explicit` (USROPN). An explicit OPEN can still fail later. Existing USROPN diagnostics apply independently. The checker does not resolve EXTFILE expressions, trace procedure reachability or simulate the spool. A Rust caller can use `Printer::assess` on the unit's printer entries.
+
+Runtime inventory never changes static counts, exit codes or trial gating. Check `units[].printers` separately even if the static status is clean. The inventory remains available when the interpreter cannot execute the source.
 
 ## Nonblocking warnings
 

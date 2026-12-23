@@ -5,7 +5,9 @@
 mod catalog;
 mod expand;
 mod model;
+mod printers;
 mod rules;
+pub use printers::{Availability, Opening, Printer};
 mod warnings;
 pub use catalog::Catalog;
 pub use expand::{Copy, Resolver};
@@ -108,6 +110,7 @@ pub struct Unit {
     pub sql: bool,
     pub findings: Vec<Finding>,
     pub warnings: Vec<Warning>,
+    pub printers: Vec<Printer>,
     pub incomplete: Vec<Gap>,
     /// Whether the local interpreter could load the whole unit. This is not a compile result.
     pub interpreter: String,
@@ -162,6 +165,7 @@ pub fn check_with_target(
         sql: model.calcs.iter().any(|c| c.sql),
         findings,
         warnings: warnings::collect(&expanded, &model),
+        printers: printers::collect(&expanded, &model),
         incomplete,
         interpreter: interpreter(&expanded),
         copies,

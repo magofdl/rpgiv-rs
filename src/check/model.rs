@@ -896,7 +896,10 @@ fn fixed_definition(b: &mut Builder, spec: char, card: &[char], at: (usize, usiz
         }
         return;
     }
-    let raw = lex(card, 44, 80, at);
+    let mut raw = lex(card, 44, 80, at);
+    if spec == 'F' && columns(card, 36, 42) == "PRINTER" {
+        raw.splice(0..0, lex(card, 36, 42, at));
+    }
     let entry = columns(card, 24, 25);
     if name.is_empty() && columns(card, 7, 43).is_empty() {
         // Keyword continuation of the latest definition.

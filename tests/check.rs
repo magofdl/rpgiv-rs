@@ -1478,3 +1478,120 @@ end-proc;";
         1
     );
 }
+
+#[test]
+fn runtime_printer_readiness_is_independent_of_compile_status_and_catalog() {
+    let tmp = Temp::new("runtime-printer");
+    tmp.write("catalog/empty.json", "{}");
+    let root = tmp.path("src");
+    let catalog = tmp.path("catalog");
+    tmp.write(
+        "src/main.rpgle",
+        "**free\nctl-opt dftactgrp(*no);\ndcl-f QPRINT printer(212) usage(*output);\n*inlr = *on;",
+    );
+    let base = cli(&root, &["--catalog", &catalog], 0);
+    let printer = &base["units"][0]["printers"][0];
+    assert_eq!(printer["name"], "QPRINT");
+    assert_eq!(printer["line"], 3);
+    assert_eq!(printer["opening"], "program_entry");
+    assert_eq!(printer["availability"], "unverified");
+    assert!(printer["risk"].is_null());
+    assert!(
+        base["units"][0]["interpreter"]
+            .as_str()
+            .unwrap()
+            .contains("unsupported")
+    );
+    tmp.write("catalog/empty.json", r#"{"QPRINT":{"OUT":["TEXT"]}}"#);
+    assert_eq!(
+        cli(&root, &["--catalog", &catalog], 0)["units"][0]["printers"][0],
+        *printer
+    );
+    for state in ["missing", "available", "redirected"] {
+        let r = cli(
+            &root,
+            &[
+                "--printer",
+                &format!("qprint={state}"),
+                "--",
+                EXE,
+                "check",
+                "--help",
+            ],
+            0,
+        );
+        assert_eq!(r["static_check"], base["static_check"]);
+        assert_eq!(r["trial"]["status"], "passed");
+        let p = &r["units"][0]["printers"][0];
+        assert_eq!(p["availability"], state);
+        assert_eq!(
+            p["risk"]
+                .as_str()
+                .is_some_and(|s| s.contains("CPF4101") && s.contains("RNX1216")),
+            state == "missing"
+        );
+    }
+    cli(&root, &["--printer", "qprint=maybe"], 2);
+    cli(
+        &root,
+        &[
+            "--printer",
+            "qprint=missing",
+            "--printer",
+            "QPRINT=available",
+        ],
+        2,
+    );
+}
+
+#[test]
+fn runtime_printer_distinguishes_manual_local_fixed_and_template_files() {
+    let tmp = Temp::new("printer-scope");
+    let root = tmp.path("src");
+    tmp.write(
+        "src/main.rpgle",
+        "**free
+dcl-f paper printer(80) template;
+dcl-f manual printer(80) usropn;
+dcl-f stock disk(80);
+open manual;
+dcl-proc work;
+dcl-f report likefile(paper);
+end-proc;",
+    );
+    let r = cli(
+        &root,
+        &["--printer", "manual=missing", "--printer", "report=missing"],
+        0,
+    );
+    let p = r["units"][0]["printers"].as_array().unwrap();
+    assert_eq!(p.len(), 2);
+    assert_eq!(p[0]["opening"], "explicit");
+    assert!(p[0]["risk"].is_null());
+    assert_eq!(p[1]["opening"], "procedure_entry");
+    assert!(p[1]["risk"].is_string());
+    tmp.write(
+        "src/main.rpgle",
+        format!("{:<35}PRINTER\n", "     FOUTFILE   O    F  132"),
+    );
+    let r = cli(&root, &[], 0);
+    assert_eq!(r["units"][0]["printers"][0]["name"], "OUTFILE");
+}
+
+#[test]
+fn printer_inventory_obeys_copy_origins_and_local_file_shadowing() {
+    let u = unit_with(
+        "**free\n/copy device\ndcl-proc work;\ndcl-f base disk(80);\ndcl-f local likefile(base);\nend-proc;",
+        &[(
+            "device",
+            "**free\ndcl-f base printer(80) template;\ndcl-f report likefile(base);",
+        )],
+        "{}",
+        &Options::default(),
+    );
+    assert_eq!(u.printers.len(), 1);
+    let p = &u.printers[0];
+    assert_eq!(p.name, "REPORT");
+    assert_eq!(p.at.included_from[0].line, 2);
+    assert_eq!(p.at.file, "device");
+}
