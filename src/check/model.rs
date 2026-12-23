@@ -10,6 +10,7 @@ pub(super) enum Kind {
     Text,
     Number,
     Symbol,
+    SqlLabelColon,
 }
 #[derive(Clone, Debug)]
 pub(super) struct Tok {
@@ -72,6 +73,10 @@ pub(super) struct Model {
     pub calcs: Vec<Calc>,
     /// Structural errors: description and position.
     pub problems: Vec<(String, Position)>,
+    /// First token after the end of an ordinary free-form RPG statement on its line.
+    pub trailing: Vec<Tok>,
+    /// Code the SQL precompiler may omit after an outer terminator.
+    pub sql_trailing: Vec<Tok>,
     /// First input or output specification. Their columns are not analyzed.
     pub io_specs: Option<Position>,
 }
@@ -116,10 +121,68 @@ struct Lexer {
     name: Option<Tok>,
     /// Inside an SQL `/* */` comment, which may span lines.
     comment: bool,
+    sql_depth: usize,
+    sql_part: usize,
 }
 impl Lexer {
     fn in_sql(&self) -> bool {
         self.out.len() >= 2 && self.out[0].is("EXEC") && self.out[1].is("SQL")
+    }
+    // Each part ends at a SQL semicolon. Multiple blocks can start before
+    // the first such delimiter. END IF and an expression ending in END
+    // must not close the surrounding BEGIN.
+    fn inner_sql_separator(&mut self) -> bool {
+        const CONTROL: [&str; 6] = ["WHILE", "FOR", "LOOP", "REPEAT", "IF", "CASE"];
+        let control = |tok: &Tok| CONTROL.iter().any(|k| tok.is(k));
+        let part = &mut self.out[self.sql_part.max(2)..];
+        let mut i = 0;
+        if self.sql_depth == 0 && part.first().is_some_and(|t| t.is("CREATE")) {
+            let Some(begin) = part.iter().position(|t| t.is("BEGIN")) else {
+                return false;
+            };
+            i = if begin >= 2 && part[begin - 1].is(":") {
+                begin - 2
+            } else {
+                begin
+            };
+        }
+        loop {
+            if let [label, colon, op, ..] = &mut part[i..]
+                && matches!(label.kind, Kind::Text | Kind::Word)
+                && colon.is(":")
+                && (op.is("BEGIN") || (self.sql_depth > 0 && control(op)))
+            {
+                colon.kind = Kind::SqlLabelColon;
+                i += 2;
+            }
+            let [first, rest @ ..] = &part[i..] else {
+                break;
+            };
+            if first.is("BEGIN")
+                && !matches!(rest, [a, b] if a.is("DECLARE") && b.is("SECTION"))
+                && !matches!(rest, [a] if a.is("WORK") || a.is("TRANSACTION"))
+            {
+                self.sql_depth += 1;
+                i += 1;
+                if part.get(i).is_some_and(|t| t.is("NOT")) {
+                    i += 1;
+                }
+                if part.get(i).is_some_and(|t| t.is("ATOMIC")) {
+                    i += 1;
+                }
+                continue;
+            }
+            if first.is("END") && (rest.is_empty() || matches!(rest, [label] if !control(label))) {
+                self.sql_depth = self.sql_depth.saturating_sub(1);
+            }
+            break;
+        }
+        self.sql_part = if self.sql_depth == 0 {
+            0
+        } else {
+            self.out.len()
+        };
+        self.sql_depth != 0
     }
     /// Append one line. Returns an error when a literal has no closing quote.
     fn line(&mut self, text: &[char], at: (usize, usize), offset: usize) -> Result<(), usize> {
@@ -142,6 +205,10 @@ impl Lexer {
             if self.in_sql() && c == '/' && next == Some('*') {
                 self.comment = true;
                 i += 2;
+                continue;
+            }
+            if c == ';' && self.in_sql() && self.inner_sql_separator() {
+                i += 1;
                 continue;
             }
             let start = i;
@@ -688,6 +755,16 @@ pub(super) fn build(e: &Expanded) -> Model {
             };
             if let Err(column) = lexer.line(&chars[from..to], line.at, from) {
                 b.problem("Literal has no closing quote.".into(), line.at, column);
+            }
+            // Only outer terminators survive lexing, even for compound SQL.
+            if let Some(end) = lexer.out.iter().position(|t| t.is(";"))
+                && let Some(extra) = lexer.out.get(end + 1)
+            {
+                if lexer.in_sql() {
+                    b.m.sql_trailing.push(extra.clone());
+                } else {
+                    b.m.trailing.push(extra.clone());
+                }
             }
             while let Some(end) = lexer.out.iter().position(|t| t.is(";")) {
                 let rest = lexer.out.split_off(end + 1);

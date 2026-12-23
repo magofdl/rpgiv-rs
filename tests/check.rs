@@ -54,7 +54,7 @@ fn templates_are_valid_in_definitions() {
         "dcl-s num char(%len(tName)) dim(%elem(tList));",
         "dcl-ds row likeds(tSku) inz(*likeds);",
         "dcl-s name like(tName);",
-        "dcl-enum sizes; sku %size(tSku); end-enum;",
+        "dcl-enum sizes;\nsku %size(tSku);\nend-enum;",
         "dcl-s num int(10);\nnum = %size(tSku) + %elem(tList);",
     ] {
         free(&format!("{TEMPLATES}{line}"), &[]);
@@ -517,4 +517,195 @@ fn reports_are_never_overwritten() {
     );
     cli(&root, &["--unknown"], 2);
     cli(&tmp.path("absent"), &[], 2);
+}
+
+#[test]
+fn fetch_with_a_host_count_checks_the_destination() {
+    let prolog = "dcl-s qty int(10);\ndcl-ds res qualified;\namount int(10);\nend-ds;\n";
+    for count in [":qty", "99"] {
+        let stmt = format!("exec sql fetch next from colors for {count} rows into :res;");
+        let result = free(&format!("{prolog}{stmt}"), &[("host-structure-array", 6)]);
+        let issue = &result.findings[0];
+        assert_eq!(issue.ibm_message, Some("SQL5011"));
+        assert_eq!(issue.certainty, Certainty::Definite);
+        assert!(issue.message.contains("reason 21"));
+        assert_eq!(issue.declared_at.as_ref().unwrap().line, 3);
+    }
+    free(
+        &format!("{prolog}exec sql select shade into :res from colors fetch first 1 row only;"),
+        &[],
+    );
+}
+
+#[test]
+fn fetch_with_elem_dimension_reports_the_original_copy() {
+    let decl = "**free\ndcl-ds t qualified dim(99) template;\n key int(10);\nend-ds;\ndcl-s p pointer;\ndcl-ds target likeds(t) dim(%elem(t)) based(p);\n";
+    let run = |source: &str| unit_with(source, &[("defs", decl)], "{}", &Options::default());
+    let head = "**free\n/copy defs\ndcl-s qty int(10);\n";
+    for count in [":qty", "99"] {
+        let result = run(&format!(
+            "{head}exec sql fetch next from c for {count} rows into :target;"
+        ));
+        assert_eq!(found(&result), [("host-array-elem-dimension", 4)]);
+        let issue = &result.findings[0];
+        assert_eq!(issue.ibm_message, Some("SQL5011"));
+        assert_eq!(issue.certainty, Certainty::Conditional);
+        assert!(issue.message.contains("reason 22"));
+        let at = issue.declared_at.as_ref().unwrap();
+        assert_eq!(at.file, "defs");
+        assert_eq!(at.line, 6);
+        assert_eq!(at.included_from[0].line, 2);
+    }
+    assert!(found(&run(&format!("{head}exec sql values 3 into :qty;"))).is_empty());
+}
+
+#[test]
+fn fetch_does_not_confuse_other_dimensions_or_local_shadows() {
+    let head = "dcl-c lim 99;\ndcl-s qty int(10);\ndcl-ds t qualified dim(lim) template;\n  shade char(2);\nend-ds;\n";
+    let fetch = "exec sql fetch next from c for :qty rows into :buf;";
+    for dimension in ["lim", "99"] {
+        for count in [":qty", "99"] {
+            let stmt = fetch.replace(":qty", count);
+            free(
+                &format!("{head}dcl-ds buf likeds(t) dim({dimension});\n{stmt}"),
+                &[],
+            );
+        }
+    }
+    free(
+        &format!(
+            "{head}dcl-ds buf likeds(t) dim(%elem(t));\ndcl-proc local;\ndcl-ds buf likeds(t) dim(99);\n{fetch}\nend-proc;"
+        ),
+        &[],
+    );
+    free(
+        &format!("{head}dcl-ds buf likeds(t) dim(%elem(t));\nqty = %elem(buf);"),
+        &[],
+    );
+}
+
+#[test]
+fn second_statement_is_not_silently_accepted() {
+    let result = free(
+        "dcl-s n int(10);\nn = 2; n = 3;",
+        &[("trailing-statement", 3)],
+    );
+    assert_eq!(result.findings[0].ibm_message, Some("RNF5508"));
+    assert_eq!(result.findings[0].at.column, 8);
+    assert_eq!(result.findings[0].certainty, Certainty::Conditional);
+    free(
+        "dcl-s s char(5);\ns = 'a;b'; // allowed ; comment\nexec sql values 'a;b' into :s;",
+        &[],
+    );
+}
+
+#[test]
+fn compound_sql_delimiters_are_not_rpg_statements() {
+    free(
+        "exec sql create procedure paint() language sql begin
+       values 1;
+       values 2; values 3;
+       end;
+       dsply 'ok';",
+        &[],
+    );
+    free(
+        "exec sql begin atomic
+      values 'a;b'; values 2;
+      begin atomic values 3; values 4; end;
+      values 5; /* ; */ values 6;
+    end;
+    dsply 'done'; // ;",
+        &[],
+    );
+    free(
+        "exec sql begin declare section;
+    dcl-s qty int(10);
+    exec sql end declare section;
+    qty=1; qty=2;",
+        &[("trailing-statement", 5)],
+    );
+}
+
+#[test]
+fn compound_sql_returns_to_rpg_after_labeled_and_nested_blocks() {
+    for body in [
+        "outerBlock: begin declare n int; set n=1; end outerBlock;",
+        "\"outer block\": begin declare n int; set n=1; end \"outer block\";",
+        "begin begin declare n int; set n=1; end; insert into paints values(2); insert into paints values(3); end;",
+        "begin declare n int default 1; lab: while n>0 do set n=n-1; end while lab; end;",
+        "begin declare n int; set n=case when 1=2 then 1 else 2 end; if n=2 then set n=3; end if; end;",
+    ] {
+        let s = format!(
+            "dcl-s qty int(10);\ndcl-ds palette qualified;\nid int(10);\nend-ds;\nexec sql create procedure paint() language sql\n{}\nqty=2; qty=3;\nexec sql fetch next from tones for :qty rows into :palette;",
+            body.replace("; ", ";\n")
+        );
+        let n = s.lines().count();
+        free(
+            &s,
+            &[("trailing-statement", n), ("host-structure-array", n + 1)],
+        );
+    }
+}
+
+#[test]
+fn qualified_fetch_operands_are_resolved_separately() {
+    let defs = "dcl-ds bounds qualified;\nlim int(10);\nend-ds;\ndcl-ds palette qualified;\nid int(10);\nend-ds;\ndcl-ds holder qualified;\ndcl-ds batch likeds(palette) dim(99);\ndcl-ds single likeds(palette);\nend-ds;";
+    let check = |name: &str| {
+        unit(&format!(
+            "**free\n{defs}\nexec sql fetch next from tones for :bounds.lim rows into :{name};"
+        ))
+    };
+    for (name, line) in [("palette", 5), ("holder.single", 10)] {
+        let u = check(name);
+        assert_eq!(found(&u), [("host-structure-array", 12)]);
+        assert_eq!(u.findings[0].declared_at.as_ref().unwrap().line, line);
+    }
+    assert!(check("holder.batch").findings.is_empty());
+    let unresolved = check("holder.unknown");
+    assert!(unresolved.findings.is_empty());
+    assert!(gaps(&unresolved).contains(&"fetch-target"));
+}
+
+#[test]
+fn sql_terminator_before_rpg_is_not_a_compile_error() {
+    free("exec sql values :while;", &[("undefined-host-variable", 2)]);
+    free("exec sql values 1; -- ignored ; comment", &[]);
+    for separator in [" ", "\n"] {
+        let u = free(
+            &format!("dcl-s qty int(10);\nexec sql values 1 into :qty;{separator}qty=2;\nqty=3;"),
+            &[],
+        );
+        let gap = u.incomplete.iter().find(|g| g.check == "sql-trailing-code");
+        assert_eq!(gap.is_some(), separator == " ");
+        if let Some(gap) = gap {
+            assert_eq!(gap.at.as_ref().unwrap().line, 3);
+        }
+    }
+    free(
+        "dcl-s qty int(10);\nqty=1; qty=2;\nqty=3;",
+        &[("trailing-statement", 3)],
+    );
+    free(
+        "exec sql values :missing;",
+        &[("undefined-host-variable", 2)],
+    );
+}
+
+#[test]
+fn fetch_counts_require_the_same_array_for_simple_and_qualified_hosts() {
+    for count in [":qty", ":bounds.lim"] {
+        for dim in ["", " dim(9)"] {
+            let code = format!(
+                "dcl-s qty int(10);\ndcl-ds bounds qualified;\nlim int(10);\nend-ds;\ndcl-ds batch qualified{dim};\nid int(10);\nend-ds;\nexec sql fetch next from items for {count} rows into :batch;"
+            );
+            if dim.is_empty() {
+                let u = free(&code, &[("host-structure-array", 9)]);
+                assert_eq!(u.findings[0].ibm_message, Some("SQL5011"));
+                assert!(u.findings[0].message.contains("reason 21"));
+            } else {
+                free(&code, &[]);
+            }
+        }
+    }
 }

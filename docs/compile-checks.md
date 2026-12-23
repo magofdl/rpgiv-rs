@@ -78,7 +78,9 @@ A pipeline should stop on 1, 2 and 4. Treat 3 as a list of inputs to supply or p
 | `undefined-reference` | | `LIKE`, `LIKEDS`, `LIKEREC` or `LIKEFILE` names something not declared |
 | `template-host-variable`, `undefined-host-variable` | SQL0312 | An SQL host variable is a template or is not declared |
 | `sql-preprocessor` | SQL0312 | The given `RPGPPOPT` hides the copy that declares a host variable |
-| `host-structure-array` | SQL5011 | A multiple-row `FETCH` targets a structure without `DIM` or `OCCURS` |
+| `host-structure-array` | SQL5011 | A multiple-row `FETCH` (literal count or host count) targets a structure without `DIM` or `OCCURS` (reason 21). Both FETCH rules point to the use and the declaration. |
+| `host-array-elem-dimension` | SQL5011 | A multi-row fetch uses an array with `DIM(%ELEM(...))`. Conditional, observed as reason 22 in IBM i 7.5. Check the actual storage capacity and use a literal or an earlier numeric constant. |
+| `trailing-statement` | RNF5508 | Extra tokens follow a free-form RPG statement on the same line. Conditional, observed on IBM i 7.5. |
 | `structure`, `directive` | | Unbalanced blocks, procedures, structures, literals or `/IF` groups |
 
 An empty message column means that no public source confirmed the identifier.
@@ -94,8 +96,20 @@ An empty message column means that no public source confirmed the identifier.
 
 - The scanner covers `**FREE`, column-limited free form, and F, D, P and C specifications. I and O specifications are only reported as not analyzed.
 - It does not check types, expressions, prototypes, parameter lists, most keywords, SQL syntax or binding.
-- It has not been compared with an IBM i compiler. Message numbers come from public documentation and listings. The compiler may report another number or several messages for one cause. Do not match reports by counting messages.
+- Selected synthetic programs were checked against IBM i 7.5. Other message numbers come from documentation and listings. The scanner cannot establish a successful native build. The compiler may report another number or several messages for one cause. Do not match reports by counting messages.
 - `external-name-case` assumes objects with ordinary uppercase names. Put an extended name in double quotes inside the literal.
+
+### SQL boundaries and qualified hosts
+
+For `FETCH ... FOR :bounds.lim ROWS INTO :holder.batch`, the scanner recognizes a dotted count and checks the declared member `batch` rather than inferring its shape from `holder`. If the member layout cannot be resolved, the report records a `fetch-target` gap. The check does not establish the runtime count or allocated capacity.
+
+The scanner keeps internal semicolons inside nested SQL BEGIN blocks, including labeled blocks and quoted labels. It distinguishes control labels from host variables. Two ordinary RPG statements on one line can produce RNF5508. Code after an outer SQL terminator instead produces a local `sql-trailing-code` entry in `incomplete`, without an IBM message or a compile error.
+
+In a synthetic IBM i 7.5 comparison, both layouts compiled with severity 00. In `exec sql values 1 into :qty; qty=2;`, the generated RPG showed the assignment only in a comment. The next executable assignment was `qty=3;`. Moving `qty=2;` to a separate line preserved it as executable RPG. Keep following code on its own line and inspect the precompiler output before relying on it.
+
+With either `FOR :qty ROWS` or `FOR :bounds.lim ROWS`, an undimensioned destination DS produced SQL5011 reason 21 at severity 30. The corresponding `DIM(9)` cases compiled with severity 00.
+
+The scanner does not validate SQL label matching or the full SQL PL grammar.
 
 ## Sources
 

@@ -64,6 +64,26 @@ pub(super) fn run(
             }
         }
     }
+    for extra in &m.sql_trailing {
+        r.gaps.push(Gap::new(
+            "sql-trailing-code",
+            "The SQL precompiler may omit code after the SQL terminator on this line.".into(),
+            "Move the following code to its own line and inspect the generated RPG.",
+            vec![],
+            Some(r.position(extra)),
+        ));
+    }
+    for extra in &m.trailing {
+        r.report(
+            "trailing-statement",
+            Some("RNF5508"),
+            Certainty::Conditional,
+            extra,
+            "Another token follows a free-form statement on the same line.".into(),
+            "Place the next statement on its own line and check the target compiler.".into(),
+            None,
+        );
+    }
     for (message, at) in &m.problems {
         r.findings.push(Finding {
             rule: "structure",
@@ -767,10 +787,11 @@ impl<'a> Rules<'a> {
             }
             return;
         }
-        let blocked = toks
-            .windows(3)
-            .any(|w| w[0].is("FOR") && (w[2].is("ROWS") || w[2].is("ROW")))
-            && toks.iter().any(|t| t.is("FETCH"));
+        let blocked = toks.get(2).is_some_and(|t| t.is("FETCH"))
+            && toks
+                .iter()
+                .enumerate()
+                .any(|(i, tok)| tok.is("FOR") && row_count(&toks[i + 1..]));
         for host in hosts(calc) {
             let Some(name) = self.lookup(calc.scope, &host.text) else {
                 if !host.text.starts_with("SQL") {
@@ -790,24 +811,67 @@ impl<'a> Rules<'a> {
                 );
             }
         }
-        let into = toks.windows(3).find(|w| w[0].is("INTO") && w[1].is(":"));
-        if let Some(target) = into.map(|w| &w[2]).filter(|_| blocked) {
-            let array = self
+        if !blocked {
+            return;
+        }
+        if let Some(i) = toks
+            .windows(3)
+            .position(|w| w[0].is("INTO") && w[1].is(":"))
+        {
+            let mut target = &toks[i + 2];
+            let Some(mut def) = self
                 .m
                 .defs
                 .iter()
                 .filter(|d| d.name == target.text && (d.scope.is_none() || d.scope == calc.scope))
                 .max_by_key(|d| d.scope.is_some())
-                .map(|d| d.kind == Type::Ds && (d.has("DIM") || d.has("OCCURS")));
-            if array == Some(false) {
+            else {
+                return;
+            };
+            // The outer DS does not determine the array shape of a member.
+            let mut tail = &toks[i + 3..];
+            while let [dot, member, rest @ ..] = tail {
+                if !dot.is(".") {
+                    break;
+                }
+                let Some(child) = def.members.iter().find(|d| d.name == member.text) else {
+                    self.gaps.push(Gap::new(
+                        "fetch-target",
+                        "Cannot resolve the qualified FETCH target.".into(),
+                        "Check the member layout with the SQL precompiler.",
+                        vec![member.text.clone()],
+                        Some(self.position(member)),
+                    ));
+                    return;
+                };
+                target = member;
+                def = child;
+                tail = rest;
+            }
+            if def.kind != Type::Ds || !(def.has("DIM") || def.has("OCCURS")) {
                 self.report(
                     "host-structure-array",
                     Some("SQL5011"),
                     Certainty::Definite,
                     target,
-                    format!("A multiple-row FETCH needs a data structure with DIM or OCCURS, and {} has neither.", target.text),
+                    format!("A multiple-row FETCH requires a data structure array. {} is not a DS with DIM or OCCURS (reason 21).", target.text),
                     "Declare the target as a data structure array with at least that many rows.".into(),
-                    None,
+                    Some(def.tok.at),
+                );
+            } else if def
+                .key("DIM")
+                .is_some_and(|dim| dim.args.iter().any(|t| t.is("%ELEM")))
+            {
+                // In ILE RPG this is a valid dimension. The IBM i 7.5 SQL
+                // precompiler rejected it with SQL5011 reason 22 in a blocked FETCH.
+                self.report(
+                    "host-array-elem-dimension",
+                    Some("SQL5011"),
+                    Certainty::Conditional,
+                    target,
+                    format!("The SQL precompiler may not resolve DIM(%ELEM(...)) on {} for a multiple-row FETCH (reason 22).", target.text),
+                    "Verify the allocated capacity. Use the same literal or an earlier numeric constant for both dimensions and recompile with CRTSQLRPGI.".into(),
+                    Some(def.tok.at),
                 );
             }
         }
@@ -939,9 +1003,26 @@ enum Need {
     Member,
     Option(Preprocessor),
 }
+fn row_count(tokens: &[Tok]) -> bool {
+    let mut tail = match tokens {
+        [count, rest @ ..] if count.kind == Kind::Number => rest,
+        [colon, host, rest @ ..] if colon.is(":") && host.kind == Kind::Word => rest,
+        _ => return false,
+    };
+    while let [dot, member, rest @ ..] = tail {
+        if !dot.is(".") || member.kind != Kind::Word {
+            break;
+        }
+        tail = rest;
+    }
+    tail.first().is_some_and(|t| t.is("ROWS") || t.is("ROW"))
+}
 fn hosts(calc: &Calc) -> impl Iterator<Item = &Tok> {
     calc.toks.windows(2).filter_map(|w| {
-        (w[0].is(":") && w[1].kind == Kind::Word && !w[1].text.starts_with(['*', '%']))
-            .then_some(&w[1])
+        (w[0].kind != Kind::SqlLabelColon
+            && w[0].is(":")
+            && w[1].kind == Kind::Word
+            && !w[1].text.starts_with(['*', '%']))
+        .then_some(&w[1])
     })
 }
