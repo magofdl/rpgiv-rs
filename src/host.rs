@@ -120,7 +120,7 @@ impl Machine<'_> {
             Kind::Pointer => return Err("cannot load pointer".into()),
             Kind::Char(_) | Kind::VarChar(_) => Value::Text(raw.to_owned()),
             Kind::Void | Kind::Record(_) => return Err("expected scalar".into()),
-            Kind::Int | Kind::Decimal(..) | Kind::Packed(..) => decimal(raw)?,
+            Kind::Int3 | Kind::Int | Kind::Decimal(..) | Kind::Packed(..) => decimal(raw)?,
             Kind::Ind => Value::Flag(match raw {
                 "1" => true,
                 "0" => false,

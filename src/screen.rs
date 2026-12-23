@@ -375,7 +375,7 @@ impl<'a> Machine<'a> {
         } else {
             if !matches!(
                 self.field(&list.rrn)?.0,
-                Kind::Int | Kind::Decimal(_, 0) | Kind::Packed(_, 0)
+                Kind::Int3 | Kind::Int | Kind::Decimal(_, 0) | Kind::Packed(_, 0)
             ) {
                 return Err("expected integer RRN field".into());
             }
@@ -434,7 +434,7 @@ impl<'a> Machine<'a> {
             let row = list.rows[&i].clone();
             if !matches!(
                 self.field(&field)?.0,
-                Kind::Int | Kind::Decimal(_, 0) | Kind::Packed(_, 0)
+                Kind::Int3 | Kind::Int | Kind::Decimal(_, 0) | Kind::Packed(_, 0)
             ) {
                 return Err("expected integer RRN field".into());
             }

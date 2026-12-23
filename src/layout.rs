@@ -25,7 +25,7 @@ impl Machine<'_> {
         let limit = self.eval(end)?;
         if !matches!(
             self.field(k)?.0,
-            Kind::Int | Kind::Decimal(_, 0) | Kind::Packed(_, 0)
+            Kind::Int3 | Kind::Int | Kind::Decimal(_, 0) | Kind::Packed(_, 0)
         ) {
             return Err("FOR requires integer counter".into());
         }
@@ -43,6 +43,8 @@ impl Machine<'_> {
             return self.eval(e);
         };
         match (t, s.as_str()) {
+            (Kind::Int3, "*HIVAL") => decimal("127"),
+            (Kind::Int3, "*LOVAL") => decimal("-128"),
             (Kind::Decimal(p, 0) | Kind::Packed(p, 0), "*HIVAL" | "*LOVAL") => {
                 let n = pow(*p) - BigInt::from(1);
                 Ok(Value::Num(Number::from_integer(if s == "*LOVAL" {
@@ -157,7 +159,7 @@ impl Kind {
     pub(super) fn storage_width(&self) -> Option<usize> {
         match self {
             Self::Char(w) => Some(*w),
-            Self::Ind => Some(1),
+            Self::Ind | Self::Int3 => Some(1),
             Self::Decimal(p, _) => Some(*p as usize),
             Self::Packed(p, _) => Some(*p as usize / 2 + 1),
             _ => None,
@@ -201,6 +203,16 @@ pub(super) fn encode(ty: &Kind, value: &Value) -> Res<Vec<u8>> {
                 Ok(encode_decimal(&raw, *p as usize)?.into_bytes())
             }
         }
+        Kind::Int3 => {
+            let Value::Small(n) = ty.cast(value.clone())? else {
+                return Err("expected INT(3)".into());
+            };
+            let signed = n
+                .integer()
+                .and_then(|x| i8::try_from(x).ok())
+                .ok_or("decimal overflow")?;
+            Ok(signed.to_be_bytes().to_vec())
+        }
         Kind::Ind => Ok(value.render().into_bytes()),
         _ => value.bytes(),
     }
@@ -210,6 +222,9 @@ pub(super) fn decode(ty: &Kind, key: &str, b: &[u8]) -> Res<Value> {
         return Ok(Value::image(b.to_vec()));
     }
     let raw = match ty {
+        Kind::Int3 => {
+            i8::from_be_bytes(b.try_into().map_err(|_| "invalid INT(3) width")?).to_string()
+        }
         Kind::Packed(p, s) => unpacked(b, *p, *s)?,
         _ => {
             if !b.is_ascii() {

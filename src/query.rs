@@ -139,7 +139,12 @@ impl Machine<'_> {
                                 })
                             })
                         },
-                        |(_, t)| matches!(t, Kind::Decimal(..) | Kind::Packed(..) | Kind::Int),
+                        |(_, t)| {
+                            matches!(
+                                t,
+                                Kind::Decimal(..) | Kind::Packed(..) | Kind::Int | Kind::Int3
+                            )
+                        },
                     );
                 defs.push(format!(
                     "{} {}",

@@ -79,9 +79,13 @@ impl Tokens {
         }
         if t == "INT" {
             self.need("(")?;
-            self.need("10")?;
+            let ty = match self.get()?.as_str() {
+                "3" => Kind::Int3,
+                "10" => Kind::Int,
+                width => return Err(format!("unsupported INT({width})")),
+            };
             self.need(")")?;
-            return Ok(Kind::Int);
+            return Ok(ty);
         }
         if t == "POINTER" {
             self.need("(")?;

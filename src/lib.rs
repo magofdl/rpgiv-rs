@@ -54,6 +54,7 @@ pub enum Value {
 pub enum Kind {
     Record(String),
     Int,
+    Int3,
     Void,
     Decimal(u32, u32),
     Packed(u32, u32),
@@ -234,7 +235,7 @@ impl Kind {
         match self {
             Self::Record(_) | Self::Void => Value::Unit,
             Self::Packed(p, s) => Self::Decimal(*p, *s).init(),
-            Self::Int => Value::Small(Compact::ZERO),
+            Self::Int | Self::Int3 => Value::Small(Compact::ZERO),
             Self::Decimal(_, s) if *s <= 18 => Value::Small(Compact::from_parts(0, *s).unwrap()),
             Self::Decimal(..) => Value::Num(Number::zero()),
             Self::VarChar(_) => Value::Text(String::new()),
@@ -250,10 +251,16 @@ impl Kind {
                 b.resize(*w, b' ');
                 Ok(Value::image(b))
             }
-            (Self::Int, v) => {
+            (Self::Int | Self::Int3, v) => {
                 let i = Kind::Decimal(10, 0).cast(v)?;
                 if let Value::Small(n) = i
-                    && n.integer().is_some_and(|x| i32::try_from(x).is_ok())
+                    && n.integer().is_some_and(|x| {
+                        if matches!(self, Self::Int3) {
+                            i8::try_from(x).is_ok()
+                        } else {
+                            i32::try_from(x).is_ok()
+                        }
+                    })
                 {
                     Ok(i)
                 } else {
