@@ -10,6 +10,7 @@ pub(super) enum Kind {
     Text,
     Number,
     Symbol,
+    SqlLabelColon,
 }
 #[derive(Clone, Debug)]
 pub(super) struct Tok {
@@ -125,19 +126,54 @@ impl Lexer {
     fn in_sql(&self) -> bool {
         self.out.len() >= 2 && self.out[0].is("EXEC") && self.out[1].is("SQL")
     }
-    // Keep a compound SQL statement together across lines. Only a standalone
-    // END closes a block, so CASE ... END and END IF do not end the SQL unit.
+    // Each part ends at a SQL semicolon. Multiple blocks can start before
+    // the first such delimiter. END IF and an expression ending in END
+    // must not close the surrounding BEGIN.
     fn inner_sql_separator(&mut self) -> bool {
-        let part = &self.out[self.sql_part.max(2)..];
-        if let [first, rest @ ..] = part {
-            let starts_block = first.is("BEGIN")
-                && !matches!(rest, [a,b] if a.is("DECLARE") && b.is("SECTION"))
-                && !matches!(rest, [a] if a.is("WORK") || a.is("TRANSACTION"));
-            if starts_block || (first.is("CREATE") && rest.iter().any(|t| t.is("BEGIN"))) {
+        const CONTROL: [&str; 6] = ["WHILE", "FOR", "LOOP", "REPEAT", "IF", "CASE"];
+        let control = |tok: &Tok| CONTROL.iter().any(|k| tok.is(k));
+        let part = &mut self.out[self.sql_part.max(2)..];
+        let mut i = 0;
+        if self.sql_depth == 0 && part.first().is_some_and(|t| t.is("CREATE")) {
+            let Some(begin) = part.iter().position(|t| t.is("BEGIN")) else {
+                return false;
+            };
+            i = if begin >= 2 && part[begin - 1].is(":") {
+                begin - 2
+            } else {
+                begin
+            };
+        }
+        loop {
+            if let [label, colon, op, ..] = &mut part[i..]
+                && matches!(label.kind, Kind::Text | Kind::Word)
+                && colon.is(":")
+                && (op.is("BEGIN") || (self.sql_depth > 0 && control(op)))
+            {
+                colon.kind = Kind::SqlLabelColon;
+                i += 2;
+            }
+            let [first, rest @ ..] = &part[i..] else {
+                break;
+            };
+            if first.is("BEGIN")
+                && !matches!(rest, [a, b] if a.is("DECLARE") && b.is("SECTION"))
+                && !matches!(rest, [a] if a.is("WORK") || a.is("TRANSACTION"))
+            {
                 self.sql_depth += 1;
-            } else if first.is("END") && rest.is_empty() {
+                i += 1;
+                if part.get(i).is_some_and(|t| t.is("NOT")) {
+                    i += 1;
+                }
+                if part.get(i).is_some_and(|t| t.is("ATOMIC")) {
+                    i += 1;
+                }
+                continue;
+            }
+            if first.is("END") && (rest.is_empty() || matches!(rest, [label] if !control(label))) {
                 self.sql_depth = self.sql_depth.saturating_sub(1);
             }
+            break;
         }
         self.sql_part = if self.sql_depth == 0 {
             0
@@ -718,10 +754,8 @@ pub(super) fn build(e: &Expanded) -> Model {
             if let Err(column) = lexer.line(&chars[from..to], line.at, from) {
                 b.problem("Literal has no closing quote.".into(), line.at, column);
             }
-            // The lexer already filtered comments and quoted semicolons. SQL can
-            // contain compound statements with its own semicolon delimiters.
-            if !lexer.in_sql()
-                && let Some(end) = lexer.out.iter().position(|t| t.is(";"))
+            // Only outer terminators survive lexing, even for compound SQL.
+            if let Some(end) = lexer.out.iter().position(|t| t.is(";"))
                 && let Some(extra) = lexer.out.get(end + 1)
             {
                 b.m.trailing.push(extra.clone());

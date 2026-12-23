@@ -99,6 +99,12 @@ An empty message column means that no public source confirmed the identifier.
 - Selected synthetic programs were checked against IBM i 7.5. Other message numbers come from documentation and listings. The scanner cannot establish a successful native build. The compiler may report another number or several messages for one cause. Do not match reports by counting messages.
 - `external-name-case` assumes objects with ordinary uppercase names. Put an extended name in double quotes inside the literal.
 
+### SQL boundaries and qualified hosts
+
+For `FETCH ... FOR :bounds.lim ROWS INTO :holder.batch`, the scanner recognizes a dotted count and checks the declared member `batch` rather than inferring its shape from `holder`. If the member layout cannot be resolved, the report records a `fetch-target` gap. The check does not establish the runtime count or allocated capacity.
+
+The scanner keeps internal semicolons inside nested SQL BEGIN blocks, including labeled blocks and quoted labels. It distinguishes control labels from host variables. A second RPG statement after an outer SQL terminator on the same line produces a conditional RNF5508 warning. These boundaries are local regression cases, without a native compiler result for the SQL-first pattern. The scanner does not validate SQL label matching or the full SQL PL grammar.
+
 ## Sources
 
 The rules were written from these documents. No code was copied from any project.

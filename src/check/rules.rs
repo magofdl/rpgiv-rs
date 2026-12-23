@@ -70,7 +70,7 @@ pub(super) fn run(
             Some("RNF5508"),
             Certainty::Conditional,
             extra,
-            "Another token follows a free-form RPG statement on the same line.".into(),
+            "Another token follows a free-form statement on the same line.".into(),
             "Place the next statement on its own line and check the target compiler.".into(),
             None,
         );
@@ -778,21 +778,11 @@ impl<'a> Rules<'a> {
             }
             return;
         }
-        // A host count is two tokens (: and the name). Never infer an
-        // array requirement from FETCH FIRST in a SELECT statement.
         let blocked = toks.get(2).is_some_and(|t| t.is("FETCH"))
-            && toks.iter().enumerate().any(|(i, tok)| {
-                tok.is("FOR")
-                    && match &toks[i + 1..] {
-                        [colon, host, row, ..] if colon.is(":") && host.kind == Kind::Word => {
-                            row.is("ROWS") || row.is("ROW")
-                        }
-                        [count, row, ..] if count.kind == Kind::Number => {
-                            row.is("ROWS") || row.is("ROW")
-                        }
-                        _ => false,
-                    }
-            });
+            && toks
+                .iter()
+                .enumerate()
+                .any(|(i, tok)| tok.is("FOR") && row_count(&toks[i + 1..]));
         for host in hosts(calc) {
             let Some(name) = self.lookup(calc.scope, &host.text) else {
                 if !host.text.starts_with("SQL") {
@@ -812,9 +802,15 @@ impl<'a> Rules<'a> {
                 );
             }
         }
-        let into = toks.windows(3).find(|w| w[0].is("INTO") && w[1].is(":"));
-        if let Some(target) = into.map(|w| &w[2]).filter(|_| blocked) {
-            let Some(def) = self
+        if !blocked {
+            return;
+        }
+        if let Some(i) = toks
+            .windows(3)
+            .position(|w| w[0].is("INTO") && w[1].is(":"))
+        {
+            let mut target = &toks[i + 2];
+            let Some(mut def) = self
                 .m
                 .defs
                 .iter()
@@ -823,6 +819,26 @@ impl<'a> Rules<'a> {
             else {
                 return;
             };
+            // The outer DS does not determine the array shape of a member.
+            let mut tail = &toks[i + 3..];
+            while let [dot, member, rest @ ..] = tail {
+                if !dot.is(".") {
+                    break;
+                }
+                let Some(child) = def.members.iter().find(|d| d.name == member.text) else {
+                    self.gaps.push(Gap::new(
+                        "fetch-target",
+                        "Cannot resolve the qualified FETCH target.".into(),
+                        "Check the member layout with the SQL precompiler.",
+                        vec![member.text.clone()],
+                        Some(self.position(member)),
+                    ));
+                    return;
+                };
+                target = member;
+                def = child;
+                tail = rest;
+            }
             if def.kind != Type::Ds || !(def.has("DIM") || def.has("OCCURS")) {
                 self.report(
                     "host-structure-array",
@@ -978,9 +994,26 @@ enum Need {
     Member,
     Option(Preprocessor),
 }
+fn row_count(tokens: &[Tok]) -> bool {
+    let mut tail = match tokens {
+        [count, rest @ ..] if count.kind == Kind::Number => rest,
+        [colon, host, rest @ ..] if colon.is(":") && host.kind == Kind::Word => rest,
+        _ => return false,
+    };
+    while let [dot, member, rest @ ..] = tail {
+        if !dot.is(".") || member.kind != Kind::Word {
+            break;
+        }
+        tail = rest;
+    }
+    tail.first().is_some_and(|t| t.is("ROWS") || t.is("ROW"))
+}
 fn hosts(calc: &Calc) -> impl Iterator<Item = &Tok> {
     calc.toks.windows(2).filter_map(|w| {
-        (w[0].is(":") && w[1].kind == Kind::Word && !w[1].text.starts_with(['*', '%']))
-            .then_some(&w[1])
+        (w[0].kind != Kind::SqlLabelColon
+            && w[0].is(":")
+            && w[1].kind == Kind::Word
+            && !w[1].text.starts_with(['*', '%']))
+        .then_some(&w[1])
     })
 }

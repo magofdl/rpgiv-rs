@@ -626,3 +626,58 @@ fn compound_sql_delimiters_are_not_rpg_statements() {
         &[("trailing-statement", 5)],
     );
 }
+
+#[test]
+fn compound_sql_returns_to_rpg_after_labeled_and_nested_blocks() {
+    for body in [
+        "outerBlock: begin declare n int; set n=1; end outerBlock;",
+        "\"outer block\": begin declare n int; set n=1; end \"outer block\";",
+        "begin begin declare n int; set n=1; end; insert into paints values(2); insert into paints values(3); end;",
+        "begin declare n int default 1; lab: while n>0 do set n=n-1; end while lab; end;",
+        "begin declare n int; set n=case when 1=2 then 1 else 2 end; if n=2 then set n=3; end if; end;",
+    ] {
+        let s = format!(
+            "dcl-s qty int(10);\ndcl-ds palette qualified;\nid int(10);\nend-ds;\nexec sql create procedure paint() language sql\n{}\nqty=2; qty=3;\nexec sql fetch next from tones for :qty rows into :palette;",
+            body.replace("; ", ";\n")
+        );
+        let n = s.lines().count();
+        free(
+            &s,
+            &[("trailing-statement", n), ("host-structure-array", n + 1)],
+        );
+    }
+}
+
+#[test]
+fn qualified_fetch_operands_are_resolved_separately() {
+    let defs = "dcl-ds bounds qualified;\nlim int(10);\nend-ds;\ndcl-ds palette qualified;\nid int(10);\nend-ds;\ndcl-ds holder qualified;\ndcl-ds batch likeds(palette) dim(99);\ndcl-ds single likeds(palette);\nend-ds;";
+    let check = |name: &str| {
+        unit(&format!(
+            "**free\n{defs}\nexec sql fetch next from tones for :bounds.lim rows into :{name};"
+        ))
+    };
+    for (name, line) in [("palette", 5), ("holder.single", 10)] {
+        let u = check(name);
+        assert_eq!(found(&u), [("host-structure-array", 12)]);
+        assert_eq!(u.findings[0].declared_at.as_ref().unwrap().line, line);
+    }
+    assert!(check("holder.batch").findings.is_empty());
+    let unresolved = check("holder.unknown");
+    assert!(unresolved.findings.is_empty());
+    assert!(gaps(&unresolved).contains(&"fetch-target"));
+}
+
+#[test]
+fn sql_terminator_before_rpg_is_conditional() {
+    free("exec sql values :while;", &[("undefined-host-variable", 2)]);
+    free("exec sql values 1; -- ignored ; comment", &[]);
+    let u = free(
+        "dcl-s qty int(10);\nexec sql values 1 into :qty; qty=3;",
+        &[("trailing-statement", 3)],
+    );
+    assert_eq!(u.findings[0].certainty, Certainty::Conditional);
+    free(
+        "exec sql values :missing;",
+        &[("undefined-host-variable", 2)],
+    );
+}
