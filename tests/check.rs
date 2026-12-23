@@ -709,3 +709,76 @@ fn fetch_counts_require_the_same_array_for_simple_and_qualified_hosts() {
         }
     }
 }
+
+#[test]
+fn digits_is_an_invalid_rpg_token_in_both_source_types() {
+    let tmp = Temp::new("digits");
+    let decls = "**free\ndcl-s total int(10) inz(123);\ndcl-s answer char(6);\n";
+    for (dir, file, sql, line) in [
+        ("free", "demo.rpgle", "", 4),
+        (
+            "sql",
+            "demo.sqlrpgle",
+            "exec sql values 123 into :total;\n",
+            5,
+        ),
+    ] {
+        tmp.write(
+            &format!("{dir}/{file}"),
+            format!("{decls}{sql}answer=%digits(%dec(total:6:0));\n*inlr=*on;\nreturn;\n"),
+        );
+        tmp.write(
+            &format!("{dir}-valid/{file}"),
+            format!("{decls}{sql}answer=%editc(%dec(total:6:0):'X');\n*inlr=*on;\nreturn;\n"),
+        );
+        let valid = cli(
+            &tmp.path(&format!("{dir}-valid")),
+            &["--rpgppopt", "lvl2"],
+            if sql.is_empty() { 0 } else { 3 },
+        );
+        assert_eq!(valid["units"][0]["findings"], json!([]));
+        let r = cli(&tmp.path(dir), &["--rpgppopt", "lvl2"], 1);
+        assert_eq!(r["static_check"]["status"], "errors");
+        let u = &r["units"][0];
+        assert_eq!(u["findings"].as_array().unwrap().len(), 1);
+        let f = &u["findings"][0];
+        assert_eq!(f["ibm_message"], "RNF0604");
+        assert_eq!(f["line"], line);
+        assert_eq!(f["column"], 8);
+        assert_eq!(f["file"], file);
+        assert_eq!(
+            u["incomplete"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|g| g["check"] == "sql-precompiler"),
+            !sql.is_empty()
+        );
+    }
+}
+
+#[test]
+fn digits_check_does_not_infer_errors_from_interpreter_support() {
+    free(
+        "dcl-s label char(6) inz(%digits(1));",
+        &[("invalid-rpg-digits", 2)],
+    );
+    free("dcl-s label char(7) inz('%DIGITS');", &[]);
+    let head = "dcl-s total int(10);\ndcl-s answer char(32);\n";
+    free(
+        &format!("{head}answer='A:'+%char(total)+':'+%DiGiTs(%dec(total:6:0));"),
+        &[("invalid-rpg-digits", 4)],
+    );
+    free(
+        &format!(
+            "{head}answer='A:'+%char(total)+':'+%editc(%dec(total:6:0):'X');\ntotal=%int(total);"
+        ),
+        &[],
+    );
+    free(
+        &format!(
+            "{head}// %digits(total)\nanswer='%DIGITS'; // %digits(1)\nexec sql values digits(123) into :answer;\nexec sql values '%digits' into :answer;"
+        ),
+        &[],
+    );
+}

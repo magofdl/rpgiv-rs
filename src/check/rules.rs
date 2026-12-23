@@ -667,6 +667,7 @@ impl<'a> Rules<'a> {
     }
     fn definition(&mut self, def: &Def, scope: Option<usize>, siblings: &[Def]) {
         for key in &def.keys {
+            self.check_digits(&key.args);
             let Some(target) = key.args.first() else {
                 continue;
             };
@@ -760,7 +761,26 @@ impl<'a> Rules<'a> {
             }
         }
     }
+    // The interpreter implements only a subset of RPG built-ins. Diagnose
+    // this specific token independently of interpreter support.
+    fn check_digits(&mut self, toks: &[Tok]) {
+        for tok in toks
+            .iter()
+            .filter(|t| t.kind == Kind::Word && t.is("%DIGITS"))
+        {
+            self.report(
+                "invalid-rpg-digits",
+                Some("RNF0604"),
+                Certainty::Definite,
+                tok,
+                "%DIGITS is not a valid RPG built-in on IBM i 7.5.".into(),
+                "For zero-padded numeric text, consider %EDITC(value:'X') and verify the width and sign.".into(),
+                None,
+            );
+        }
+    }
     fn calculation(&mut self, calc: &Calc) {
+        self.check_digits(&calc.toks);
         if operation(&calc.toks).is_some_and(|op| NAMING.contains(&op)) {
             return;
         }
