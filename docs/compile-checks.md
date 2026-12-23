@@ -102,7 +102,11 @@ A pipeline should stop on 1, 2 and 4. Treat 3 as a list of inputs to supply or p
 | `template-file-keyword` | | One declaration combines `TEMPLATE` with `USROPN` or another keyword that `LIKEFILE` does not inherit. `RENAME` and `PREFIX` are valid. |
 | `template-file-use` | RNF0655 | An operation uses a template file |
 | `template-use` | RNF0655 | A template is used as storage. `%SIZE` and `%ELEM` are valid anywhere. `%LEN` and `%DECPOS` are valid only in definitions. |
-| `file-field-is-template` | RNF0655 | A file brings in a field with the name of an unqualified template. Needs a catalog, and is always conditional. |
+| `file-field-is-template` | RNF0655 | A global file brings in a field with the name of an unqualified template. Needs a catalog, and is always conditional. |
+| `prototype-field-collision` | RNF0516 | An EXTPGM prototype and an explicit unqualified subfield share a case-insensitive name in the same scope. A matching PR/PI pair is allowed. |
+| `undefined-field` | RNF7030 | A simple field in `%DECPOS` or a free-form `CHAIN` or `SETLL` key is unresolved. Conditional. Missing copies or descriptions leave the name incomplete. |
+| `global-decpos-scale` | RNF3320 | A local PACKED or ZONED declaration takes its scale directly from `%DECPOS(globalField)`. Conditional. Check the keyword in the listing, including severity 20 messages. |
+| `file-parameter-parent` | RNF7535 | A direct file argument and a prototype's LIKEFILE parameter have different RPG parents. Conditional. |
 | `record-format` | | `RENAME` or `EXTNAME` names a format that the catalog does not have |
 | `undefined-reference` | | `LIKE`, `LIKEDS`, `LIKEREC` or `LIKEFILE` names something not declared |
 | `template-host-variable`, `undefined-host-variable` | SQL0312 | An SQL host variable is a template or is not declared |
@@ -114,6 +118,14 @@ A pipeline should stop on 1, 2 and 4. Treat 3 as a list of inputs to supply or p
 | `structure`, `directive` | | Unbalanced blocks, procedures, structures, literals or `/IF` groups |
 
 An empty message column means that no public source confirmed the identifier.
+
+### Procedure scope and file parameters
+
+A local file exposes its record formats to `LIKEREC` within the procedure. Its fields do not become standalone variables. Use a record data structure for I/O. A global template field can still trigger RNF0655 when used directly as storage. See IBM's [file description specifications](https://www.ibm.com/docs/en/i/7.4.0?topic=specifications-file-description).
+
+For a parameter defined with `LIKEFILE(parent)`, compare the RPG parent used by the caller with the one used in the prototype. Referencing the same DDS object and copying attributes such as QUALIFIED and BLOCK does not establish a common parent. The checker compares simple named file arguments in parenthesized calls, following one explicit LIKEFILE link. It does not validate forwarded parameters or full signatures. See the [ILE RPG Reference, LIKEFILE](https://www.ibm.com/docs/it/ssw_ibm_i_76/pdf/sc092508.pdf#page=508).
+
+The scale check covers the direct form `packed(precision:%decpos(x))` and its zoned counterpart. A synthetic IBM i 7.5 comparison reported RNF3320 for a local zoned subfield referencing a global numeric field. A local operand or a confirmed literal scale cleared the diagnostic. Ordinary expressions and same-scope declarations are outside this rule. The checker does not calculate the resulting scale, validate key types or predict secondary compiler messages.
 
 ### Trace SQL host types
 

@@ -1074,3 +1074,173 @@ fn sql_host_like_handles_long_chains_without_recursion() {
     assert_eq!(found(&u), [("sql-host-like", 2052)]);
     assert!(u.findings[0].message.contains("LIKE(BASE)"));
 }
+
+#[test]
+fn local_file_has_formats_but_no_implicit_fields() {
+    let run = |body: &str| {
+        unit_with(
+            body,
+            &[],
+            r#"{"TFILE":{"TREC":["ID","LABEL"]}}"#,
+            &Options::default(),
+        )
+    };
+    let template = "**free\ndcl-ds shape extname('TFILE') template end-ds;";
+    let file = "dcl-f tfile keyed rename(trec:rec2);";
+    let body = format!(
+        "{template}\ndcl-proc load;\n{file}\ndcl-ds row likerec(rec2) inz;\nchain 1 tfile row;\nend-proc;"
+    );
+    assert_eq!(found(&run(&body)), []);
+    assert_eq!(
+        found(&run(&format!("{template}\n{file}"))),
+        [("file-field-is-template", 3); 2]
+    );
+    assert_eq!(
+        found(&run(&body.replace("chain 1", "chain id"))),
+        [("template-use", 6)]
+    );
+    assert_eq!(
+        found(&run(&format!(
+            "{body}\ndcl-proc other;\ndcl-ds bad likerec(rec2);\nend-proc;"
+        ))),
+        [("undefined-reference", 9)]
+    );
+}
+
+#[test]
+fn extpgm_and_unqualified_subfield_share_a_namespace() {
+    let src = "dcl-pr TEST0190 extpgm('TEST0190');
+ *n char(1);
+end-pr;
+dcl-pi TEST0190;
+ arg char(1);
+end-pi;
+dcl-ds estado export;
+ Test0190 pointer;
+end-ds;
+Test0190 = %addr(arg);
+*inlr=*on;";
+    let u = free(src, &[("prototype-field-collision", 9)]);
+    assert_eq!(u.findings[0].ibm_message, Some("RNF0516"));
+    assert_eq!(u.findings[0].declared_at.as_ref().unwrap().line, 2);
+    free(
+        &src.replace("estado export", "estado qualified export")
+            .replace("Test0190 =", "estado.Test0190 ="),
+        &[],
+    );
+    free(&src.replace("Test0190", "ptr"), &[]);
+    free(
+        "dcl-ds row;\n runJob pointer;\nend-ds;\ndcl-pr RUNJOB extpgm('JOB');\nend-pr;",
+        &[("prototype-field-collision", 5)],
+    );
+}
+
+#[test]
+fn missing_simple_decpos_and_io_keys_are_reported_at_use() {
+    let src = "dcl-f stock keyed disk(80);\ndcl-s n int(10);\ndcl-c places %decpos(price);\nn = %decpos(price);\nchain(n) id stock;\nsetll (n:code) stock;";
+    let u = free(
+        src,
+        &[
+            ("undefined-field", 4),
+            ("undefined-field", 5),
+            ("undefined-field", 6),
+            ("undefined-field", 7),
+        ],
+    );
+    assert!(u.findings.iter().all(|f| f.ibm_message == Some("RNF7030")));
+    free(
+        &format!("dcl-s price packed(5:2);\ndcl-s id int(10);\ndcl-s code int(10);\n{src}"),
+        &[],
+    );
+    free(
+        "dcl-f stock keyed disk(80);\nsetll *loval stock;\nchain 1 stock;\nchain data.id stock;\nsetll %kds(keys) stock;",
+        &[],
+    );
+    let partial = free(&src.replace("disk(80)", ""), &[]);
+    assert!(gaps(&partial).contains(&"undefined-names"));
+}
+
+#[test]
+fn likefile_checks_the_parent_of_direct_file_arguments() {
+    let src = "**free
+dcl-f myT keyed usage(*input) template block(*no) extdesc('TFILE') qualified;
+dcl-pr consume;
+ n int(10) value;
+ f likefile(myT);
+end-pr;
+dcl-proc load;
+dcl-f tfile keyed rename(trec:locrec) prefix(n);
+consume(%int(1):tfile);
+end-proc;";
+    let run = |s: &str| unit_with(s, &[], r#"{"TFILE":{"TREC":["ID"]}}"#, &Options::default());
+    for spec in [
+        "keyed rename(trec:locrec) prefix(n)",
+        "keyed usage(*input) block(*no) qualified",
+    ] {
+        let u = run(&src.replace("keyed rename(trec:locrec) prefix(n)", spec));
+        assert_eq!(found(&u), [("file-parameter-parent", 9)]);
+        assert_eq!(u.findings[0].ibm_message, Some("RNF7535"));
+        assert_eq!(u.findings[0].declared_at.as_ref().unwrap().line, 5);
+    }
+    let ok = src.replace("keyed rename(trec:locrec) prefix(n)", "likefile(myT)");
+    assert_eq!(found(&run(&ok)), []);
+    assert_eq!(
+        found(&run(
+            &ok.replace("consume(%int(1):tfile)", "consume(1:*omit)")
+        )),
+        []
+    );
+}
+
+#[test]
+fn decpos_is_valid_for_known_numeric_fields_and_in_expressions() {
+    let src = "dcl-s amount packed(10:2);
+dcl-ds temp qualified;
+ n zoned(63:%decpos(amount));
+end-ds;
+dcl-s total packed(63:%decpos(amount));
+total = %decpos(amount);";
+    let known = free(src, &[]);
+    assert!(!gaps(&known).contains(&"decimal-scale"));
+    let absent = free(
+        &src.replace("dcl-s amount packed(10:2);", "/copy missing"),
+        &[],
+    );
+    let scales: Vec<_> = absent
+        .incomplete
+        .iter()
+        .filter(|g| g.check == "decimal-scale")
+        .collect();
+    assert_eq!(scales.len(), 2);
+    assert!(scales.iter().all(|g| g.reason.contains("RNF3320")));
+}
+
+#[test]
+fn decpos_scale_distinguishes_global_and_local_operands() {
+    let src = "ctl-opt nomain;
+dcl-s x packed(12:2);
+dcl-proc sample export;
+dcl-pi *n;
+end-pi;
+dcl-ds buf qualified;
+ n zoned(63:%decpos(x));
+ c char(63) pos(1);
+end-ds;
+buf.n=x;
+end-proc;";
+    for kind in ["zoned", "packed"] {
+        let body = src.replace("zoned", kind);
+        let u = free(&body, &[("global-decpos-scale", 8)]);
+        assert_eq!(u.findings[0].ibm_message, Some("RNF3320"));
+        assert_eq!(u.findings[0].declared_at.as_ref().unwrap().line, 3);
+        free(
+            &body
+                .replace("%decpos(x)", "2")
+                .replace("buf.n=x", "buf.n=%decpos(x)"),
+            &[],
+        );
+        let local = body.replace("end-pi;", "end-pi;\ndcl-s x packed(12:2);");
+        free(&local, &[]);
+        free(&local.replacen("dcl-s x packed(12:2);", "", 1), &[]);
+    }
+}
