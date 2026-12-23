@@ -1832,3 +1832,99 @@ end-proc;";
     assert_eq!(found(&u), [("procedure-export-argument", 3)]);
     assert_eq!(u.findings[0].at.included_from[0].line, 3);
 }
+
+#[test]
+fn binding_checks_selected_strong_providers_by_exact_external_name() {
+    let tmp = Temp::new("bind-strong");
+    let dir = tmp.path("src");
+    tmp.write(
+        "src/helper.rpgle",
+        "**free
+ctl-opt nomain;
+dcl-pr JxSystem extproc('system');
+end-pr;
+dcl-pr unused extproc('never') end-pr;
+dcl-proc JxSystem export;
+dcl-pi *n;
+end-pi;
+return;
+end-proc;",
+    );
+    let base = cli(&dir, &[], 0);
+    assert_eq!(base["binding"]["status"], "unverified");
+    let check = |symbols: Value| {
+        let path = tmp.write(
+            "inventory.json",
+            json!({"providers":[{"name":"LAB/RUNTIME","strong":symbols}]}).to_string(),
+        );
+        let r = cli(&dir, &["--bind-inventory", &path], 0);
+        assert_eq!(r["native"]["bind"], "not_run");
+        assert_eq!(r["static_check"], base["static_check"]);
+        r["binding"].clone()
+    };
+    let conflict = check(json!(["system"]));
+    assert_eq!(conflict["status"], "issues");
+    assert_eq!(
+        conflict["symbols"]["system"]["providers"],
+        json!(["module:helper.rpgle", "provider:LAB/RUNTIME"])
+    );
+    assert_eq!(conflict["symbols"]["system"]["ibm_message"], "CPD5D03");
+    for other in [json!([]), json!(["SYSTEM"]), json!(["System"])] {
+        let r = check(other);
+        assert_eq!(r["status"], "no_conflicts");
+        assert_eq!(r["symbols"]["system"]["status"], "unique");
+        assert!(r["symbols"]["never"].is_null());
+    }
+}
+
+#[test]
+fn binding_references_require_use_and_an_explicit_inventory() {
+    let tmp = Temp::new("bind-import");
+    let dir = tmp.path("src");
+    tmp.write(
+        "src/main.rpgle",
+        "**free
+dcl-pr useIt extproc('Mixed') end-pr;
+dcl-pr unused extproc('Absent') end-pr;
+useIt();",
+    );
+    assert_eq!(cli(&dir, &[], 0)["binding"]["status"], "unverified");
+    for (symbol, expected) in [("Mixed", "unique"), ("MIXED", "unresolved")] {
+        let path = tmp.write(
+            "links.json",
+            json!({"providers":[{"name":"LAB/S","strong":[symbol]}]}).to_string(),
+        );
+        let r = cli(&dir, &["--bind-inventory", &path], 0);
+        assert_eq!(r["binding"]["symbols"]["Mixed"]["status"], expected);
+        assert!(r["binding"]["symbols"]["Absent"].is_null());
+    }
+    let invalid = tmp.write(
+        "bad.json",
+        r#"{"providers":[{"name":"X","strong":[]},{"name":"X","strong":[]}]}"#,
+    );
+    cli(&dir, &["--bind-inventory", &invalid], 2);
+}
+
+#[test]
+fn binding_distinguishes_private_calls_and_two_selected_external_providers() {
+    let tmp = Temp::new("bind-selected");
+    let dir = tmp.path("src");
+    tmp.write(
+        "src/helper.rpgle",
+        "**free
+ctl-opt nomain;
+dcl-pr localTask extproc('privateTask') end-pr;
+dcl-proc mainTask export;
+localTask();
+end-proc;
+dcl-proc localTask;
+end-proc;",
+    );
+    let inventory=tmp.write("providers.json",r#"{"providers":[{"name":"A","strong":["same"]},{"name":"B","strong":["same"]}],"references":["other"]}"#);
+    let r = cli(&dir, &["--bind-inventory", &inventory], 0);
+    let s = &r["binding"]["symbols"];
+    assert_eq!(s["same"]["status"], "duplicate_strong");
+    assert_eq!(s["other"]["status"], "unresolved");
+    assert_eq!(s["MAINTASK"]["status"], "unique");
+    assert!(s["privateTask"].is_null());
+}

@@ -1,7 +1,7 @@
 //! `rpgiv check`: examine every unit of a directory, then optionally launch the local trial.
 use rpgiv_rs::check::{
-    Availability, Catalog, Certainty, Copy, Naming, Opening, Options, Preprocessor,
-    ProgramAvailability, Target, Unit, check_with_target,
+    Availability, BindInventory, Catalog, Certainty, Copy, Naming, Opening, Options, Preprocessor,
+    ProgramAvailability, Target, Unit, assess_binding, check_with_target,
 };
 use serde_json::{Value, json};
 use std::{
@@ -18,6 +18,7 @@ Check complete RPG units and their copies before compiling on IBM i. Nothing in 
   --include DIR        Search DIR for copy members. Repeatable, in order.
   --member NAME=PATH   Supply a copy operand exactly as written, such as *LIBL/COPYSRC,DATES=dates.rpgleinc.
   --catalog DIR        External descriptions: NAME.pf, NAME.lf, NAME.dds or *.json. Repeatable.
+  --bind-inventory FILE Compare selected strong providers with module exports and references.
   --program NAME=STATE Simulate a *PGM as available or missing. Repeatable.
   --printer NAME=STATE Simulate a printer file as available, redirected or missing. Repeatable.
   --define NAME        Condition defined by the compile command. Repeatable.
@@ -43,6 +44,7 @@ struct Arguments {
     include: Vec<PathBuf>,
     members: BTreeMap<String, PathBuf>,
     catalogs: Vec<PathBuf>,
+    binding: Option<BindInventory>,
     programs: BTreeMap<String, ProgramAvailability>,
     printers: BTreeMap<String, Availability>,
     options: Options,
@@ -68,6 +70,16 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
             "--catalog" => out.catalogs.push(value()?.into()),
             "--define" => out.options.defined.push(value()?),
             "--report" => out.report = Some(value()?.into()),
+            "--bind-inventory" => {
+                if out.binding.is_some() {
+                    return Err("duplicate --bind-inventory".into());
+                }
+                let path = value()?;
+                out.binding = Some(
+                    serde_json::from_str(&read(Path::new(&path))?)
+                        .map_err(|e| format!("{path}: {e}"))?,
+                );
+            }
             "--program" => {
                 let pair = value()?;
                 let (name, state) = pair.split_once('=').ok_or("--program needs NAME=STATE")?;
@@ -517,6 +529,23 @@ fn summary(units: &[Unit], report: &Value) {
             }
         }
     }
+    let binding = &report["binding"];
+    println!(
+        "Binding inventory: {}",
+        binding["status"].as_str().unwrap_or_default()
+    );
+    if let Some(symbols) = binding["symbols"].as_object() {
+        for (name, item) in symbols {
+            if item["status"] == "duplicate_strong" {
+                println!(
+                    "  BIND possible CPD5D03 for {name:?}, duplicate strong definitions in {}",
+                    item["providers"]
+                );
+            } else if item["status"] == "unresolved" {
+                println!("  BIND unresolved reference {name:?} in supplied inventory");
+            }
+        }
+    }
     println!(
         "Static check: {}. Trial: {}. IBM i precompile, compile and bind: not run.",
         report["static_check"]["status"].as_str().unwrap_or(""),
@@ -579,6 +608,7 @@ pub fn execute(args: &[String]) -> Result<u8, String> {
             "warnings": units.iter().map(|u| u.warnings.len()).sum::<usize>(),
             "incomplete": incomplete,
         },
+        "binding": assess_binding(&units,a.binding.as_ref())?,
         "units": units,
         "native": {"sql_precompile": "not_run", "compile": "not_run", "bind": "not_run"},
     });

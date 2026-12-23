@@ -84,6 +84,8 @@ A pipeline should stop on 1, 2 and 4. Treat 3 as a list of inputs to supply or p
 | `units[].findings` | Rule, expected IBM message, certainty, action, `file`, `line`, `column` and `included_from` |
 | `units[].warnings` | Nonblocking diagnostics with IBM message, severity, operation location, declaration and suggested action. `static_check.warnings` counts all occurrences. |
 | `units[].sql_risks` | Potential SQL0305 at a direct SUM projection with an unprotected host target. |
+| `binding` | Optional comparison of selected strong procedure providers and references. Independent of `native.bind`. |
+| `units[].symbols` | Recognized module exports, references and names with unknown external spelling. |
 | `units[].programs` | One entry per external program call site with target, location, context and assumed availability. |
 | `units[].printers` | Runtime printer inventory with declaration location, opening mode, simulated availability and optional risk. |
 | `units[].incomplete` | What was not checked, why, and what to supply |
@@ -94,6 +96,25 @@ A pipeline should stop on 1, 2 and 4. Treat 3 as a list of inputs to supply or p
 `passed` only means that the trial returned 0. A trial that records known failures and still returns 0 also shows `passed`, so read its own results.
 
 `definite` means the supplied source proves the error. `conditional` means a missing copy or description could change the answer. Both count as errors.
+
+## Compare selected binding providers
+
+Use `rpgiv check sources --unit helper.rpgle --bind-inventory selected.json --json` to check one proposed link. Choose only the modules that belong in that link. Each selected source contributes its own exports automatically. List additional **selected** providers in `selected.json`. Do not list every candidate in a binding directory or repeat a source module as a provider.
+
+```json
+{
+  "providers": [
+    {"name": "LAB/RUNTIME", "strong": ["system", "calculate"]}
+  ],
+  "references": ["calculate"]
+}
+```
+
+The optional `references` list supplements calls found in source. An empty `providers` array explicitly selects no additional definitions. Without an inventory the binding status stays `unverified`. The native binder always remains `not_run`.
+
+For example, a free-form `DCL-PROC JxSystem EXPORT` with a matching `DCL-PR JxSystem EXTPROC('system')` exports `system`. The example inventory supplies a second strong definition, so `binding.symbols.system` reports `duplicate_strong` and possible CPD5D03. In the IBM i 7.5 laboratory example, the binder ended with CPF5D05. Changing the provider symbol to `SYSTEM` avoids that collision. An exact match from a single provider is `unique`. A reference without a matching definition is `unresolved`. An unused prototype alone creates neither a definition nor a reference. See IBM's [duplicate symbol rules](https://www.ibm.com/docs/en/i/7.5.0?topic=resolution-duplicate-symbols).
+
+The comparison covers simple free-form procedure exports, literal external names and direct calls through EXTPROC prototypes. It does not resolve dynamic names, `*DCLCASE`, fixed P specifications, weak exports, binder options, directory selection order or signatures. Supply exact external spellings. Inspect `binding.status` separately for `issues`, `unverified` or `no_conflicts`. This comparison does not affect static error totals, exit codes or trial gating. A conflict-free inventory cannot establish native link success.
 
 ## Inspect nullable aggregates
 

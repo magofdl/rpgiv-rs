@@ -2,6 +2,8 @@
 //!
 //! The interpreter's parser stops at the first unsupported statement. This module reads whole
 //! units with a tolerant scanner instead, so one missing copy does not hide later errors.
+mod binding;
+pub use binding::{BindInventory, BindReport, Provider, Resolution, Symbols, assess_binding};
 mod catalog;
 mod expand;
 mod model;
@@ -116,6 +118,7 @@ pub struct Unit {
     pub warnings: Vec<Warning>,
     pub printers: Vec<Printer>,
     pub sql_risks: Vec<SqlRisk>,
+    pub symbols: Symbols,
     pub programs: Vec<ProgramCall>,
     pub incomplete: Vec<Gap>,
     /// Whether the local interpreter could load the whole unit. This is not a compile result.
@@ -173,6 +176,7 @@ pub fn check_with_target(
         warnings: warnings::collect(&expanded, &model),
         printers: printers::collect(&expanded, &model),
         sql_risks: sql_risks::collect(&expanded, &model),
+        symbols: binding::collect(&model),
         programs: programs::collect(&expanded, &model),
         incomplete,
         interpreter: interpreter(&expanded),
