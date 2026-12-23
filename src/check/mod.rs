@@ -7,7 +7,9 @@ mod expand;
 mod model;
 mod printers;
 mod programs;
+mod sql_risks;
 pub use programs::{ProgramAvailability, ProgramCall};
+pub use sql_risks::SqlRisk;
 mod rules;
 pub use printers::{Availability, Opening, Printer};
 mod warnings;
@@ -113,6 +115,7 @@ pub struct Unit {
     pub findings: Vec<Finding>,
     pub warnings: Vec<Warning>,
     pub printers: Vec<Printer>,
+    pub sql_risks: Vec<SqlRisk>,
     pub programs: Vec<ProgramCall>,
     pub incomplete: Vec<Gap>,
     /// Whether the local interpreter could load the whole unit. This is not a compile result.
@@ -169,6 +172,7 @@ pub fn check_with_target(
         findings,
         warnings: warnings::collect(&expanded, &model),
         printers: printers::collect(&expanded, &model),
+        sql_risks: sql_risks::collect(&expanded, &model),
         programs: programs::collect(&expanded, &model),
         incomplete,
         interpreter: interpreter(&expanded),

@@ -83,6 +83,7 @@ A pipeline should stop on 1, 2 and 4. Treat 3 as a list of inputs to supply or p
 | `static_check` | `status` is `clean`, `incomplete` or `errors`. `errors.locations` counts each source position once, even when several units copy it. |
 | `units[].findings` | Rule, expected IBM message, certainty, action, `file`, `line`, `column` and `included_from` |
 | `units[].warnings` | Nonblocking diagnostics with IBM message, severity, operation location, declaration and suggested action. `static_check.warnings` counts all occurrences. |
+| `units[].sql_risks` | Potential SQL0305 at a direct SUM projection with an unprotected host target. |
 | `units[].programs` | One entry per external program call site with target, location, context and assumed availability. |
 | `units[].printers` | Runtime printer inventory with declaration location, opening mode, simulated availability and optional risk. |
 | `units[].incomplete` | What was not checked, why, and what to supply |
@@ -93,6 +94,10 @@ A pipeline should stop on 1, 2 and 4. Treat 3 as a list of inputs to supply or p
 `passed` only means that the trial returned 0. A trial that records known failures and still returns 0 also shows `passed`, so read its own results.
 
 `definite` means the supplied source proves the error. `conditional` means a missing copy or description could change the answer. Both count as errors.
+
+## Inspect nullable aggregates
+
+`rpgiv check sources --naming sys` reports a runtime SQL0305 risk when a direct SUM in SELECT INTO has no corresponding null indicator. The scan pairs top-level projections and targets in order. COUNT, a surrounding COALESCE and indicator targets do not trigger this rule. This is a syntactic check. It does not evaluate predicates, infer nullability through expressions or inspect cursor fetches. It leaves the SQL precompiler gap, warning totals and exit status unchanged. The [execution subset](../README.md) is narrower than the scanner.
 
 ## Check external programs before a trial
 

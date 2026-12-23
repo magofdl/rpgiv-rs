@@ -447,6 +447,12 @@ fn summary(units: &[Unit], report: &Value) {
             );
             println!("    Action: {}", w.action);
         }
+        for risk in &unit.sql_risks {
+            println!(
+                "  RUNTIME {}:{} possible {} if SUM returns NULL for :{} without an indicator. Supply a null indicator or an appropriate COALESCE default.",
+                risk.at.file, risk.at.line, risk.ibm_message, risk.target
+            );
+        }
         for call in &unit.programs {
             let state = match call.availability {
                 ProgramAvailability::Unverified => "unverified",

@@ -1756,3 +1756,30 @@ endif;
         assert!(calls[1]["risk"].as_str().unwrap().contains("MCH3401"));
     }
 }
+
+#[test]
+fn nullable_sum_is_a_runtime_risk_only_for_unprotected_targets() {
+    let tmp = Temp::new("sql-null");
+    for (select, into, risk) in [
+        ("sum(A)", ":total", true),
+        ("sum(A)", ":total :ni", false),
+        ("sum(A)", ":total indicator :ni", false),
+        ("coalesce(sum(A),0)", ":total", false),
+        ("count(*)", ":total", false),
+        ("count(*), sum(A)", ":ni, :total", true),
+    ] {
+        tmp.write("src/test.sqlrpgle",format!("**free\ndcl-s total packed(15:2) inz(7);\ndcl-s ni int(5);\nexec sql select {select} into {into} from QTEMP/LABA where N=1;"));
+        let r = cli(&tmp.path("src"), &["--naming", "sys"], 3);
+        let u = &r["units"][0];
+        assert_eq!(u["findings"], json!([]));
+        assert_eq!(
+            u["sql_risks"].as_array().unwrap().len(),
+            usize::from(risk),
+            "{select} {into}"
+        );
+        if risk {
+            assert_eq!(u["sql_risks"][0]["ibm_message"], "SQL0305");
+            assert_eq!(u["sql_risks"][0]["target"], "TOTAL");
+        }
+    }
+}

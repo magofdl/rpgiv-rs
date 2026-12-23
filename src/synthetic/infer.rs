@@ -43,6 +43,11 @@ impl Hints {
         use Expr::*;
         match e {
             Var(k) => self.field(k, t),
+            IsoDate(x) => self.expr(x, Some(Kind::Packed(8, 0))),
+            DiffYears(a, b) => {
+                self.expr(a, None);
+                self.expr(b, None);
+            }
             Binary(op, a, b) => {
                 let arith = matches!(op.as_str(), "-" | "*" | "/" | "%DIV" | "%REM")
                     .then_some(Kind::Decimal(12, 0));
