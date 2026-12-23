@@ -64,6 +64,15 @@ pub(super) fn run(
             }
         }
     }
+    for extra in &m.sql_trailing {
+        r.gaps.push(Gap::new(
+            "sql-trailing-code",
+            "The SQL precompiler may omit code after the SQL terminator on this line.".into(),
+            "Move the following code to its own line and inspect the generated RPG.",
+            vec![],
+            Some(r.position(extra)),
+        ));
+    }
     for extra in &m.trailing {
         r.report(
             "trailing-statement",

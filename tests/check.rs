@@ -668,16 +668,44 @@ fn qualified_fetch_operands_are_resolved_separately() {
 }
 
 #[test]
-fn sql_terminator_before_rpg_is_conditional() {
+fn sql_terminator_before_rpg_is_not_a_compile_error() {
     free("exec sql values :while;", &[("undefined-host-variable", 2)]);
     free("exec sql values 1; -- ignored ; comment", &[]);
-    let u = free(
-        "dcl-s qty int(10);\nexec sql values 1 into :qty; qty=3;",
+    for separator in [" ", "\n"] {
+        let u = free(
+            &format!("dcl-s qty int(10);\nexec sql values 1 into :qty;{separator}qty=2;\nqty=3;"),
+            &[],
+        );
+        let gap = u.incomplete.iter().find(|g| g.check == "sql-trailing-code");
+        assert_eq!(gap.is_some(), separator == " ");
+        if let Some(gap) = gap {
+            assert_eq!(gap.at.as_ref().unwrap().line, 3);
+        }
+    }
+    free(
+        "dcl-s qty int(10);\nqty=1; qty=2;\nqty=3;",
         &[("trailing-statement", 3)],
     );
-    assert_eq!(u.findings[0].certainty, Certainty::Conditional);
     free(
         "exec sql values :missing;",
         &[("undefined-host-variable", 2)],
     );
+}
+
+#[test]
+fn fetch_counts_require_the_same_array_for_simple_and_qualified_hosts() {
+    for count in [":qty", ":bounds.lim"] {
+        for dim in ["", " dim(9)"] {
+            let code = format!(
+                "dcl-s qty int(10);\ndcl-ds bounds qualified;\nlim int(10);\nend-ds;\ndcl-ds batch qualified{dim};\nid int(10);\nend-ds;\nexec sql fetch next from items for {count} rows into :batch;"
+            );
+            if dim.is_empty() {
+                let u = free(&code, &[("host-structure-array", 9)]);
+                assert_eq!(u.findings[0].ibm_message, Some("SQL5011"));
+                assert!(u.findings[0].message.contains("reason 21"));
+            } else {
+                free(&code, &[]);
+            }
+        }
+    }
 }

@@ -75,6 +75,8 @@ pub(super) struct Model {
     pub problems: Vec<(String, Position)>,
     /// First token after the end of an ordinary free-form RPG statement on its line.
     pub trailing: Vec<Tok>,
+    /// Code the SQL precompiler may omit after an outer terminator.
+    pub sql_trailing: Vec<Tok>,
     /// First input or output specification. Their columns are not analyzed.
     pub io_specs: Option<Position>,
 }
@@ -758,7 +760,11 @@ pub(super) fn build(e: &Expanded) -> Model {
             if let Some(end) = lexer.out.iter().position(|t| t.is(";"))
                 && let Some(extra) = lexer.out.get(end + 1)
             {
-                b.m.trailing.push(extra.clone());
+                if lexer.in_sql() {
+                    b.m.sql_trailing.push(extra.clone());
+                } else {
+                    b.m.trailing.push(extra.clone());
+                }
             }
             while let Some(end) = lexer.out.iter().position(|t| t.is(";")) {
                 let rest = lexer.out.split_off(end + 1);

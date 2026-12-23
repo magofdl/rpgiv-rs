@@ -103,7 +103,13 @@ An empty message column means that no public source confirmed the identifier.
 
 For `FETCH ... FOR :bounds.lim ROWS INTO :holder.batch`, the scanner recognizes a dotted count and checks the declared member `batch` rather than inferring its shape from `holder`. If the member layout cannot be resolved, the report records a `fetch-target` gap. The check does not establish the runtime count or allocated capacity.
 
-The scanner keeps internal semicolons inside nested SQL BEGIN blocks, including labeled blocks and quoted labels. It distinguishes control labels from host variables. A second RPG statement after an outer SQL terminator on the same line produces a conditional RNF5508 warning. These boundaries are local regression cases, without a native compiler result for the SQL-first pattern. The scanner does not validate SQL label matching or the full SQL PL grammar.
+The scanner keeps internal semicolons inside nested SQL BEGIN blocks, including labeled blocks and quoted labels. It distinguishes control labels from host variables. Two ordinary RPG statements on one line can produce RNF5508. Code after an outer SQL terminator instead produces a local `sql-trailing-code` entry in `incomplete`, without an IBM message or a compile error.
+
+In a synthetic IBM i 7.5 comparison, both layouts compiled with severity 00. In `exec sql values 1 into :qty; qty=2;`, the generated RPG showed the assignment only in a comment. The next executable assignment was `qty=3;`. Moving `qty=2;` to a separate line preserved it as executable RPG. Keep following code on its own line and inspect the precompiler output before relying on it.
+
+With either `FOR :qty ROWS` or `FOR :bounds.lim ROWS`, an undimensioned destination DS produced SQL5011 reason 21 at severity 30. The corresponding `DIM(9)` cases compiled with severity 00.
+
+The scanner does not validate SQL label matching or the full SQL PL grammar.
 
 ## Sources
 
