@@ -30,6 +30,19 @@ rpgiv check sources --rpgppopt lvl2 --tgtccsid 37 --compile-incdir matched
 
 Rust callers can pass a `check::Target` to `check::check_with_target`. The existing `check::check` treats both settings as unknown. Conditional findings exit with 1 and can block a trial. Incomplete checks alone exit with 3. The general SQL precompiler check remains incomplete even when both settings are known.
 
+### SQL table naming
+
+Pass the effective `CRTSQLRPGI OPTION` naming convention separately from `--rpgppopt`.
+
+```sh
+rpgiv check sources --rpgppopt lvl2 --naming sql
+rpgiv check sources --rpgppopt lvl2 --naming sys
+```
+
+For simple unquoted table names in a static SELECT, `FROM QTEMP/T1` triggers SQL5016 with `--naming sql`. Use `QTEMP.T1` under SQL naming. With `--naming sys` the slash is accepted. Without a convention the checker reports an incomplete `sql-naming` check. The same rule covers JOIN, comma-separated tables and nested SELECTs. It does not check dynamic SQL, delimited identifiers, other object types or table existence.
+
+A synthetic IBM i 7.5 comparison using identical UTF-8 input produced SQL5016 at line 3, column 32 under `*SQL`. Under `*SYS` the listing instead reported SQL1103 for the missing table. The local checker leaves SQL precompilation incomplete in both cases. See IBM's [SQL and system naming conventions](https://www.ibm.com/docs/en/i/7.5.0?topic=concepts-sql-system-naming-conventions).
+
 ## Run it before a local trial
 
 Put the trial command after `--`. The trial starts only when the check finds no errors.

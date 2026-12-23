@@ -895,3 +895,47 @@ fn native_sql_copy_contrast_keeps_the_local_inputs_constant() {
     );
     cli(&dir, &["--compile-incdir", "none"], 0);
 }
+
+#[test]
+fn sql_naming_uses_the_effective_precompiler_option() {
+    let tmp = Temp::new("naming");
+    tmp.write("src/test.sqlrpgle", "**free\r\ndcl-s x int(10);\r\nexec sql select n into :x from QTEMP/T1;\r\n*inlr=*on;\r\nreturn;\n");
+    let dir = tmp.path("src");
+    let unknown = cli(&dir, &["--rpgppopt", "lvl2"], 3);
+    assert!(
+        unknown["units"][0]["incomplete"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["check"] == "sql-naming")
+    );
+    let sql = cli(&dir, &["--rpgppopt", "lvl2", "--naming", "*SQL"], 1);
+    let f = &sql["units"][0]["findings"][0];
+    assert_eq!(f["ibm_message"], "SQL5016");
+    assert_eq!(f["certainty"], "definite");
+    assert_eq!(f["line"], 3);
+    assert_eq!(f["column"], 32);
+    let sys = cli(&dir, &["--naming", "sys"], 3);
+    assert_eq!(sys["static_check"]["incomplete"], 1);
+    cli(&dir, &["--naming", "invalid"], 2);
+}
+
+#[test]
+fn sql_naming_only_checks_table_positions() {
+    let tmp = Temp::new("naming-context");
+    let dir = tmp.path("src");
+    tmp.write(
+        "src/test.sqlrpgle",
+        r#"**free
+dcl-s x int(10);
+exec sql select a/b, :x/:x, 'FROM A/B', "JOIN A/B",
+  substring(s from a/b), c is distinct from a/b
+  from QTEMP.T1 /* join A/B */ join T2 on a/b = 2
+  where a is distinct from c/d order by a, b/c; -- from A/B
+"#,
+    );
+    cli(&dir, &["--naming", "sql"], 3);
+    tmp.write("src/test.sqlrpgle", "**free\nexec sql declare c cursor for select case when b<>0 then a/b end from lib/a, lib/b join\n lib/c on x=y where exists (select 1 from lib/d);\n");
+    let report = cli(&dir, &["--naming", "sql"], 1);
+    assert_eq!(report["static_check"]["errors"]["definite"], 4);
+}

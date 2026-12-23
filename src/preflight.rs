@@ -1,6 +1,6 @@
 //! `rpgiv check`: examine every unit of a directory, then optionally launch the local trial.
 use rpgiv_rs::check::{
-    Catalog, Certainty, Copy, Options, Preprocessor, Target, Unit, check_with_target,
+    Catalog, Certainty, Copy, Naming, Options, Preprocessor, Target, Unit, check_with_target,
 };
 use serde_json::{Value, json};
 use std::{
@@ -19,6 +19,7 @@ Check complete RPG units and their copies before compiling on IBM i. Nothing in 
   --catalog DIR        External descriptions: NAME.pf, NAME.lf, NAME.dds or *.json. Repeatable.
   --define NAME        Condition defined by the compile command. Repeatable.
   --rpgppopt VALUE     none, lvl1 or lvl2, as passed to CRTSQLRPGI.
+  --naming VALUE       Effective CRTSQLRPGI naming convention (sql or sys).
   --tgtccsid VALUE     Effective RPG CCSID (37, 273, or *JOB if unknown).
   --compile-incdir V   RPG compiler search roots for relative SQL unit copies: matched or none.
   --report FILE        Write the JSON report to a new file.
@@ -66,6 +67,13 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
                 let pair = value()?;
                 let (name, path) = pair.split_once('=').ok_or("--member needs NAME=PATH")?;
                 out.members.insert(operand(name), path.into());
+            }
+            "--naming" => {
+                out.target.naming = Some(match value()?.to_ascii_lowercase().as_str() {
+                    "sql" | "*sql" => Naming::Sql,
+                    "sys" | "*sys" => Naming::System,
+                    _ => return Err("--naming must be sql or sys".into()),
+                });
             }
             "--tgtccsid" => {
                 let v = value()?;

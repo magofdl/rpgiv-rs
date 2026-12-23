@@ -84,9 +84,17 @@ pub struct Options {
     pub defined: Vec<String>,
     pub preprocessor: Option<Preprocessor>,
 }
+/// Effective naming convention of the SQL precompiler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Naming {
+    Sql,
+    System,
+}
+
 /// Effective RPG compiler settings, independent of the local copy resolver.
 #[derive(Default)]
 pub struct Target {
+    pub naming: Option<Naming>,
     /// None means unknown, including *JOB without an effective CCSID.
     pub ccsid: Option<u16>,
     /// Whether the RPG compiler has the matching search roots for relative IFS paths.

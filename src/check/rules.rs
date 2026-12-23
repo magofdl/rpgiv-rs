@@ -105,6 +105,7 @@ pub(super) fn run(
     r.references();
     for calc in &m.calcs {
         if calc.sql {
+            r.sql_naming(&calc.toks, target.naming);
             r.sql(calc);
         } else {
             r.calculation(calc);
@@ -791,6 +792,80 @@ impl<'a> Rules<'a> {
 
     // SQL -----------------------------------------------------------------------------
 
+    // Track each SELECT separately so FROM in SUBSTRING and commas in expressions
+    // cannot turn a division into a table qualifier.
+    fn sql_naming(&mut self, toks: &[Tok], naming: Option<super::Naming>) {
+        use super::Naming;
+        if naming == Some(Naming::System) {
+            return;
+        }
+        #[derive(Clone, Copy, PartialEq)]
+        enum Phase {
+            Other,
+            Projection,
+            Tables,
+        }
+        use Phase::*;
+        let mut phase = Other;
+        let mut stack = Vec::new();
+        let identifier = |t: &Tok| t.kind == Kind::Word && !t.text.starts_with(['*', '%']);
+        for (i, tok) in toks.iter().enumerate().skip(2) {
+            if tok.is("(") {
+                stack.push(phase);
+                phase = Other;
+                continue;
+            }
+            if tok.is(")") {
+                phase = stack.pop().unwrap_or(Other);
+                continue;
+            }
+            let prev = &toks[i - 1];
+            if prev.is(":") || prev.is(".") || tok.kind == Kind::Text {
+                continue;
+            }
+            match tok.text.as_str() {
+                "SELECT" => phase = Projection,
+                "FROM" if phase == Projection && !prev.is("DISTINCT") => phase = Tables,
+                "JOIN" | "," if phase == Tables => (),
+                "WHERE" | "GROUP" | "HAVING" | "ORDER" | "FETCH" | "FOR" | "OFFSET" | "LIMIT"
+                | "UNION" | "EXCEPT" | "INTERSECT" => phase = Other,
+                _ => continue,
+            }
+            if phase != Tables {
+                continue;
+            }
+            let [schema, slash, table, ..] = &toks[i + 1..] else {
+                continue;
+            };
+            if !identifier(schema) || !slash.is("/") || !identifier(table) {
+                continue;
+            }
+            let name = format!("{}/{}", schema.text, table.text);
+            let action = "Use schema.table under *SQL or confirm *SYS in CRTSQLRPGI OPTION. Pass the effective convention with --naming.";
+            if naming == Some(Naming::Sql) {
+                self.report(
+                    "sql-naming",
+                    Some("SQL5016"),
+                    Certainty::Definite,
+                    schema,
+                    format!("Table {name} uses system qualification under *SQL."),
+                    action.into(),
+                    None,
+                );
+            } else {
+                self.gaps.push(Gap::new(
+                    "sql-naming",
+                    format!(
+                        "Table {name} requires system naming. The SQL naming convention is unknown."
+                    ),
+                    action,
+                    vec![name],
+                    Some(self.position(schema)),
+                ));
+            }
+        }
+    }
+
     fn sql(&mut self, calc: &Calc) {
         let toks = &calc.toks;
         if toks.get(2).is_some_and(|t| t.is("INCLUDE")) {
@@ -1078,7 +1153,7 @@ impl<'a> Rules<'a> {
             self.gaps.push(Gap::new(
                 "sql-precompiler",
                 "SQL syntax, tables and column types were not validated.".into(),
-                "Run CRTSQLRPGI on IBM i. This tool only checks host variables.",
+                "Run CRTSQLRPGI on IBM i. Local checks cover selected host variables and naming rules.",
                 vec![],
                 None,
             ));
