@@ -63,6 +63,7 @@ impl Def {
     }
 }
 pub(super) struct Calc {
+    pub conditional: bool,
     pub toks: Vec<Tok>,
     pub scope: Option<usize>,
     pub sql: bool,
@@ -571,10 +572,12 @@ impl Builder<'_> {
     }
     fn calc(&mut self, toks: Vec<Tok>) {
         let sql = toks.len() >= 2 && toks[0].is("EXEC") && toks[1].is("SQL");
+        let conditional = !self.blocks.is_empty();
         if !sql {
             self.block(&toks);
         }
         self.m.calcs.push(Calc {
+            conditional,
             toks,
             scope: self.scope(),
             sql,

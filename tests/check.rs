@@ -1595,3 +1595,164 @@ fn printer_inventory_obeys_copy_origins_and_local_file_shadowing() {
     assert_eq!(p.at.included_from[0].line, 2);
     assert_eq!(p.at.file, "device");
 }
+
+#[test]
+fn runtime_program_requires_pgm_even_with_a_matching_file() {
+    let tmp = Temp::new("program-object");
+    tmp.write("catalog/files.json", r#"{"LABX0001":{"OUT":["TEXT"]}}"#);
+    tmp.write(
+        "src/main.rpgle",
+        "**free
+ctl-opt dftactgrp(*no);
+dcl-pr evalua extpgm('LABX0001');
+  dato char(10);
+end-pr;
+dcl-s n char(10);
+evalua(n);
+*inlr=*on;",
+    );
+    let root = tmp.path("src");
+    let cat = tmp.path("catalog");
+    let base = cli(&root, &["--catalog", &cat], 0);
+    let p = &base["units"][0]["programs"][0];
+    assert_eq!(p["name"], "LABX0001");
+    assert_eq!(p["prototype"], "EVALUA");
+    assert_eq!(p["line"], 7);
+    assert_eq!(p["conditional"], false);
+    assert_eq!(p["availability"], "unverified");
+    assert!(p["risk"].is_null());
+    for state in ["missing", "available"] {
+        let r = cli(
+            &root,
+            &["--catalog", &cat, "--program", &format!("labx0001={state}")],
+            0,
+        );
+        assert_eq!(r["static_check"], base["static_check"]);
+        let p = &r["units"][0]["programs"][0];
+        assert_eq!(p["availability"], state);
+        assert_eq!(
+            p["risk"]
+                .as_str()
+                .is_some_and(|s| s.contains("MCH3401") && s.contains("0201")),
+            state == "missing"
+        );
+    }
+    cli(&root, &["--program", "LABX0001=file"], 2);
+    cli(
+        &root,
+        &["--program", "a=available", "--program", "A=missing"],
+        2,
+    );
+}
+
+#[test]
+fn runtime_programs_only_report_call_sites_and_keep_dynamic_targets_unknown() {
+    let tmp = Temp::new("program-calls");
+    tmp.write(
+        "src/main.rpgle",
+        "**free
+dcl-pr entry extpgm('MAIN') end-pr;
+dcl-pi entry end-pi;
+dcl-pr unused extpgm('NEVER') end-pr;
+dcl-s target char(10);
+dcl-pr runIt extpgm(target) end-pr;
+dcl-pr post extpgm end-pr;
+if *in01;
+  callp(e) runIt();
+else;
+  post();
+endif;
+dcl-proc helper;
+dcl-pr post extpgm('OTHER') end-pr;
+post();
+end-proc;",
+    );
+    let r = cli(
+        &tmp.path("src"),
+        &["--program", "target=available", "--program", "post=missing"],
+        0,
+    );
+    let calls = r["units"][0]["programs"].as_array().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert!(calls[0]["name"].is_null());
+    assert_eq!(calls[0]["dynamic_target"], "TARGET");
+    assert_eq!(calls[0]["availability"], "unverified");
+    assert_eq!(calls[0]["conditional"], true);
+    assert_eq!(calls[1]["name"], "POST");
+    assert_eq!(calls[1]["conditional"], true);
+    assert_eq!(calls[1]["availability"], "missing");
+    assert_eq!(calls[2]["name"], "OTHER");
+    assert_eq!(calls[2]["in_procedure"], true);
+}
+
+#[test]
+fn runtime_programs_fixed_calls_and_included_calls_keep_their_origins() {
+    let u = unit(&format!(
+        "{:<25}{:<10}'WORKER'\n{:<25}{:<10}TARGET\n{:<25}{:<10}'BOUND'\n",
+        "     C   01", "CALL", "     C", "CALL", "     C", "CALLB"
+    ));
+    assert_eq!(u.programs.len(), 2);
+    assert!(u.programs[0].conditional);
+    assert_eq!(u.programs[0].name.as_deref(), Some("WORKER"));
+    assert_eq!(u.programs[1].dynamic_target.as_deref(), Some("TARGET"));
+    assert!(!u.programs[1].conditional);
+    let u = unit_with(
+        "**free\ndcl-pr ping extpgm('SERVICE') end-pr;\n/copy actions\n// ping();\ndsply 'ping()';",
+        &[("actions", "**free\ncallp ping();\nping();")],
+        "{}",
+        &Options::default(),
+    );
+    assert_eq!(u.programs.len(), 2);
+    assert_eq!(u.programs[0].at.file, "actions");
+    assert_eq!(u.programs[1].at.included_from[0].line, 3);
+}
+
+#[test]
+fn runtime_programs_inventory_both_stages_before_a_trial() {
+    let tmp = Temp::new("program-chain");
+    tmp.write(
+        "src/main.rpgle",
+        "**free
+ctl-opt dftactgrp(*no);
+dcl-pr firstStep extpgm('LABX0001');
+  input char(10);
+end-pr;
+dcl-pr secondStep extpgm('LABX0002');
+  mode char(4);
+  input char(10);
+  output char(20480);
+end-pr;
+dcl-s action char(4);
+dcl-s item char(10);
+dcl-s buffer char(20480);
+if *in01;
+  firstStep(item);
+  callp secondStep(action:item:buffer);
+endif;
+*inlr=*on;",
+    );
+    let root = tmp.path("src");
+    for first in ["missing", "available"] {
+        let r = cli(
+            &root,
+            &[
+                "--program",
+                &format!("LABX0001={first}"),
+                "--program",
+                "LABX0002=missing",
+            ],
+            0,
+        );
+        assert_eq!(r["trial"]["status"], "not_requested");
+        let calls = r["units"][0]["programs"].as_array().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls.iter().all(|c| c["conditional"] == true));
+        assert_eq!(calls[0]["name"], "LABX0001");
+        assert_eq!(calls[0]["availability"], first);
+        assert_eq!(calls[0]["risk"].is_string(), first == "missing");
+        assert_eq!(calls[1]["name"], "LABX0002");
+        assert_eq!(calls[1]["line"], 16);
+        assert_eq!(calls[1]["availability"], "missing");
+        assert!(calls[1]["risk"].as_str().unwrap().contains("MCH3401"));
+    }
+}

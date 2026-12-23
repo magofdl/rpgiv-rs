@@ -83,6 +83,7 @@ A pipeline should stop on 1, 2 and 4. Treat 3 as a list of inputs to supply or p
 | `static_check` | `status` is `clean`, `incomplete` or `errors`. `errors.locations` counts each source position once, even when several units copy it. |
 | `units[].findings` | Rule, expected IBM message, certainty, action, `file`, `line`, `column` and `included_from` |
 | `units[].warnings` | Nonblocking diagnostics with IBM message, severity, operation location, declaration and suggested action. `static_check.warnings` counts all occurrences. |
+| `units[].programs` | One entry per external program call site with target, location, context and assumed availability. |
 | `units[].printers` | Runtime printer inventory with declaration location, opening mode, simulated availability and optional risk. |
 | `units[].incomplete` | What was not checked, why, and what to supply |
 | `units[].interpreter` | Whether the local interpreter can load the unit. It is not a compile result. |
@@ -92,6 +93,22 @@ A pipeline should stop on 1, 2 and 4. Treat 3 as a list of inputs to supply or p
 `passed` only means that the trial returned 0. A trial that records known failures and still returns 0 also shows `passed`, so read its own results.
 
 `definite` means the supplied source proves the error. `conditional` means a missing copy or description could change the answer. Both count as errors.
+
+## Check external programs before a trial
+
+A successful static check can still leave runtime dependencies unresolved. For a call to `evalua(n)` declared with `dcl-pr evalua extpgm('LABX0001');`, inspect the target `LABX0001`. A file of that name in the DDS catalog cannot satisfy a call to a program object.
+
+```sh
+rpgiv check sources --catalog descriptions --json
+rpgiv check sources --program LABX0001=missing
+rpgiv check sources --program LABX0001=available
+```
+
+Each repeatable `--program` option applies to a known target name across units, case-insensitively. A missing program reports a possible MCH3401 (type X'0201') only if the call is reached. This assumption affects the inventory alone. It does not change static diagnostics, trial gating or exit codes. No IBM i object lookup occurs.
+
+The checker inventories direct EXTPGM calls, CALLP, CALLP(E) and fixed C-spec CALL. It preserves repeated sites and copy origins. A bare EXTPGM uses the prototype name. A variable target stays `unverified` with a null `name` and a `dynamic_target`, even if a scenario names the variable. The checker does not evaluate expressions or resolve library lists. Entry interfaces, unused prototypes, bound procedure calls and SQL calls do not create program dependencies.
+
+The `conditional` flag marks calls inside structured blocks (including loops and subroutines) or conditioned by fixed indicators. The `in_procedure` flag identifies procedure bodies. Neither flag establishes reachability. An unguarded call can still be skipped by an earlier return.
 
 ## Check printer dependencies before a trial
 

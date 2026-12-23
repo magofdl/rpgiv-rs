@@ -1,7 +1,7 @@
 //! `rpgiv check`: examine every unit of a directory, then optionally launch the local trial.
 use rpgiv_rs::check::{
-    Availability, Catalog, Certainty, Copy, Naming, Opening, Options, Preprocessor, Target, Unit,
-    check_with_target,
+    Availability, Catalog, Certainty, Copy, Naming, Opening, Options, Preprocessor,
+    ProgramAvailability, Target, Unit, check_with_target,
 };
 use serde_json::{Value, json};
 use std::{
@@ -18,6 +18,7 @@ Check complete RPG units and their copies before compiling on IBM i. Nothing in 
   --include DIR        Search DIR for copy members. Repeatable, in order.
   --member NAME=PATH   Supply a copy operand exactly as written, such as *LIBL/COPYSRC,DATES=dates.rpgleinc.
   --catalog DIR        External descriptions: NAME.pf, NAME.lf, NAME.dds or *.json. Repeatable.
+  --program NAME=STATE Simulate a *PGM as available or missing. Repeatable.
   --printer NAME=STATE Simulate a printer file as available, redirected or missing. Repeatable.
   --define NAME        Condition defined by the compile command. Repeatable.
   --rpgppopt VALUE     none, lvl1 or lvl2, as passed to CRTSQLRPGI.
@@ -42,6 +43,7 @@ struct Arguments {
     include: Vec<PathBuf>,
     members: BTreeMap<String, PathBuf>,
     catalogs: Vec<PathBuf>,
+    programs: BTreeMap<String, ProgramAvailability>,
     printers: BTreeMap<String, Availability>,
     options: Options,
     target: Target,
@@ -66,6 +68,23 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
             "--catalog" => out.catalogs.push(value()?.into()),
             "--define" => out.options.defined.push(value()?),
             "--report" => out.report = Some(value()?.into()),
+            "--program" => {
+                let pair = value()?;
+                let (name, state) = pair.split_once('=').ok_or("--program needs NAME=STATE")?;
+                let state = match state.to_ascii_lowercase().as_str() {
+                    "missing" => ProgramAvailability::Missing,
+                    "available" => ProgramAvailability::Available,
+                    _ => return Err("--program state must be available or missing".into()),
+                };
+                if name.trim().is_empty()
+                    || out
+                        .programs
+                        .insert(name.trim().to_uppercase(), state)
+                        .is_some()
+                {
+                    return Err("empty or duplicate --program name".into());
+                }
+            }
             "--printer" => {
                 let pair = value()?;
                 let (name, state) = pair.split_once('=').ok_or("--printer needs NAME=STATE")?;
@@ -320,6 +339,11 @@ fn units(a: &Arguments, library: &Library) -> Result<Vec<Unit>, String> {
             &a.options,
             &a.target,
         );
+        for call in &mut unit.programs {
+            if let Some(state) = call.name.as_ref().and_then(|name| a.programs.get(name)) {
+                call.assess(*state);
+            }
+        }
         for printer in &mut unit.printers {
             if let Some(state) = a.printers.get(&printer.name) {
                 printer.assess(*state);
@@ -422,6 +446,36 @@ fn summary(units: &[Unit], report: &Value) {
                 w.at.file, w.at.line, w.at.column, w.rule, w.ibm_message, w.severity, w.message
             );
             println!("    Action: {}", w.action);
+        }
+        for call in &unit.programs {
+            let state = match call.availability {
+                ProgramAvailability::Unverified => "unverified",
+                ProgramAvailability::Available => "simulated available",
+                ProgramAvailability::Missing => "simulated missing",
+            };
+            let target = call.name.clone().unwrap_or_else(|| {
+                format!(
+                    "dynamic ({})",
+                    call.dynamic_target.as_deref().unwrap_or("?")
+                )
+            });
+            let path = if call.conditional {
+                ", conditional"
+            } else {
+                ""
+            };
+            let procedure = if call.in_procedure {
+                ", in procedure"
+            } else {
+                ""
+            };
+            println!(
+                "  RUNTIME {}:{} *PGM {target} ({state}{path}{procedure})",
+                call.at.file, call.at.line
+            );
+            if let Some(risk) = call.risk {
+                println!("    {risk}");
+            }
         }
         for p in &unit.printers {
             let opening = match p.opening {
