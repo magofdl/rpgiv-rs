@@ -106,6 +106,7 @@ A pipeline should stop on 1, 2 and 4. Treat 3 as a list of inputs to supply or p
 | `record-format` | | `RENAME` or `EXTNAME` names a format that the catalog does not have |
 | `undefined-reference` | | `LIKE`, `LIKEDS`, `LIKEREC` or `LIKEFILE` names something not declared |
 | `template-host-variable`, `undefined-host-variable` | SQL0312 | An SQL host variable is a template or is not declared |
+| `sql-host-like` | SQL0312 | A host variable uses an unresolved direct `LIKE(name)`. Conditional, reason 1. The report links the SQL use to the declaration. |
 | `sql-preprocessor` | SQL0312 | The given `RPGPPOPT` hides the copy that declares a host variable |
 | `host-structure-array` | SQL5011 | A multiple-row `FETCH` (literal count or host count) targets a structure without `DIM` or `OCCURS` (reason 21). Both FETCH rules point to the use and the declaration. |
 | `host-array-elem-dimension` | SQL5011 | A multi-row fetch uses an array with `DIM(%ELEM(...))`. Conditional, observed as reason 22 in IBM i 7.5. Check the actual storage capacity and use a literal or an earlier numeric constant. |
@@ -113,6 +114,12 @@ A pipeline should stop on 1, 2 and 4. Treat 3 as a list of inputs to supply or p
 | `structure`, `directive` | | Unbalanced blocks, procedures, structures, literals or `/IF` groups |
 
 An empty message column means that no public source confirmed the identifier.
+
+### Trace SQL host types
+
+For example, if `dcl-s fld like(itemCode) based(ptr);` supplies `:fld` to SQL, a missing `itemCode` can prevent the precompiler from recognizing the host variable. The same check applies to `CONST` interface parameters. Each affected SQL use produces a conditional finding, even when the missing name could come from an unavailable external description. This can block a local trial.
+
+Supply the defining copy or catalog and check again. Resolving the name clears this specific finding. It does not establish the actual type, pointer validity or SQL compatibility. The rule follows one simple `LIKE` reference on an unambiguous visible variable. It does not trace chains or qualified subfields.
 
 ## Supply the missing inputs
 

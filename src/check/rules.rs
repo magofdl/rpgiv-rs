@@ -9,6 +9,8 @@ use std::collections::{BTreeMap as Map, BTreeSet as Set};
 
 #[derive(Default)]
 struct Name {
+    /// Direct LIKE dependency missing after copy and catalog resolution.
+    missing_like: Option<String>,
     template: Option<(usize, usize)>,
     /// Also declared as real storage. The compiler reports the duplicate, not this module.
     real: bool,
@@ -681,6 +683,19 @@ impl<'a> Rules<'a> {
                         || self.lookup(scope, &target.text).is_some()
                         || siblings.iter().any(|d| d.name == target.text);
                     if !known {
+                        if key.name == "LIKE" && def.kind == Type::Field && key.args.len() == 1 {
+                            // Match the declaration itself. A prototype or qualified member
+                            // may have the same spelling as a visible host variable.
+                            let names = match scope {
+                                None => Some(&mut self.global),
+                                Some(p) => self.local.get_mut(&p),
+                            };
+                            if let Some(name) = names.and_then(|n| n.get_mut(&def.name))
+                                && name.seen == [def.tok.at]
+                            {
+                                name.missing_like = Some(target.text.clone());
+                            }
+                        }
                         // Only DDS fields can hide behind a missing description, never a DS name.
                         self.undefined(&key.name, &target.clone(), key.name == "LIKE");
                     }
@@ -905,6 +920,16 @@ impl<'a> Rules<'a> {
                     format!(":{} is a template and has no storage for SQL.", host.text),
                     "Use a variable defined with LIKE or LIKEDS from the template.".into(),
                     Some(at),
+                );
+            } else if let Some(dependency) = &name.missing_like {
+                self.report(
+                    "sql-host-like",
+                    Some("SQL0312"),
+                    Certainty::Conditional,
+                    host,
+                    format!(":{} depends on unresolved LIKE({dependency}). The SQL precompiler may report SQL0312 reason 1.", host.text),
+                    "Supply the defining copy or external description and verify that the SQL precompiler sees the declaration.".into(),
+                    name.seen.first().copied(),
                 );
             }
         }

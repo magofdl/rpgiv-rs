@@ -939,3 +939,52 @@ exec sql select a/b, :x/:x, 'FROM A/B', "JOIN A/B",
     let report = cli(&dir, &["--naming", "sql"], 1);
     assert_eq!(report["static_check"]["errors"]["definite"], 4);
 }
+
+#[test]
+fn sql_host_like_missing_catalog_is_conditional_and_resolves_with_inputs() {
+    let source = "**free\ndcl-f inventory usage(*input);\ndcl-s ptr pointer;\ndcl-s fld like(absentName) based(ptr);\nexec sql values 'A' into :fld;\n";
+    let opts = Options {
+        preprocessor: Some(Preprocessor::Level2),
+        ..Options::default()
+    };
+    let missing = unit_with(source, &[], "{}", &opts);
+    assert_eq!(found(&missing), [("sql-host-like", 5)]);
+    let f = &missing.findings[0];
+    assert_eq!(f.ibm_message, Some("SQL0312"));
+    assert_eq!(f.certainty, Certainty::Conditional);
+    assert_eq!(f.declared_at.as_ref().unwrap().line, 4);
+    assert!(f.message.contains("ABSENTNAME") && f.message.contains(":FLD"));
+    assert!(gaps(&missing).contains(&"undefined-names"));
+    let with_copy = source.replace("dcl-s ptr", "/include types\ndcl-s ptr");
+    let restored = unit_with(
+        &with_copy,
+        &[("types", "**free\ndcl-s absentName char(7);\n")],
+        "{}",
+        &opts,
+    );
+    assert!(restored.findings.is_empty());
+    assert!(gaps(&restored).contains(&"external-description"));
+    let catalog = r#"{"INVENTORY":{"ITEM":["ABSENTNAME"]}}"#;
+    let known = unit_with(source, &[], catalog, &opts);
+    assert!(known.findings.is_empty());
+    assert_eq!(gaps(&known), ["sql-precompiler"]);
+}
+
+#[test]
+fn sql_host_like_tracks_const_parameters_and_local_shadowing() {
+    let u = unit(
+        "**free\n/copy missing\ndcl-s fld char(1);\ndcl-proc readItem;\ndcl-pi *n;\nfld like(missingType) const;\nend-pi;\nexec sql values :fld into :fld;\nend-proc;\ndcl-proc other;\nexec sql values 'A' into :fld;\nend-proc;\n",
+    );
+    assert_eq!(found(&u), [("sql-host-like", 8), ("sql-host-like", 8)]);
+    assert!(u.findings.iter().all(
+        |f| f.declared_at.as_ref().unwrap().line == 6 && f.certainty == Certainty::Conditional
+    ));
+    free(
+        "dcl-s fld like(missingType);\nexec sql values 'A' into :fld;",
+        &[("undefined-reference", 2), ("sql-host-like", 3)],
+    );
+    free(
+        "/copy missing\ndcl-s fld char(1);\ndcl-s unused like(missingType);\nexec sql values ':unused' into :fld;",
+        &[],
+    );
+}
