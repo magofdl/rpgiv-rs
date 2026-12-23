@@ -988,3 +988,89 @@ fn sql_host_like_tracks_const_parameters_and_local_shadowing() {
         &[],
     );
 }
+
+#[test]
+fn sql_host_like_follows_templates_between_copies_for_each_fetch() {
+    let source = "**free
+dcl-f inventory usage(*input);
+dcl-s p pointer;
+/copy shapes
+/copy fields
+exec sql fetch next from cur into :a, :b, :c, :d,
+  :e;
+exec sql fetch next from cur into :a, :b, :c, :d,
+  :e;";
+    let copies = [
+        ("shapes", "**free\ndcl-s temp like(externalCode) template;"),
+        (
+            "fields",
+            "**free\ndcl-s a int(10);\ndcl-s b int(10);\ndcl-s c int(10);\ndcl-s d int(10);\ndcl-s e like(temp) based(p);",
+        ),
+    ];
+    let opts = Options {
+        preprocessor: Some(Preprocessor::Level2),
+        ..Options::default()
+    };
+    let missing = unit_with(source, &copies, "{}", &opts);
+    assert_eq!(
+        found(&missing),
+        [("sql-host-like", 7), ("sql-host-like", 9)]
+    );
+    for f in &missing.findings {
+        assert_eq!(f.ibm_message, Some("SQL0312"));
+        assert_eq!(f.certainty, Certainty::Conditional);
+        assert!(f.message.contains("EXTERNALCODE") && f.message.contains(":E "));
+        let at = f.declared_at.as_ref().unwrap();
+        assert_eq!((at.file.as_str(), at.line), ("fields", 6));
+        assert_eq!(at.included_from[0].line, 5);
+    }
+    let restored = source.replace("/copy shapes", "dcl-s externalCode char(7);\n/copy shapes");
+    let ok = unit_with(&restored, &copies, "{}", &opts);
+    assert!(ok.findings.is_empty());
+    assert!(gaps(&ok).contains(&"external-description"));
+    let catalog = r#"{"INVENTORY":{"ITEM":["EXTERNALCODE"]}}"#;
+    assert!(
+        unit_with(source, &copies, catalog, &opts)
+            .findings
+            .is_empty()
+    );
+}
+
+#[test]
+fn sql_host_like_resolves_each_link_in_its_own_scope_and_stops_at_cycles() {
+    let u = free(
+        "/copy absent
+dcl-s root like(missingType) template;
+dcl-s middle like(root);
+dcl-proc first;
+dcl-s root char(1);
+dcl-s missingType char(2);
+dcl-s local like(middle);
+exec sql values 'A' into :local;
+end-proc;
+dcl-proc second;
+dcl-s middle char(1);
+dcl-s local like(middle);
+exec sql values 'A' into :local;
+end-proc;",
+        &[("sql-host-like", 9)],
+    );
+    assert!(u.findings[0].message.contains("MISSINGTYPE"));
+    free(
+        "dcl-s a like(b);\ndcl-s b like(a);\ndcl-s c like(a);\nexec sql values 1 into :c;",
+        &[],
+    );
+}
+
+#[test]
+fn sql_host_like_handles_long_chains_without_recursion() {
+    use std::fmt::Write;
+    let mut src = String::from("**free\n/copy absent\ndcl-s t0 like(base) template;\n");
+    for n in 1..=2048 {
+        writeln!(src, "dcl-s t{n} like(t{});", n - 1).unwrap();
+    }
+    src.push_str("exec sql values 1 into :t2048;");
+    let u = unit(&src);
+    assert_eq!(found(&u), [("sql-host-like", 2052)]);
+    assert!(u.findings[0].message.contains("LIKE(BASE)"));
+}

@@ -9,14 +9,47 @@ use std::collections::{BTreeMap as Map, BTreeSet as Set};
 
 #[derive(Default)]
 struct Name {
-    /// Direct LIKE dependency missing after copy and catalog resolution.
-    missing_like: Option<String>,
+    /// Simple LIKE operand on an unambiguous visible field.
+    like: Option<String>,
+    /// Unresolved root after copy and catalog resolution.
+    missing_like: Option<std::rc::Rc<str>>,
     template: Option<(usize, usize)>,
     /// Also declared as real storage. The compiler reports the duplicate, not this module.
     real: bool,
     seen: Vec<(usize, usize)>,
 }
 type Names = Map<String, Name>;
+
+/// Resolve globals first. A procedure can inherit a global result, but its
+/// declarations must never change the scope of a global LIKE operand.
+fn resolve_likes(names: &mut Names, globals: Option<&Names>) {
+    let mut dependents: Map<String, Vec<String>> = Map::new();
+    let mut pending = Vec::new();
+    for (field, name) in names.iter() {
+        let Some(base) = &name.like else { continue };
+        if names.contains_key(base) {
+            dependents
+                .entry(base.clone())
+                .or_default()
+                .push(field.clone());
+        } else if let Some(global) = globals.and_then(|g| g.get(base)) {
+            if let Some(root) = &global.missing_like {
+                pending.push((field.clone(), root.clone()));
+            }
+        } else {
+            pending.push((field.clone(), base.as_str().into()));
+        }
+    }
+    // Only missing roots seed traversal. A cycle has no such root. Consume
+    // each edge once, without recursing through arbitrarily long chains.
+    while let Some((field, root)) = pending.pop() {
+        if let Some(children) = dependents.remove(&field) {
+            pending.extend(children.into_iter().map(|child| (child, root.clone())));
+        }
+        names.get_mut(&field).unwrap().missing_like = Some(root);
+    }
+}
+
 struct Rules<'a> {
     e: &'a Expanded,
     m: &'a Model,
@@ -105,6 +138,10 @@ pub(super) fn run(
     r.structures();
     r.files();
     r.references();
+    resolve_likes(&mut r.global, None);
+    for names in r.local.values_mut() {
+        resolve_likes(names, Some(&r.global));
+    }
     for calc in &m.calcs {
         if calc.sql {
             r.sql_naming(&calc.toks, target.naming);
@@ -682,20 +719,25 @@ impl<'a> Rules<'a> {
                         || target.text.starts_with('*')
                         || self.lookup(scope, &target.text).is_some()
                         || siblings.iter().any(|d| d.name == target.text);
-                    if !known {
-                        if key.name == "LIKE" && def.kind == Type::Field && key.args.len() == 1 {
-                            // Match the declaration itself. A prototype or qualified member
-                            // may have the same spelling as a visible host variable.
-                            let names = match scope {
-                                None => Some(&mut self.global),
-                                Some(p) => self.local.get_mut(&p),
-                            };
-                            if let Some(name) = names.and_then(|n| n.get_mut(&def.name))
-                                && name.seen == [def.tok.at]
-                            {
-                                name.missing_like = Some(target.text.clone());
-                            }
+                    if key.name == "LIKE"
+                        && def.kind == Type::Field
+                        && key.args.len() == 1
+                        && target.kind == Kind::Word
+                        && !target.text.starts_with('*')
+                    {
+                        // Exclude prototype parameters and qualified members that
+                        // merely share the name of a visible field.
+                        let names = match scope {
+                            None => Some(&mut self.global),
+                            Some(p) => self.local.get_mut(&p),
+                        };
+                        if let Some(name) = names.and_then(|n| n.get_mut(&def.name))
+                            && name.seen == [def.tok.at]
+                        {
+                            name.like = Some(target.text.clone());
                         }
+                    }
+                    if !known {
                         // Only DDS fields can hide behind a missing description, never a DS name.
                         self.undefined(&key.name, &target.clone(), key.name == "LIKE");
                     }
