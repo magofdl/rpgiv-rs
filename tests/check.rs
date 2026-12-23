@@ -709,3 +709,1222 @@ fn fetch_counts_require_the_same_array_for_simple_and_qualified_hosts() {
         }
     }
 }
+
+#[test]
+fn digits_is_an_invalid_rpg_token_in_both_source_types() {
+    let tmp = Temp::new("digits");
+    let decls = "**free\ndcl-s total int(10) inz(123);\ndcl-s answer char(6);\n";
+    for (dir, file, sql, line) in [
+        ("free", "demo.rpgle", "", 4),
+        (
+            "sql",
+            "demo.sqlrpgle",
+            "exec sql values 123 into :total;\n",
+            5,
+        ),
+    ] {
+        tmp.write(
+            &format!("{dir}/{file}"),
+            format!("{decls}{sql}answer=%digits(%dec(total:6:0));\n*inlr=*on;\nreturn;\n"),
+        );
+        tmp.write(
+            &format!("{dir}-valid/{file}"),
+            format!("{decls}{sql}answer=%editc(%dec(total:6:0):'X');\n*inlr=*on;\nreturn;\n"),
+        );
+        let valid = cli(
+            &tmp.path(&format!("{dir}-valid")),
+            &["--rpgppopt", "lvl2"],
+            if sql.is_empty() { 0 } else { 3 },
+        );
+        assert_eq!(valid["units"][0]["findings"], json!([]));
+        let r = cli(&tmp.path(dir), &["--rpgppopt", "lvl2"], 1);
+        assert_eq!(r["static_check"]["status"], "errors");
+        let u = &r["units"][0];
+        assert_eq!(u["findings"].as_array().unwrap().len(), 1);
+        let f = &u["findings"][0];
+        assert_eq!(f["ibm_message"], "RNF0604");
+        assert_eq!(f["line"], line);
+        assert_eq!(f["column"], 8);
+        assert_eq!(f["file"], file);
+        assert_eq!(
+            u["incomplete"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|g| g["check"] == "sql-precompiler"),
+            !sql.is_empty()
+        );
+    }
+}
+
+#[test]
+fn digits_check_does_not_infer_errors_from_interpreter_support() {
+    free(
+        "dcl-s label char(6) inz(%digits(1));",
+        &[("invalid-rpg-digits", 2)],
+    );
+    free("dcl-s label char(7) inz('%DIGITS');", &[]);
+    let head = "dcl-s total int(10);\ndcl-s answer char(32);\n";
+    free(
+        &format!("{head}answer='A:'+%char(total)+':'+%DiGiTs(%dec(total:6:0));"),
+        &[("invalid-rpg-digits", 4)],
+    );
+    free(
+        &format!(
+            "{head}answer='A:'+%char(total)+':'+%editc(%dec(total:6:0):'X');\ntotal=%int(total);"
+        ),
+        &[],
+    );
+    free(
+        &format!(
+            "{head}// %digits(total)\nanswer='%DIGITS'; // %digits(1)\nexec sql values digits(123) into :answer;\nexec sql values '%digits' into :answer;"
+        ),
+        &[],
+    );
+}
+
+#[test]
+fn target_ccsid_distinguishes_evidence_from_unknown_options() {
+    let tmp = Temp::new("ccsid");
+    tmp.write(
+        "src/test.rpgle",
+        "**free\r\ndcl-s @amount int(10) inz(12);\r\ndcl-s temp_@amount like(@amount);\r\ntemp_@amount = @amount;\r\n*inlr=*on;\r\nreturn;\r\n",
+    );
+    let dir = tmp.path("src");
+    let unknown = cli(&dir, &[], 3);
+    assert_eq!(
+        unknown["units"][0]["incomplete"][0]["check"],
+        "target-ccsid"
+    );
+    let risk = cli(&dir, &["--tgtccsid", "273"], 1);
+    assert_eq!(risk["static_check"]["errors"]["conditional"], 2);
+    assert_eq!(risk["static_check"]["errors"]["definite"], 0);
+    assert_eq!(risk["units"][0]["findings"][1]["line"], 3);
+    cli(&dir, &["--tgtccsid", "37"], 0);
+    cli(&dir, &["--tgtccsid", "*JOB"], 3);
+    cli(&dir, &["--tgtccsid", "0"], 2);
+    tmp.write(
+        "src/test.rpgle",
+        "**free\n// @ignored\ndcl-s $price int(10);\ndcl-s #code char(1) inz('@');\n",
+    );
+    cli(&dir, &["--tgtccsid", "273"], 0);
+    cli(&dir, &[], 3);
+}
+
+#[test]
+fn sql_local_resolution_does_not_prove_native_incdir() {
+    let tmp = Temp::new("incdir");
+    tmp.write("src/inc/defs.rpgleinc", "**free\ndcl-s @amount int(10);\n");
+    tmp.write(
+        "src/sub/test.sqlrpgle",
+        "**free\n/copy 'inc/defs.rpgleinc'\nexec sql set :@amount = 1;\n",
+    );
+    let dir = tmp.path("src");
+    let unknown = cli(&dir, &["--rpgppopt", "lvl2", "--tgtccsid", "37"], 3);
+    assert!(
+        unknown["units"][0]["incomplete"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["check"] == "compile-incdir")
+    );
+    let risk = cli(
+        &dir,
+        &[
+            "--rpgppopt",
+            "lvl2",
+            "--compile-incdir",
+            "none",
+            "--tgtccsid",
+            "273",
+        ],
+        1,
+    );
+    let findings = &risk["units"][0]["findings"];
+    assert_eq!(risk["static_check"]["errors"]["conditional"], 2);
+    assert_eq!(findings[0]["included_from"][0]["line"], 2);
+    assert_eq!(findings[1]["ibm_message"], "RNF0273");
+    assert_eq!(findings[1]["line"], 2);
+    let ok = cli(
+        &dir,
+        &[
+            "--rpgppopt",
+            "lvl2",
+            "--compile-incdir",
+            "matched",
+            "--tgtccsid",
+            "37",
+        ],
+        3,
+    );
+    assert_eq!(ok["static_check"]["incomplete"], 1);
+    assert_eq!(ok["units"][0]["incomplete"][0]["check"], "sql-precompiler");
+    cli(&dir, &["--compile-incdir", "maybe"], 2);
+}
+
+#[test]
+fn native_sql_copy_contrast_keeps_the_local_inputs_constant() {
+    let tmp = Temp::new("native-copy");
+    tmp.write("src/inc/test.rpgleinc", "**free\r\ndcl-s x int(10);\r\n");
+    tmp.write("src/sub/read.sqlrpgle", "**free\r\n/copy 'inc/test.rpgleinc'\r\nexec sql values 7 into :x;\r\n*inlr=*on;\r\nreturn;\r\n");
+    let dir = tmp.path("src");
+    for (roots, code) in [("none", 1), ("matched", 3)] {
+        let report = cli(
+            &dir,
+            &[
+                "--rpgppopt",
+                "lvl2",
+                "--tgtccsid",
+                "37",
+                "--compile-incdir",
+                roots,
+            ],
+            code,
+        );
+        let unit = &report["units"][0];
+        assert_eq!(unit["copies"], json!(["inc/test.rpgleinc"]));
+        assert_eq!(unit["interpreter"], "supported");
+        assert_eq!(
+            unit["findings"].as_array().unwrap().len(),
+            usize::from(code == 1)
+        );
+    }
+    tmp.write(
+        "src/sub/read.sqlrpgle",
+        "**free\n/copy 'inc/test.rpgleinc'\nx = 7;\n",
+    );
+    cli(&dir, &["--compile-incdir", "none"], 0);
+}
+
+#[test]
+fn sql_naming_uses_the_effective_precompiler_option() {
+    let tmp = Temp::new("naming");
+    tmp.write("src/test.sqlrpgle", "**free\r\ndcl-s x int(10);\r\nexec sql select n into :x from QTEMP/T1;\r\n*inlr=*on;\r\nreturn;\n");
+    let dir = tmp.path("src");
+    let unknown = cli(&dir, &["--rpgppopt", "lvl2"], 3);
+    assert!(
+        unknown["units"][0]["incomplete"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["check"] == "sql-naming")
+    );
+    let sql = cli(&dir, &["--rpgppopt", "lvl2", "--naming", "*SQL"], 1);
+    let f = &sql["units"][0]["findings"][0];
+    assert_eq!(f["ibm_message"], "SQL5016");
+    assert_eq!(f["certainty"], "definite");
+    assert_eq!(f["line"], 3);
+    assert_eq!(f["column"], 32);
+    let sys = cli(&dir, &["--naming", "sys"], 3);
+    assert_eq!(sys["static_check"]["incomplete"], 1);
+    cli(&dir, &["--naming", "invalid"], 2);
+}
+
+#[test]
+fn sql_naming_only_checks_table_positions() {
+    let tmp = Temp::new("naming-context");
+    let dir = tmp.path("src");
+    tmp.write(
+        "src/test.sqlrpgle",
+        r#"**free
+dcl-s x int(10);
+exec sql select a/b, :x/:x, 'FROM A/B', "JOIN A/B",
+  substring(s from a/b), c is distinct from a/b
+  from QTEMP.T1 /* join A/B */ join T2 on a/b = 2
+  where a is distinct from c/d order by a, b/c; -- from A/B
+"#,
+    );
+    cli(&dir, &["--naming", "sql"], 3);
+    tmp.write("src/test.sqlrpgle", "**free\nexec sql declare c cursor for select case when b<>0 then a/b end from lib/a, lib/b join\n lib/c on x=y where exists (select 1 from lib/d);\n");
+    let report = cli(&dir, &["--naming", "sql"], 1);
+    assert_eq!(report["static_check"]["errors"]["definite"], 4);
+}
+
+#[test]
+fn sql_host_like_missing_catalog_is_conditional_and_resolves_with_inputs() {
+    let source = "**free\ndcl-f inventory usage(*input);\ndcl-s ptr pointer;\ndcl-s fld like(absentName) based(ptr);\nexec sql values 'A' into :fld;\n";
+    let opts = Options {
+        preprocessor: Some(Preprocessor::Level2),
+        ..Options::default()
+    };
+    let missing = unit_with(source, &[], "{}", &opts);
+    assert_eq!(found(&missing), [("sql-host-like", 5)]);
+    let f = &missing.findings[0];
+    assert_eq!(f.ibm_message, Some("SQL0312"));
+    assert_eq!(f.certainty, Certainty::Conditional);
+    assert_eq!(f.declared_at.as_ref().unwrap().line, 4);
+    assert!(f.message.contains("ABSENTNAME") && f.message.contains(":FLD"));
+    assert!(gaps(&missing).contains(&"undefined-names"));
+    let with_copy = source.replace("dcl-s ptr", "/include types\ndcl-s ptr");
+    let restored = unit_with(
+        &with_copy,
+        &[("types", "**free\ndcl-s absentName char(7);\n")],
+        "{}",
+        &opts,
+    );
+    assert!(restored.findings.is_empty());
+    assert!(gaps(&restored).contains(&"external-description"));
+    let catalog = r#"{"INVENTORY":{"ITEM":["ABSENTNAME"]}}"#;
+    let known = unit_with(source, &[], catalog, &opts);
+    assert!(known.findings.is_empty());
+    assert_eq!(gaps(&known), ["sql-precompiler"]);
+}
+
+#[test]
+fn sql_host_like_tracks_const_parameters_and_local_shadowing() {
+    let u = unit(
+        "**free\n/copy missing\ndcl-s fld char(1);\ndcl-proc readItem;\ndcl-pi *n;\nfld like(missingType) const;\nend-pi;\nexec sql values :fld into :fld;\nend-proc;\ndcl-proc other;\nexec sql values 'A' into :fld;\nend-proc;\n",
+    );
+    assert_eq!(found(&u), [("sql-host-like", 8), ("sql-host-like", 8)]);
+    assert!(u.findings.iter().all(
+        |f| f.declared_at.as_ref().unwrap().line == 6 && f.certainty == Certainty::Conditional
+    ));
+    free(
+        "dcl-s fld like(missingType);\nexec sql values 'A' into :fld;",
+        &[("undefined-reference", 2), ("sql-host-like", 3)],
+    );
+    free(
+        "/copy missing\ndcl-s fld char(1);\ndcl-s unused like(missingType);\nexec sql values ':unused' into :fld;",
+        &[],
+    );
+}
+
+#[test]
+fn sql_host_like_follows_templates_between_copies_for_each_fetch() {
+    let source = "**free
+dcl-f inventory usage(*input);
+dcl-s p pointer;
+/copy shapes
+/copy fields
+exec sql fetch next from cur into :a, :b, :c, :d,
+  :e;
+exec sql fetch next from cur into :a, :b, :c, :d,
+  :e;";
+    let copies = [
+        ("shapes", "**free\ndcl-s temp like(externalCode) template;"),
+        (
+            "fields",
+            "**free\ndcl-s a int(10);\ndcl-s b int(10);\ndcl-s c int(10);\ndcl-s d int(10);\ndcl-s e like(temp) based(p);",
+        ),
+    ];
+    let opts = Options {
+        preprocessor: Some(Preprocessor::Level2),
+        ..Options::default()
+    };
+    let missing = unit_with(source, &copies, "{}", &opts);
+    assert_eq!(
+        found(&missing),
+        [("sql-host-like", 7), ("sql-host-like", 9)]
+    );
+    for f in &missing.findings {
+        assert_eq!(f.ibm_message, Some("SQL0312"));
+        assert_eq!(f.certainty, Certainty::Conditional);
+        assert!(f.message.contains("EXTERNALCODE") && f.message.contains(":E "));
+        let at = f.declared_at.as_ref().unwrap();
+        assert_eq!((at.file.as_str(), at.line), ("fields", 6));
+        assert_eq!(at.included_from[0].line, 5);
+    }
+    let restored = source.replace("/copy shapes", "dcl-s externalCode char(7);\n/copy shapes");
+    let ok = unit_with(&restored, &copies, "{}", &opts);
+    assert!(ok.findings.is_empty());
+    assert!(gaps(&ok).contains(&"external-description"));
+    let catalog = r#"{"INVENTORY":{"ITEM":["EXTERNALCODE"]}}"#;
+    assert!(
+        unit_with(source, &copies, catalog, &opts)
+            .findings
+            .is_empty()
+    );
+}
+
+#[test]
+fn sql_host_like_resolves_each_link_in_its_own_scope_and_stops_at_cycles() {
+    let u = free(
+        "/copy absent
+dcl-s root like(missingType) template;
+dcl-s middle like(root);
+dcl-proc first;
+dcl-s root char(1);
+dcl-s missingType char(2);
+dcl-s local like(middle);
+exec sql values 'A' into :local;
+end-proc;
+dcl-proc second;
+dcl-s middle char(1);
+dcl-s local like(middle);
+exec sql values 'A' into :local;
+end-proc;",
+        &[("sql-host-like", 9)],
+    );
+    assert!(u.findings[0].message.contains("MISSINGTYPE"));
+    free(
+        "dcl-s a like(b);\ndcl-s b like(a);\ndcl-s c like(a);\nexec sql values 1 into :c;",
+        &[],
+    );
+}
+
+#[test]
+fn sql_host_like_handles_long_chains_without_recursion() {
+    use std::fmt::Write;
+    let mut src = String::from("**free\n/copy absent\ndcl-s t0 like(base) template;\n");
+    for n in 1..=2048 {
+        writeln!(src, "dcl-s t{n} like(t{});", n - 1).unwrap();
+    }
+    src.push_str("exec sql values 1 into :t2048;");
+    let u = unit(&src);
+    assert_eq!(found(&u), [("sql-host-like", 2052)]);
+    assert!(u.findings[0].message.contains("LIKE(BASE)"));
+}
+
+#[test]
+fn local_file_has_formats_but_no_implicit_fields() {
+    let run = |body: &str| {
+        unit_with(
+            body,
+            &[],
+            r#"{"TFILE":{"TREC":["ID","LABEL"]}}"#,
+            &Options::default(),
+        )
+    };
+    let template = "**free\ndcl-ds shape extname('TFILE') template end-ds;";
+    let file = "dcl-f tfile keyed rename(trec:rec2);";
+    let body = format!(
+        "{template}\ndcl-proc load;\n{file}\ndcl-ds row likerec(rec2) inz;\nchain 1 tfile row;\nend-proc;"
+    );
+    assert_eq!(found(&run(&body)), []);
+    assert_eq!(
+        found(&run(&format!("{template}\n{file}"))),
+        [("file-field-is-template", 3); 2]
+    );
+    assert_eq!(
+        found(&run(&body.replace("chain 1", "chain id"))),
+        [("template-use", 6)]
+    );
+    assert_eq!(
+        found(&run(&format!(
+            "{body}\ndcl-proc other;\ndcl-ds bad likerec(rec2);\nend-proc;"
+        ))),
+        [("undefined-reference", 9)]
+    );
+}
+
+#[test]
+fn extpgm_and_unqualified_subfield_share_a_namespace() {
+    let src = "dcl-pr TEST0190 extpgm('TEST0190');
+ *n char(1);
+end-pr;
+dcl-pi TEST0190;
+ arg char(1);
+end-pi;
+dcl-ds estado export;
+ Test0190 pointer;
+end-ds;
+Test0190 = %addr(arg);
+*inlr=*on;";
+    let u = free(src, &[("prototype-field-collision", 9)]);
+    assert_eq!(u.findings[0].ibm_message, Some("RNF0516"));
+    assert_eq!(u.findings[0].declared_at.as_ref().unwrap().line, 2);
+    free(
+        &src.replace("estado export", "estado qualified export")
+            .replace("Test0190 =", "estado.Test0190 ="),
+        &[],
+    );
+    free(&src.replace("Test0190", "ptr"), &[]);
+    free(
+        "dcl-ds row;\n runJob pointer;\nend-ds;\ndcl-pr RUNJOB extpgm('JOB');\nend-pr;",
+        &[("prototype-field-collision", 5)],
+    );
+}
+
+#[test]
+fn missing_simple_decpos_and_io_keys_are_reported_at_use() {
+    let src = "dcl-f stock keyed disk(80);\ndcl-s n int(10);\ndcl-c places %decpos(price);\nn = %decpos(price);\nchain(n) id stock;\nsetll (n:code) stock;";
+    let u = free(
+        src,
+        &[
+            ("undefined-field", 4),
+            ("undefined-field", 5),
+            ("undefined-field", 6),
+            ("undefined-field", 7),
+        ],
+    );
+    assert!(u.findings.iter().all(|f| f.ibm_message == Some("RNF7030")));
+    free(
+        &format!("dcl-s price packed(5:2);\ndcl-s id int(10);\ndcl-s code int(10);\n{src}"),
+        &[],
+    );
+    free(
+        "dcl-f stock keyed disk(80);\nsetll *loval stock;\nchain 1 stock;\nchain data.id stock;\nsetll %kds(keys) stock;",
+        &[],
+    );
+    let partial = free(&src.replace("disk(80)", ""), &[]);
+    assert!(gaps(&partial).contains(&"undefined-names"));
+}
+
+#[test]
+fn likefile_checks_the_parent_of_direct_file_arguments() {
+    let src = "**free
+dcl-f myT keyed usage(*input) template block(*no) extdesc('TFILE') qualified;
+dcl-pr consume;
+ n int(10) value;
+ f likefile(myT);
+end-pr;
+dcl-proc load;
+dcl-f tfile keyed rename(trec:locrec) prefix(n);
+consume(%int(1):tfile);
+end-proc;";
+    let run = |s: &str| unit_with(s, &[], r#"{"TFILE":{"TREC":["ID"]}}"#, &Options::default());
+    for spec in [
+        "keyed rename(trec:locrec) prefix(n)",
+        "keyed usage(*input) block(*no) qualified",
+    ] {
+        let u = run(&src.replace("keyed rename(trec:locrec) prefix(n)", spec));
+        assert_eq!(found(&u), [("file-parameter-parent", 9)]);
+        assert_eq!(u.findings[0].ibm_message, Some("RNF7535"));
+        assert_eq!(u.findings[0].declared_at.as_ref().unwrap().line, 5);
+    }
+    let ok = src.replace("keyed rename(trec:locrec) prefix(n)", "likefile(myT)");
+    assert_eq!(found(&run(&ok)), []);
+    assert_eq!(
+        found(&run(
+            &ok.replace("consume(%int(1):tfile)", "consume(1:*omit)")
+        )),
+        []
+    );
+}
+
+#[test]
+fn decpos_is_valid_for_known_numeric_fields_and_in_expressions() {
+    let src = "dcl-s amount packed(10:2);
+dcl-ds temp qualified;
+ n zoned(63:%decpos(amount));
+end-ds;
+dcl-s total packed(63:%decpos(amount));
+total = %decpos(amount);";
+    let known = free(src, &[]);
+    assert!(!gaps(&known).contains(&"decimal-scale"));
+    let absent = free(
+        &src.replace("dcl-s amount packed(10:2);", "/copy missing"),
+        &[],
+    );
+    let scales: Vec<_> = absent
+        .incomplete
+        .iter()
+        .filter(|g| g.check == "decimal-scale")
+        .collect();
+    assert_eq!(scales.len(), 2);
+    assert!(scales.iter().all(|g| g.reason.contains("RNF3320")));
+}
+
+#[test]
+fn decpos_scale_distinguishes_global_and_local_operands() {
+    let src = "ctl-opt nomain;
+dcl-s x packed(12:2);
+dcl-proc sample export;
+dcl-pi *n;
+end-pi;
+dcl-ds buf qualified;
+ n zoned(63:%decpos(x));
+ c char(63) pos(1);
+end-ds;
+buf.n=x;
+end-proc;";
+    for kind in ["zoned", "packed"] {
+        let body = src.replace("zoned", kind);
+        let u = free(&body, &[("global-decpos-scale", 8)]);
+        assert_eq!(u.findings[0].ibm_message, Some("RNF3320"));
+        assert_eq!(u.findings[0].declared_at.as_ref().unwrap().line, 3);
+        free(
+            &body
+                .replace("%decpos(x)", "2")
+                .replace("buf.n=x", "buf.n=%decpos(x)"),
+            &[],
+        );
+        let local = body.replace("end-pi;", "end-pi;\ndcl-s x packed(12:2);");
+        free(&local, &[]);
+        free(&local.replacen("dcl-s x packed(12:2);", "", 1), &[]);
+    }
+}
+
+#[test]
+fn likefile_inherits_rename_and_prefix_but_allows_extfile() {
+    let src = "**free
+dcl-f myT keyed usage(*input) template block(*no) extdesc('TFILE') qualified;
+dcl-pr consume;
+ f likefile(myT);
+end-pr;
+dcl-proc load;
+dcl-f tfile likefile(myT) extfile('TFILE');
+consume(tfile);
+end-proc;";
+    let run = |s: &str| unit_with(s, &[], r#"{"TFILE":{"TREC":["ID"]}}"#, &Options::default());
+    assert!(run(src).findings.is_empty());
+    for spec in ["rename(trec:locrec)", "prefix(n)"] {
+        let u = run(&src.replace("extfile('TFILE')", spec));
+        assert_eq!(found(&u), [("likefile-keyword", 7)]);
+        assert_eq!(u.findings[0].ibm_message, Some("RNF2577"));
+    }
+    let independent = src.replace(
+        "likefile(myT) extfile('TFILE')",
+        "keyed qualified block(*no)",
+    );
+    assert_eq!(found(&run(&independent)), [("file-parameter-parent", 8)]);
+}
+
+#[test]
+fn decpos_local_template_does_not_hide_global_type_dependency() {
+    let src = "ctl-opt nomain;
+dcl-s x packed(12:2);
+dcl-proc sample export;
+dcl-s bufX like(x) template;
+dcl-ds buf qualified;
+ n zoned(63:%decpos(bufX));
+end-ds;
+end-proc;";
+    let u = free(src, &[("global-decpos-scale", 7)]);
+    assert_eq!(u.findings[0].ibm_message, Some("RNF3320"));
+    assert_eq!(u.findings[0].declared_at.as_ref().unwrap().line, 3);
+    free(&src.replace("like(x)", "packed(12:2)"), &[]);
+    free(
+        &src.replace("dcl-s bufX", "dcl-s x packed(12:2);\ndcl-s bufX"),
+        &[],
+    );
+    free(
+        &src.replace(
+            "dcl-proc sample",
+            "dcl-c scaleX %decpos(x);\ndcl-proc sample",
+        )
+        .replace("63:%decpos(bufX)", "63:scaleX"),
+        &[],
+    );
+}
+
+#[test]
+fn severity_ten_warnings_allow_a_clean_trial() {
+    let tmp = Temp::new("severity-ten");
+    tmp.write(
+        "src/unit.rpgle",
+        "**free
+dcl-s fecha zoned(8:0);
+dcl-f tfile keyed usage(*input);
+test(de) *ymd fecha;
+chain(n) (1) tfile;
+read(n) tfile;
+reade(ne) (1:2) tfile;
+*inlr=*on;",
+    );
+    tmp.write("catalog/files.json", r#"{"TFILE":{"TREC":["ID"]}}"#);
+    let dir = tmp.path("src");
+    let catalog = tmp.path("catalog");
+    let report = cli(
+        &dir,
+        &["--catalog", &catalog, "--", EXE, "check", "--help"],
+        0,
+    );
+    assert_eq!(report["trial"]["status"], "passed");
+    assert_eq!(report["static_check"]["status"], "clean");
+    assert_eq!(report["static_check"]["warnings"], 4);
+    assert_eq!(report["units"][0]["findings"], json!([]));
+    for (i, w) in report["units"][0]["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(w["severity"], 10);
+        assert_eq!(w["line"], 4 + i);
+        assert_eq!(w["ibm_message"], if i == 0 { "RNF5287" } else { "RNF5277" });
+        assert_eq!(w["declared_at"]["line"], if i == 0 { 2 } else { 3 });
+    }
+    let text = Command::new(EXE)
+        .args(["check", &dir, "--catalog", &catalog])
+        .output()
+        .unwrap();
+    assert!(text.status.success());
+    let summary = String::from_utf8(text.stdout).unwrap();
+    assert!(
+        summary.contains("WARNING") && summary.contains("RNF5277") && summary.contains("RNF5287")
+    );
+    let partial = cli(&dir, &[], 3);
+    assert_eq!(partial["static_check"]["warnings"], 4);
+}
+
+#[test]
+fn warnings_respect_file_and_date_scope_and_keep_real_errors() {
+    let tmp = Temp::new("warning-shadow");
+    tmp.write(
+        "src/unit.rpgle",
+        "**free
+dcl-f data disk(40) usage(*input);
+dcl-s stamp zoned(8:0);
+read data;
+test(de) *iso stamp;
+dcl-proc readOne;
+dcl-f data disk(40) usage(*update);
+dcl-s stamp zoned(6:0);
+read(n) data;
+test(de) *ymd stamp;
+end-proc;",
+    );
+    let dir = tmp.path("src");
+    assert_eq!(cli(&dir, &[], 0)["static_check"]["warnings"], 0);
+    tmp.write(
+        "src/other.rpgle",
+        "**free\ndcl-s d packed(8:0);\ntest(de) *ymd d;\ndcl-s bad like(missing);",
+    );
+    let report = cli(&dir, &[], 1);
+    assert_eq!(report["static_check"]["warnings"], 1);
+    assert_eq!(report["static_check"]["errors"]["definite"], 1);
+}
+
+#[test]
+fn input_warning_tracks_file_parents_and_key_lists() {
+    let u = unit(
+        "**free
+dcl-f source keyed usage(*input) template block(*no);
+dcl-f items likefile(source);
+dcl-f writer keyed usage(*update:*output);
+chain(n) key.id items;
+readp(n) items;
+readpe(n) (%int(1):2) items;
+chain(n) (1) writer;
+chain (1) items;",
+    );
+    assert_eq!(
+        u.warnings.iter().map(|w| w.at.line).collect::<Vec<_>>(),
+        [5, 6, 7]
+    );
+    assert!(u.warnings.iter().all(|w| w.declared_at.line == 3));
+}
+
+#[test]
+fn no_lock_warning_distinguishes_output_from_update() {
+    let tmp = Temp::new("no-lock-output");
+    tmp.write("catalog/files.json", r#"{"TFILE":{"TREC":["ID"]}}"#);
+    let dir = tmp.path("src");
+    let catalog = tmp.path("catalog");
+    for (usage, count) in [
+        ("*input:*output", 3),
+        ("*update:*output", 0),
+        ("*update", 0),
+    ] {
+        tmp.write(
+            "src/test.rpgle",
+            format!(
+                "**free
+dcl-f tfile keyed usage({usage});
+chain(n) (1) tfile;
+read(n) tfile;
+reade(n) (1) tfile;
+*inlr=*on;"
+            ),
+        );
+        let report = cli(&dir, &["--catalog", &catalog], 0);
+        assert_eq!(report["static_check"]["warnings"], count, "{usage}");
+        for w in report["units"][0]["warnings"].as_array().unwrap() {
+            assert_eq!(w["ibm_message"], "RNF5277");
+            assert_eq!(w["severity"], 10);
+        }
+    }
+}
+
+#[test]
+fn test_date_warning_follows_based_like_across_copies() {
+    let src = "**free
+ctl-opt nomain;
+/copy shape
+/copy vars
+dcl-proc proc1 export;
+dcl-s f zoned(6:0);
+test(de) *ymd v;
+test(de) *ymd f;
+exec sql values 1 into :v;
+end-proc;";
+    let shape = "**free\ndcl-ds t inz template;\nf zoned(8:0) pos(1);\nend-ds;";
+    let vars = "**free\ndcl-s p pointer;\ndcl-s v like(f) based(p);";
+    let run = |shape: &str, vars: &str| {
+        unit_with(
+            src,
+            &[("shape", shape), ("vars", vars)],
+            "{}",
+            &Options {
+                preprocessor: Some(Preprocessor::Level2),
+                ..Options::default()
+            },
+        )
+    };
+    let u = run(shape, vars);
+    assert_eq!(found(&u), []);
+    assert_eq!(gaps(&u), ["sql-precompiler"]);
+    assert_eq!(u.warnings.len(), 1);
+    let w = &u.warnings[0];
+    assert_eq!((w.ibm_message, w.severity, w.at.line), ("RNF5287", 10, 7));
+    assert_eq!(
+        (w.declared_at.file.as_str(), w.declared_at.line),
+        ("vars", 3)
+    );
+    assert!(run(&shape.replace("8:0", "6:0"), vars).warnings.is_empty());
+    assert!(
+        run(shape, &vars.replace("like(f)", "like(v)"))
+            .warnings
+            .is_empty()
+    );
+    assert_eq!(
+        run(
+            shape,
+            &vars.replace("dcl-s v like(f)", "dcl-s mid like(f);\ndcl-s v like(mid)")
+        )
+        .warnings
+        .len(),
+        1
+    );
+}
+
+#[test]
+fn runtime_printer_readiness_is_independent_of_compile_status_and_catalog() {
+    let tmp = Temp::new("runtime-printer");
+    tmp.write("catalog/empty.json", "{}");
+    let root = tmp.path("src");
+    let catalog = tmp.path("catalog");
+    tmp.write(
+        "src/main.rpgle",
+        "**free\nctl-opt dftactgrp(*no);\ndcl-f QPRINT printer(212) usage(*output);\n*inlr = *on;",
+    );
+    let base = cli(&root, &["--catalog", &catalog], 0);
+    let printer = &base["units"][0]["printers"][0];
+    assert_eq!(printer["name"], "QPRINT");
+    assert_eq!(printer["line"], 3);
+    assert_eq!(printer["opening"], "program_entry");
+    assert_eq!(printer["availability"], "unverified");
+    assert!(printer["risk"].is_null());
+    assert!(
+        base["units"][0]["interpreter"]
+            .as_str()
+            .unwrap()
+            .contains("unsupported")
+    );
+    tmp.write("catalog/empty.json", r#"{"QPRINT":{"OUT":["TEXT"]}}"#);
+    assert_eq!(
+        cli(&root, &["--catalog", &catalog], 0)["units"][0]["printers"][0],
+        *printer
+    );
+    for state in ["missing", "available", "redirected"] {
+        let r = cli(
+            &root,
+            &[
+                "--printer",
+                &format!("qprint={state}"),
+                "--",
+                EXE,
+                "check",
+                "--help",
+            ],
+            0,
+        );
+        assert_eq!(r["static_check"], base["static_check"]);
+        assert_eq!(r["trial"]["status"], "passed");
+        let p = &r["units"][0]["printers"][0];
+        assert_eq!(p["availability"], state);
+        assert_eq!(
+            p["risk"]
+                .as_str()
+                .is_some_and(|s| s.contains("CPF4101") && s.contains("RNX1216")),
+            state == "missing"
+        );
+    }
+    cli(&root, &["--printer", "qprint=maybe"], 2);
+    cli(
+        &root,
+        &[
+            "--printer",
+            "qprint=missing",
+            "--printer",
+            "QPRINT=available",
+        ],
+        2,
+    );
+}
+
+#[test]
+fn runtime_printer_distinguishes_manual_local_fixed_and_template_files() {
+    let tmp = Temp::new("printer-scope");
+    let root = tmp.path("src");
+    tmp.write(
+        "src/main.rpgle",
+        "**free
+dcl-f paper printer(80) template;
+dcl-f manual printer(80) usropn;
+dcl-f stock disk(80);
+open manual;
+dcl-proc work;
+dcl-f report likefile(paper);
+end-proc;",
+    );
+    let r = cli(
+        &root,
+        &["--printer", "manual=missing", "--printer", "report=missing"],
+        0,
+    );
+    let p = r["units"][0]["printers"].as_array().unwrap();
+    assert_eq!(p.len(), 2);
+    assert_eq!(p[0]["opening"], "explicit");
+    assert!(p[0]["risk"].is_null());
+    assert_eq!(p[1]["opening"], "procedure_entry");
+    assert!(p[1]["risk"].is_string());
+    tmp.write(
+        "src/main.rpgle",
+        format!("{:<35}PRINTER\n", "     FOUTFILE   O    F  132"),
+    );
+    let r = cli(&root, &[], 0);
+    assert_eq!(r["units"][0]["printers"][0]["name"], "OUTFILE");
+}
+
+#[test]
+fn printer_inventory_obeys_copy_origins_and_local_file_shadowing() {
+    let u = unit_with(
+        "**free\n/copy device\ndcl-proc work;\ndcl-f base disk(80);\ndcl-f local likefile(base);\nend-proc;",
+        &[(
+            "device",
+            "**free\ndcl-f base printer(80) template;\ndcl-f report likefile(base);",
+        )],
+        "{}",
+        &Options::default(),
+    );
+    assert_eq!(u.printers.len(), 1);
+    let p = &u.printers[0];
+    assert_eq!(p.name, "REPORT");
+    assert_eq!(p.at.included_from[0].line, 2);
+    assert_eq!(p.at.file, "device");
+}
+
+#[test]
+fn runtime_program_requires_pgm_even_with_a_matching_file() {
+    let tmp = Temp::new("program-object");
+    tmp.write("catalog/files.json", r#"{"LABX0001":{"OUT":["TEXT"]}}"#);
+    tmp.write(
+        "src/main.rpgle",
+        "**free
+ctl-opt dftactgrp(*no);
+dcl-pr evalua extpgm('LABX0001');
+  dato char(10);
+end-pr;
+dcl-s n char(10);
+evalua(n);
+*inlr=*on;",
+    );
+    let root = tmp.path("src");
+    let cat = tmp.path("catalog");
+    let base = cli(&root, &["--catalog", &cat], 0);
+    let p = &base["units"][0]["programs"][0];
+    assert_eq!(p["name"], "LABX0001");
+    assert_eq!(p["prototype"], "EVALUA");
+    assert_eq!(p["line"], 7);
+    assert_eq!(p["conditional"], false);
+    assert_eq!(p["availability"], "unverified");
+    assert!(p["risk"].is_null());
+    for state in ["missing", "available"] {
+        let r = cli(
+            &root,
+            &["--catalog", &cat, "--program", &format!("labx0001={state}")],
+            0,
+        );
+        assert_eq!(r["static_check"], base["static_check"]);
+        let p = &r["units"][0]["programs"][0];
+        assert_eq!(p["availability"], state);
+        assert_eq!(
+            p["risk"]
+                .as_str()
+                .is_some_and(|s| s.contains("MCH3401") && s.contains("0201")),
+            state == "missing"
+        );
+    }
+    cli(&root, &["--program", "LABX0001=file"], 2);
+    cli(
+        &root,
+        &["--program", "a=available", "--program", "A=missing"],
+        2,
+    );
+}
+
+#[test]
+fn runtime_programs_only_report_call_sites_and_keep_dynamic_targets_unknown() {
+    let tmp = Temp::new("program-calls");
+    tmp.write(
+        "src/main.rpgle",
+        "**free
+dcl-pr entry extpgm('MAIN') end-pr;
+dcl-pi entry end-pi;
+dcl-pr unused extpgm('NEVER') end-pr;
+dcl-s target char(10);
+dcl-pr runIt extpgm(target) end-pr;
+dcl-pr post extpgm end-pr;
+if *in01;
+  callp(e) runIt();
+else;
+  post();
+endif;
+dcl-proc helper;
+dcl-pr post extpgm('OTHER') end-pr;
+post();
+end-proc;",
+    );
+    let r = cli(
+        &tmp.path("src"),
+        &["--program", "target=available", "--program", "post=missing"],
+        0,
+    );
+    let calls = r["units"][0]["programs"].as_array().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert!(calls[0]["name"].is_null());
+    assert_eq!(calls[0]["dynamic_target"], "TARGET");
+    assert_eq!(calls[0]["availability"], "unverified");
+    assert_eq!(calls[0]["conditional"], true);
+    assert_eq!(calls[1]["name"], "POST");
+    assert_eq!(calls[1]["conditional"], true);
+    assert_eq!(calls[1]["availability"], "missing");
+    assert_eq!(calls[2]["name"], "OTHER");
+    assert_eq!(calls[2]["in_procedure"], true);
+}
+
+#[test]
+fn runtime_programs_fixed_calls_and_included_calls_keep_their_origins() {
+    let u = unit(&format!(
+        "{:<25}{:<10}'WORKER'\n{:<25}{:<10}TARGET\n{:<25}{:<10}'BOUND'\n",
+        "     C   01", "CALL", "     C", "CALL", "     C", "CALLB"
+    ));
+    assert_eq!(u.programs.len(), 2);
+    assert!(u.programs[0].conditional);
+    assert_eq!(u.programs[0].name.as_deref(), Some("WORKER"));
+    assert_eq!(u.programs[1].dynamic_target.as_deref(), Some("TARGET"));
+    assert!(!u.programs[1].conditional);
+    let u = unit_with(
+        "**free\ndcl-pr ping extpgm('SERVICE') end-pr;\n/copy actions\n// ping();\ndsply 'ping()';",
+        &[("actions", "**free\ncallp ping();\nping();")],
+        "{}",
+        &Options::default(),
+    );
+    assert_eq!(u.programs.len(), 2);
+    assert_eq!(u.programs[0].at.file, "actions");
+    assert_eq!(u.programs[1].at.included_from[0].line, 3);
+}
+
+#[test]
+fn runtime_programs_inventory_both_stages_before_a_trial() {
+    let tmp = Temp::new("program-chain");
+    tmp.write(
+        "src/main.rpgle",
+        "**free
+ctl-opt dftactgrp(*no);
+dcl-pr firstStep extpgm('LABX0001');
+  input char(10);
+end-pr;
+dcl-pr secondStep extpgm('LABX0002');
+  mode char(4);
+  input char(10);
+  output char(20480);
+end-pr;
+dcl-s action char(4);
+dcl-s item char(10);
+dcl-s buffer char(20480);
+if *in01;
+  firstStep(item);
+  callp secondStep(action:item:buffer);
+endif;
+*inlr=*on;",
+    );
+    let root = tmp.path("src");
+    for first in ["missing", "available"] {
+        let r = cli(
+            &root,
+            &[
+                "--program",
+                &format!("LABX0001={first}"),
+                "--program",
+                "LABX0002=missing",
+            ],
+            0,
+        );
+        assert_eq!(r["trial"]["status"], "not_requested");
+        let calls = r["units"][0]["programs"].as_array().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls.iter().all(|c| c["conditional"] == true));
+        assert_eq!(calls[0]["name"], "LABX0001");
+        assert_eq!(calls[0]["availability"], first);
+        assert_eq!(calls[0]["risk"].is_string(), first == "missing");
+        assert_eq!(calls[1]["name"], "LABX0002");
+        assert_eq!(calls[1]["line"], 16);
+        assert_eq!(calls[1]["availability"], "missing");
+        assert!(calls[1]["risk"].as_str().unwrap().contains("MCH3401"));
+    }
+}
+
+#[test]
+fn nullable_sum_is_a_runtime_risk_only_for_unprotected_targets() {
+    let tmp = Temp::new("sql-null");
+    for (select, into, risk) in [
+        ("sum(A)", ":total", true),
+        ("sum(A)", ":total :ni", false),
+        ("sum(A)", ":total indicator :ni", false),
+        ("coalesce(sum(A),0)", ":total", false),
+        ("count(*)", ":total", false),
+        ("count(*), sum(A)", ":ni, :total", true),
+    ] {
+        tmp.write("src/test.sqlrpgle",format!("**free\ndcl-s total packed(15:2) inz(7);\ndcl-s ni int(5);\nexec sql select {select} into {into} from QTEMP/LABA where N=1;"));
+        let r = cli(&tmp.path("src"), &["--naming", "sys"], 3);
+        let u = &r["units"][0];
+        assert_eq!(u["findings"], json!([]));
+        assert_eq!(
+            u["sql_risks"].as_array().unwrap().len(),
+            usize::from(risk),
+            "{select} {into}"
+        );
+        if risk {
+            assert_eq!(u["sql_risks"][0]["ibm_message"], "SQL0305");
+            assert_eq!(u["sql_risks"][0]["target"], "TOTAL");
+        }
+    }
+}
+
+#[test]
+fn procedure_export_rejects_arguments_but_allows_extproc_on_the_prototype() {
+    let tmp = Temp::new("procedure-export");
+    let root = tmp.path("src");
+    let src = "**free
+ctl-opt nomain;
+dcl-proc nombre export(*dclcase);
+ dcl-pi *n;
+ end-pi;
+ return;
+end-proc;";
+    tmp.write("src/demo.rpgle", src);
+    let r = cli(&root, &[], 1);
+    let issues = r["units"][0]["findings"].as_array().unwrap();
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0]["ibm_message"], "RNF1507");
+    assert_eq!(issues[0]["certainty"], "definite");
+    assert_eq!(issues[0]["line"], 3);
+    assert_eq!(issues[0]["column"], 23);
+    let plain = src.replace("export(*dclcase)", "export");
+    tmp.write("src/demo.rpgle", &plain);
+    cli(&root, &[], 0);
+    for external in ["'nombre'", "*dclcase"] {
+        tmp.write(
+            "src/demo.rpgle",
+            plain.replace(
+                "dcl-proc",
+                &format!("dcl-pr nombre extproc({external});\nend-pr;\ndcl-proc"),
+            ),
+        );
+        cli(&root, &[], 0);
+    }
+    free(
+        "ctl-opt nomain;\ndcl-s item char(1) export(*dclcase);\ndcl-proc demo export; // export(*dclcase)\ndsply 'export(*dclcase)';\nend-proc;",
+        &[],
+    );
+    let u = unit_with(
+        "**free\nctl-opt nomain;\n/copy helper",
+        &[(
+            "helper",
+            "**free\ndcl-proc demo ExPoRt\n  ('alias');\nend-proc;",
+        )],
+        "{}",
+        &Options::default(),
+    );
+    assert_eq!(found(&u), [("procedure-export-argument", 3)]);
+    assert_eq!(u.findings[0].at.included_from[0].line, 3);
+}
+
+#[test]
+fn binding_checks_selected_strong_providers_by_exact_external_name() {
+    let tmp = Temp::new("bind-strong");
+    let dir = tmp.path("src");
+    tmp.write(
+        "src/helper.rpgle",
+        "**free
+ctl-opt nomain;
+dcl-pr JxSystem extproc('system');
+end-pr;
+dcl-pr unused extproc('never') end-pr;
+dcl-proc JxSystem export;
+dcl-pi *n;
+end-pi;
+return;
+end-proc;",
+    );
+    let base = cli(&dir, &[], 0);
+    assert_eq!(base["binding"]["status"], "unverified");
+    let check = |symbols: Value| {
+        let path = tmp.write(
+            "inventory.json",
+            json!({"providers":[{"name":"LAB/RUNTIME","strong":symbols}]}).to_string(),
+        );
+        let r = cli(&dir, &["--bind-inventory", &path], 0);
+        assert_eq!(r["native"]["bind"], "not_run");
+        assert_eq!(r["static_check"], base["static_check"]);
+        r["binding"].clone()
+    };
+    let conflict = check(json!(["system"]));
+    assert_eq!(conflict["status"], "issues");
+    assert_eq!(
+        conflict["symbols"]["system"]["providers"],
+        json!(["module:helper.rpgle", "provider:LAB/RUNTIME"])
+    );
+    assert_eq!(conflict["symbols"]["system"]["ibm_message"], "CPD5D03");
+    for other in [json!([]), json!(["SYSTEM"]), json!(["System"])] {
+        let r = check(other);
+        assert_eq!(r["status"], "no_conflicts");
+        assert_eq!(r["symbols"]["system"]["status"], "unique");
+        assert!(r["symbols"]["never"].is_null());
+    }
+}
+
+#[test]
+fn binding_references_require_use_and_an_explicit_inventory() {
+    let tmp = Temp::new("bind-import");
+    let dir = tmp.path("src");
+    tmp.write(
+        "src/main.rpgle",
+        "**free
+dcl-pr useIt extproc('Mixed') end-pr;
+dcl-pr unused extproc('Absent') end-pr;
+useIt();",
+    );
+    assert_eq!(cli(&dir, &[], 0)["binding"]["status"], "unverified");
+    for (symbol, expected) in [("Mixed", "unique"), ("MIXED", "unresolved")] {
+        let path = tmp.write(
+            "links.json",
+            json!({"providers":[{"name":"LAB/S","strong":[symbol]}]}).to_string(),
+        );
+        let r = cli(&dir, &["--bind-inventory", &path], 0);
+        assert_eq!(r["binding"]["symbols"]["Mixed"]["status"], expected);
+        assert!(r["binding"]["symbols"]["Absent"].is_null());
+    }
+    let invalid = tmp.write(
+        "bad.json",
+        r#"{"providers":[{"name":"X","strong":[]},{"name":"X","strong":[]}]}"#,
+    );
+    cli(&dir, &["--bind-inventory", &invalid], 2);
+}
+
+#[test]
+fn binding_distinguishes_private_calls_and_two_selected_external_providers() {
+    let tmp = Temp::new("bind-selected");
+    let dir = tmp.path("src");
+    tmp.write(
+        "src/helper.rpgle",
+        "**free
+ctl-opt nomain;
+dcl-pr localTask extproc('privateTask') end-pr;
+dcl-proc mainTask export;
+localTask();
+end-proc;
+dcl-proc localTask;
+end-proc;",
+    );
+    let inventory=tmp.write("providers.json",r#"{"providers":[{"name":"A","strong":["same"]},{"name":"B","strong":["same"]}],"references":["other"]}"#);
+    let r = cli(&dir, &["--bind-inventory", &inventory], 0);
+    let s = &r["binding"]["symbols"];
+    assert_eq!(s["same"]["status"], "duplicate_strong");
+    assert_eq!(s["other"]["status"], "unresolved");
+    assert_eq!(s["MAINTASK"]["status"], "unique");
+    assert!(s["privateTask"].is_null());
+}

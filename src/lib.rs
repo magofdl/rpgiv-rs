@@ -77,6 +77,8 @@ pub enum Expr {
     Substring(Vec<Expr>),
     Trim(Box<Expr>, bool),
     Date,
+    IsoDate(Box<Expr>),
+    DiffYears(Box<Expr>, Box<Expr>),
     AsText(Box<Expr>),
     Lookup(Vec<Expr>),
     Check(Vec<Expr>),
@@ -596,6 +598,8 @@ impl Machine<'_> {
                     .get(self.db.file_name(k))
                     .ok_or_else(|| format!("READ required before %EOF({k})"))?,
             )),
+            Expr::IsoDate(x) => functions::numeric_iso(self.eval(x)?),
+            Expr::DiffYears(a, b) => functions::diff_years(self.eval(a)?, self.eval(b)?),
             Expr::Date => Ok(Value::Text(
                 self.fixture.date.clone().ok_or("missing date")?,
             )),
@@ -986,6 +990,7 @@ impl Program {
                 "no updatable record"
                     | "division by zero"
                     | "decimal overflow"
+                    | functions::INVALID_DATE
                     | "invalid decimal"
                     | "invalid packed sign"
                     | "invalid packed digit"

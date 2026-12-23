@@ -15,6 +15,34 @@ cargo run --locked -- check examples/check/after --catalog examples/check/catalo
 
 The first command exits with 1 and reports RNF3523, RNF7062, RNF0655 and SQL5011, each with its file, line and chain of copies. The second exits with 3. It finds no errors, but the SQL still needs the precompiler. `rpgiv run` on the same file only says that a member is missing.
 
+## Check the effective RPG compiler settings
+
+Use the settings from the RPG compiler listing. These examples assume the same local source tree and different native environments.
+
+```sh
+rpgiv check sources --rpgppopt lvl2 --tgtccsid 273 --compile-incdir none
+rpgiv check sources --rpgppopt lvl2 --tgtccsid 37 --compile-incdir matched
+```
+
+- `--tgtccsid` describes the target, independent of the source file encoding. For declarations containing `@`, CCSID 273 produces a conditional finding. A synthetic IBM i 7.5 test with UTF-8 source and `@amount` produced RNF3301 and RNF0604 at 273 and severity 00 at 37. Check listing severity even when the command returns zero. The test does not establish a failure for `$` or `#` at 273. With an omitted value, `*JOB` or an unmodeled CCSID, declarations containing any of these three characters produce an incomplete check. Supply the effective number when known. This rule does not transcode source or validate every character.
+- `--compile-incdir` describes the **inner RPG compiler** search path for SQL units. Use `none` for an empty list, or `matched` only after confirming that the roots cover all relative copies. Omit it for unknown or mixed coverage. Locally resolved relative slash paths in active `/COPY` and `/INCLUDE` directives then produce an incomplete check. An empty list produces a conditional RNF0273 finding because the working directory may still resolve a path. Absolute paths, library members and missing local copies are outside this rule.
+- Local `--include`, SQL preprocessor visibility and native RPG lookup are separate. In an IBM i 7.5 test, a unit in `sub/` copied `inc/test.rpgleinc` from the project root. With `RPGPPOPT(*LVL2)`, outer `INCDIR` alone left the RPG include list empty and produced RNF0273 and SQL9019. Passing the root through `COMPILEOPT('TGTCCSID(37) INCDIR(''/root'')')` resolved the copy. Substitute the actual IFS root and appropriate CCSID. See IBM's [CRTSQLRPGI reference](https://www.ibm.com/docs/en/i/7.5.0?topic=c-create-sql-ile-rpg-object).
+
+Rust callers can pass a `check::Target` to `check::check_with_target`. The existing `check::check` treats both settings as unknown. Conditional findings exit with 1 and can block a trial. Incomplete checks alone exit with 3. The general SQL precompiler check remains incomplete even when both settings are known.
+
+### SQL table naming
+
+Pass the effective `CRTSQLRPGI OPTION` naming convention separately from `--rpgppopt`.
+
+```sh
+rpgiv check sources --rpgppopt lvl2 --naming sql
+rpgiv check sources --rpgppopt lvl2 --naming sys
+```
+
+For simple unquoted table names in a static SELECT, `FROM QTEMP/T1` triggers SQL5016 with `--naming sql`. Use `QTEMP.T1` under SQL naming. With `--naming sys` the slash is accepted. Without a convention the checker reports an incomplete `sql-naming` check. The same rule covers JOIN, comma-separated tables and nested SELECTs. It does not check dynamic SQL, delimited identifiers, other object types or table existence.
+
+A synthetic IBM i 7.5 comparison using identical UTF-8 input produced SQL5016 at line 3, column 32 under `*SQL`. Under `*SYS` the listing instead reported SQL1103 for the missing table. The local checker leaves SQL precompilation incomplete in both cases. See IBM's [SQL and system naming conventions](https://www.ibm.com/docs/en/i/7.5.0?topic=concepts-sql-system-naming-conventions).
+
 ## Run it before a local trial
 
 Put the trial command after `--`. The trial starts only when the check finds no errors.
@@ -54,6 +82,12 @@ A pipeline should stop on 1, 2 and 4. Treat 3 as a list of inputs to supply or p
 | --- | --- |
 | `static_check` | `status` is `clean`, `incomplete` or `errors`. `errors.locations` counts each source position once, even when several units copy it. |
 | `units[].findings` | Rule, expected IBM message, certainty, action, `file`, `line`, `column` and `included_from` |
+| `units[].warnings` | Nonblocking diagnostics with IBM message, severity, operation location, declaration and suggested action. `static_check.warnings` counts all occurrences. |
+| `units[].sql_risks` | Potential SQL0305 at a direct SUM projection with an unprotected host target. |
+| `binding` | Optional comparison of selected strong procedure providers and references. Independent of `native.bind`. |
+| `units[].symbols` | Recognized module exports, references and names with unknown external spelling. |
+| `units[].programs` | One entry per external program call site with target, location, context and assumed availability. |
+| `units[].printers` | Runtime printer inventory with declaration location, opening mode, simulated availability and optional risk. |
 | `units[].incomplete` | What was not checked, why, and what to supply |
 | `units[].interpreter` | Whether the local interpreter can load the unit. It is not a compile result. |
 | `trial` | `status` is `not_requested`, `not_run`, `not_started`, `passed` or `failed`. |
@@ -63,20 +97,93 @@ A pipeline should stop on 1, 2 and 4. Treat 3 as a list of inputs to supply or p
 
 `definite` means the supplied source proves the error. `conditional` means a missing copy or description could change the answer. Both count as errors.
 
+## Compare selected binding providers
+
+Use `rpgiv check sources --unit helper.rpgle --bind-inventory selected.json --json` to check one proposed link. Choose only the modules that belong in that link. Each selected source contributes its own exports automatically. List additional **selected** providers in `selected.json`. Do not list every candidate in a binding directory or repeat a source module as a provider.
+
+```json
+{
+  "providers": [
+    {"name": "LAB/RUNTIME", "strong": ["system", "calculate"]}
+  ],
+  "references": ["calculate"]
+}
+```
+
+The optional `references` list supplements calls found in source. An empty `providers` array explicitly selects no additional definitions. Without an inventory the binding status stays `unverified`. The native binder always remains `not_run`.
+
+For example, a free-form `DCL-PROC JxSystem EXPORT` with a matching `DCL-PR JxSystem EXTPROC('system')` exports `system`. The example inventory supplies a second strong definition, so `binding.symbols.system` reports `duplicate_strong` and possible CPD5D03. In the IBM i 7.5 laboratory example, the binder ended with CPF5D05. Changing the provider symbol to `SYSTEM` avoids that collision. An exact match from a single provider is `unique`. A reference without a matching definition is `unresolved`. An unused prototype alone creates neither a definition nor a reference. See IBM's [duplicate symbol rules](https://www.ibm.com/docs/en/i/7.5.0?topic=resolution-duplicate-symbols).
+
+The comparison covers simple free-form procedure exports, literal external names and direct calls through EXTPROC prototypes. It does not resolve dynamic names, `*DCLCASE`, fixed P specifications, weak exports, binder options, directory selection order or signatures. Supply exact external spellings. Inspect `binding.status` separately for `issues`, `unverified` or `no_conflicts`. This comparison does not affect static error totals, exit codes or trial gating. A conflict-free inventory cannot establish native link success.
+
+## Inspect nullable aggregates
+
+`rpgiv check sources --naming sys` reports a runtime SQL0305 risk when a direct SUM in SELECT INTO has no corresponding null indicator. The scan pairs top-level projections and targets in order. COUNT, a surrounding COALESCE and indicator targets do not trigger this rule. This is a syntactic check. It does not evaluate predicates, infer nullability through expressions or inspect cursor fetches. It leaves the SQL precompiler gap, warning totals and exit status unchanged. The [execution subset](../README.md) is narrower than the scanner.
+
+## Check external programs before a trial
+
+A successful static check can still leave runtime dependencies unresolved. For a call to `evalua(n)` declared with `dcl-pr evalua extpgm('LABX0001');`, inspect the target `LABX0001`. A file of that name in the DDS catalog cannot satisfy a call to a program object.
+
+```sh
+rpgiv check sources --catalog descriptions --json
+rpgiv check sources --program LABX0001=missing
+rpgiv check sources --program LABX0001=available
+```
+
+Each repeatable `--program` option applies to a known target name across units, case-insensitively. A missing program reports a possible MCH3401 (type X'0201') only if the call is reached. This assumption affects the inventory alone. It does not change static diagnostics, trial gating or exit codes. No IBM i object lookup occurs.
+
+The checker inventories direct EXTPGM calls, CALLP, CALLP(E) and fixed C-spec CALL. It preserves repeated sites and copy origins. A bare EXTPGM uses the prototype name. A variable target stays `unverified` with a null `name` and a `dynamic_target`, even if a scenario names the variable. The checker does not evaluate expressions or resolve library lists. Entry interfaces, unused prototypes, bound procedure calls and SQL calls do not create program dependencies.
+
+The `conditional` flag marks calls inside structured blocks (including loops and subroutines) or conditioned by fixed indicators. The `in_procedure` flag identifies procedure bodies. Neither flag establishes reachability. An unguarded call can still be skipped by an earlier return.
+
+## Check printer dependencies before a trial
+
+A program-described file such as `dcl-f QPRINT printer(212) usage(*output);` can pass static checks and still fail at the implicit OPEN. Check the job library list and any overrides before running the program. A DDS catalog supplies descriptions only. It cannot establish runtime availability. See IBM's [rules for file names](https://www.ibm.com/docs/en/i/7.5.0?topic=considerations-rules-file-names).
+
+```sh
+rpgiv check sources --json
+rpgiv check sources --printer QPRINT=missing
+rpgiv check sources --printer QPRINT=available
+rpgiv check sources --printer QPRINT=redirected
+```
+
+The default state is `unverified`. Each repeatable `--printer` option sets the assumed state of a logical RPG file name across the selected units. A simulated missing file with implicit opening reports the risk of CPF4101 reason 03 and RNX1216. These messages are possible outcomes observed in a lab. The checker does not predict the exact native failure. An available or redirected file is a scenario assumption. No actual override, print job or network request occurs.
+
+The inventory covers free-form PRINTER definitions, fixed F cards and LIKEFILE references to previously declared printer files. Templates do not open. The opening mode distinguishes `program_entry`, `procedure_entry` and `explicit` (USROPN). An explicit OPEN can still fail later. Existing USROPN diagnostics apply independently. The checker does not resolve EXTFILE expressions, trace procedure reachability or simulate the spool. A Rust caller can use `Printer::assess` on the unit's printer entries.
+
+Runtime inventory never changes static counts, exit codes or trial gating. Check `units[].printers` separately even if the static status is clean. The inventory remains available when the interpreter cannot execute the source.
+
+## Nonblocking warnings
+
+Severity 10 warnings appear as `WARNING` in the terminal and separately from errors in JSON. A complete check with only warnings keeps status `clean`, runs the requested trial and exits 0 if it succeeds. Missing descriptions, errors and failed trials retain their usual exit codes.
+
+- **RNF5287** (`test-date-width`). For example, `test(de) *ymd stamp;` with `dcl-s stamp zoned(8:0);` supplies eight digits for a six-digit date. Verify the intended year width. This check follows simple LIKE chains to PACKED or ZONED fields with literal precision and zero scale. It covers BASED variables derived from unqualified template subfields across copies. It does not infer widths from cyclic or adjusted LIKE references. See IBM's [TEST reference](https://www.ibm.com/docs/en/i/7.4.0?topic=codes-test-test-datetimetimestamp).
+- **RNF5277** (`input-only-no-lock`). For example, `chain(n) (1) items;` uses the no-lock extender on a file without update access. Both `usage(*input)` and `usage(*input:*output)` trigger this warning. Output access allows adding records and does not imply `*UPDATE`. The checker recognizes CHAIN, READ, READE, READP and READPE with named free-form files, including one LIKEFILE parent. It leaves update files alone. See IBM's [file operations reference](https://www.ibm.com/docs/en/i/7.4.0?topic=operations-file).
+
+These checks cover free-form operations. They do not infer date widths from DDS or resolve file operands given as record format aliases.
+
 ## What it checks
 
 | Rule | IBM message | Condition |
 | --- | --- | --- |
+| `procedure-export-argument` | RNF1507 | The [free-form procedure statement](https://www.ibm.com/docs/en/i/7.5.0?topic=specifications-free-form-procedure-statement) accepts plain `EXPORT`. Use `DCL-PR nombre EXTPROC('nombre')` for an explicit external name or `EXTPROC(*DCLCASE)` for declared case. [Data definitions](https://www.ibm.com/docs/en/i/7.5.0?topic=keywords-exportexternal-name) have a separate EXPORT syntax. |
+| `invalid-rpg-digits` | RNF0604 | IBM i 7.5 rejected `%DIGITS` in an RPG expression. For a six-digit nonnegative integer, `%editc(%dec(total:6:0):'X')` compiled in the synthetic comparison. Verify formatting for your data. |
 | `external-name-case` | RNF3523, RNF2120 | A literal in `EXTNAME` or `EXTDESC` contains lowercase letters |
 | `external-name-constant` | RNF0202 | A free-form external name is neither a literal nor a named constant |
 | `usropn-without-open` | RNF7062 | A file has `USROPN` and its scope has no `OPEN` for it. `TEMPLATE` is not involved. |
 | `template-file-keyword` | | One declaration combines `TEMPLATE` with `USROPN` or another keyword that `LIKEFILE` does not inherit. `RENAME` and `PREFIX` are valid. |
 | `template-file-use` | RNF0655 | An operation uses a template file |
 | `template-use` | RNF0655 | A template is used as storage. `%SIZE` and `%ELEM` are valid anywhere. `%LEN` and `%DECPOS` are valid only in definitions. |
-| `file-field-is-template` | RNF0655 | A file brings in a field with the name of an unqualified template. Needs a catalog, and is always conditional. |
+| `file-field-is-template` | RNF0655 | A global file brings in a field with the name of an unqualified template. Needs a catalog, and is always conditional. |
+| `prototype-field-collision` | RNF0516 | An EXTPGM prototype and an explicit unqualified subfield share a case-insensitive name in the same scope. A matching PR/PI pair is allowed. |
+| `undefined-field` | RNF7030 | A simple field in `%DECPOS` or a free-form `CHAIN` or `SETLL` key is unresolved. Conditional. Missing copies or descriptions leave the name incomplete. |
+| `global-decpos-scale` | RNF3320 | A local PACKED or ZONED declaration uses `%DECPOS` on a global field or a local template derived directly from it. Conditional. Check the keyword in the listing, including severity 20 messages. |
+| `likefile-keyword` | RNF2577 | A file declared with `LIKEFILE` also specifies `RENAME` or `PREFIX`. These belong on the parent. |
+| `file-parameter-parent` | RNF7535 | A direct file argument and a prototype's LIKEFILE parameter have different RPG parents. Conditional. |
 | `record-format` | | `RENAME` or `EXTNAME` names a format that the catalog does not have |
 | `undefined-reference` | | `LIKE`, `LIKEDS`, `LIKEREC` or `LIKEFILE` names something not declared |
 | `template-host-variable`, `undefined-host-variable` | SQL0312 | An SQL host variable is a template or is not declared |
+| `sql-host-like` | SQL0312 | A host variable uses a direct or transitive `LIKE(name)` with an unresolved base. Conditional, reason 1. The report links the SQL use to the declaration. |
 | `sql-preprocessor` | SQL0312 | The given `RPGPPOPT` hides the copy that declares a host variable |
 | `host-structure-array` | SQL5011 | A multiple-row `FETCH` (literal count or host count) targets a structure without `DIM` or `OCCURS` (reason 21). Both FETCH rules point to the use and the declaration. |
 | `host-array-elem-dimension` | SQL5011 | A multi-row fetch uses an array with `DIM(%ELEM(...))`. Conditional, observed as reason 22 in IBM i 7.5. Check the actual storage capacity and use a literal or an earlier numeric constant. |
@@ -84,6 +191,20 @@ A pipeline should stop on 1, 2 and 4. Treat 3 as a list of inputs to supply or p
 | `structure`, `directive` | | Unbalanced blocks, procedures, structures, literals or `/IF` groups |
 
 An empty message column means that no public source confirmed the identifier.
+
+### Procedure scope and file parameters
+
+A local file exposes its record formats to `LIKEREC` within the procedure. Its fields do not become standalone variables. Use a record data structure for I/O. A global template field can still trigger RNF0655 when used directly as storage. See IBM's [file description specifications](https://www.ibm.com/docs/en/i/7.4.0?topic=specifications-file-description).
+
+For a parameter defined with `LIKEFILE(parent)`, compare the RPG parent used by the caller with the one used in the prototype. Referencing the same DDS object and copying attributes such as QUALIFIED and BLOCK does not establish a common parent. In the synthetic IBM i 7.5 comparison, `dcl-f tfile likefile(myT) extfile('TFILE');` compiled both with and without EXTFILE. Putting RENAME or PREFIX on the derived file produced RNF2577. The checker compares simple named file arguments in parenthesized calls, following one explicit LIKEFILE link. It does not validate forwarded parameters or full signatures. See the [ILE RPG Reference, LIKEFILE](https://www.ibm.com/docs/it/ssw_ibm_i_76/pdf/sc092508.pdf#page=508).
+
+The scale check covers the direct form `packed(precision:%decpos(x))` and its zoned counterpart. A synthetic IBM i 7.5 comparison reported RNF3320 for a local zoned subfield referencing a global numeric field. A local template declared with `like(x)` still produced RNF3320 when `x` was global. A concrete local numeric operand, a confirmed literal scale or a global `dcl-c scaleX %decpos(x);` used as `zoned(63:scaleX)` cleared the diagnostic. The check follows one previously declared local template and leaves ordinary expressions alone. The checker does not calculate the resulting scale, validate key types or predict secondary compiler messages.
+
+### Trace SQL host types
+
+For example, if `dcl-s fld like(itemCode) based(ptr);` supplies `:fld` to SQL, a missing `itemCode` can prevent the precompiler from recognizing the host variable. The same check applies to `CONST` interface parameters. Each affected SQL use produces a conditional finding, even when the missing name could come from an unavailable external description. This can block a local trial.
+
+Supply the defining copy or catalog and check again. Resolving the name clears this specific finding. It does not establish the actual type, pointer validity or SQL compatibility. The checker follows simple `LIKE(name)` chains across copies and templates. For example, when `fld` uses `LIKE(temp)` and the template uses `LIKE(itemCode)`, the finding names `itemCode` and links to the declaration of `fld`. Each link resolves in its declaration scope. A local name cannot change the meaning of a global template. Qualified subfields and ambiguous declarations are outside this rule. Cycles stop propagation and are not diagnosed as missing types.
 
 ## Supply the missing inputs
 
@@ -110,6 +231,10 @@ In a synthetic IBM i 7.5 comparison, both layouts compiled with severity 00. In 
 With either `FOR :qty ROWS` or `FOR :bounds.lim ROWS`, an undimensioned destination DS produced SQL5011 reason 21 at severity 30. The corresponding `DIM(9)` cases compiled with severity 00.
 
 The scanner does not validate SQL label matching or the full SQL PL grammar.
+
+The checker reports one RNF1507 location at the opening parenthesis of each invalid procedure EXPORT. The synthetic IBM i 7.5 listing for `EXPORT(*DCLCASE)` contained two severity 20 messages for that one error. The rule does not verify binder symbols or case-sensitive linkage.
+
+The `%DIGITS` check matches an RPG token outside comments, literals and embedded SQL. It does not infer compiler errors from unsupported interpreter functions. The synthetic IBM i 7.5 listings showed RNF0604 at severity 20 and a secondary severity 30 diagnostic, RNF7416 for direct assignment or RNF7421 for concatenation. The checker reports the common token error only. In the direct assignment check, both native commands returned zero. The listing showed maximum severity 30 with `%DIGITS` and 00 with `%EDITC`. Inspect the listing even when the command succeeds.
 
 ## Sources
 

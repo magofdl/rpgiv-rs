@@ -2,13 +2,23 @@
 //!
 //! The interpreter's parser stops at the first unsupported statement. This module reads whole
 //! units with a tolerant scanner instead, so one missing copy does not hide later errors.
+mod binding;
+pub use binding::{BindInventory, BindReport, Provider, Resolution, Symbols, assess_binding};
 mod catalog;
 mod expand;
 mod model;
+mod printers;
+mod programs;
+mod sql_risks;
+pub use programs::{ProgramAvailability, ProgramCall};
+pub use sql_risks::SqlRisk;
 mod rules;
+pub use printers::{Availability, Opening, Printer};
+mod warnings;
 pub use catalog::Catalog;
 pub use expand::{Copy, Resolver};
 use serde::Serialize;
+pub use warnings::Warning;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct Site {
@@ -84,11 +94,32 @@ pub struct Options {
     pub defined: Vec<String>,
     pub preprocessor: Option<Preprocessor>,
 }
+/// Effective naming convention of the SQL precompiler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Naming {
+    Sql,
+    System,
+}
+
+/// Effective RPG compiler settings, independent of the local copy resolver.
+#[derive(Default)]
+pub struct Target {
+    pub naming: Option<Naming>,
+    /// None means unknown, including *JOB without an effective CCSID.
+    pub ccsid: Option<u16>,
+    /// Whether the RPG compiler has the matching search roots for relative IFS paths.
+    pub matching_incdir: Option<bool>,
+}
 #[derive(Debug, Serialize)]
 pub struct Unit {
     pub source: String,
     pub sql: bool,
     pub findings: Vec<Finding>,
+    pub warnings: Vec<Warning>,
+    pub printers: Vec<Printer>,
+    pub sql_risks: Vec<SqlRisk>,
+    pub symbols: Symbols,
+    pub programs: Vec<ProgramCall>,
     pub incomplete: Vec<Gap>,
     /// Whether the local interpreter could load the whole unit. This is not a compile result.
     pub interpreter: String,
@@ -104,9 +135,21 @@ pub fn check(
     catalog: &Catalog,
     options: &Options,
 ) -> Unit {
+    check_with_target(file, text, resolve, catalog, options, &Target::default())
+}
+
+/// Check with known native settings. No native command is run.
+pub fn check_with_target(
+    file: &str,
+    text: &str,
+    resolve: &Resolver,
+    catalog: &Catalog,
+    options: &Options,
+    target: &Target,
+) -> Unit {
     let expanded = expand::expand(file, text, &options.defined, resolve);
     let model = model::build(&expanded);
-    let (mut findings, mut incomplete) = rules::run(&expanded, &model, catalog, options);
+    let (mut findings, mut incomplete) = rules::run(&expanded, &model, catalog, options, target);
     for (message, at) in &expanded.problems {
         findings.push(Finding {
             rule: "directive",
@@ -130,6 +173,11 @@ pub fn check(
         source: file.into(),
         sql: model.calcs.iter().any(|c| c.sql),
         findings,
+        warnings: warnings::collect(&expanded, &model),
+        printers: printers::collect(&expanded, &model),
+        sql_risks: sql_risks::collect(&expanded, &model),
+        symbols: binding::collect(&model),
+        programs: programs::collect(&expanded, &model),
         incomplete,
         interpreter: interpreter(&expanded),
         copies,

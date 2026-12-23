@@ -157,3 +157,53 @@ fn cli_compares_final_fields() {
         assert_eq!(data["equal"], status == 0);
     }
 }
+
+#[test]
+fn monitored_numeric_iso_years() {
+    let body = "dcl-s f packed(8:0) inz(0); dcl-s edad int(10) inz(-1);
+monitor;
+edad=%diff(%date(f:*iso):%date(20000101:*iso):*years);
+on-error;
+edad=0;
+endmon;
+dsply edad;
+*inlr=*on;";
+    let r = run(body);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["0"]);
+    assert_eq!(
+        serde_json::to_value(r).unwrap()["diagnostics"]["RNX0112"],
+        1
+    );
+    assert_eq!(
+        run(&body.replace("inz(0)", "inz(20240229)")).output(),
+        ["24"]
+    );
+    for (a, b, y) in [
+        (20240228, 20000301, "23"),
+        (20000301, 20240228, "-23"),
+        (20240301, 20000301, "24"),
+        (20240101, 20240101, "0"),
+    ] {
+        assert_eq!(
+            run(&format!(
+                "dsply %diff(%date({a}:*iso):%date({b}:*iso):*years);"
+            ))
+            .output(),
+            [y]
+        );
+    }
+    for bad in [
+        "0",
+        "19000229",
+        "20241301",
+        "20241131",
+        "-20240101",
+        "20240101.5",
+        "120240101",
+    ] {
+        let r = run(&format!("dsply %date({bad}:*iso);"));
+        assert!(r.error.as_deref().unwrap().contains("RNX0112"), "{bad}");
+    }
+    assert!(parse("**free\ndsply %diff(%date():%date():*hours);").is_err());
+}

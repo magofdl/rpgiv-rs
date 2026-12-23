@@ -169,8 +169,26 @@ impl Tokens {
             "%DATE" => {
                 self.get()?;
                 self.need("(")?;
+                if self.eat(")") {
+                    Date
+                } else {
+                    let x = self.expr(0)?;
+                    self.need(":")?;
+                    self.need("*ISO")?;
+                    self.need(")")?;
+                    IsoDate(Box::new(x))
+                }
+            }
+            "%DIFF" => {
+                self.get()?;
+                self.need("(")?;
+                let a = self.expr(0)?;
+                self.need(":")?;
+                let b = self.expr(0)?;
+                self.need(":")?;
+                self.need("*YEARS")?;
                 self.need(")")?;
-                Date
+                DiffYears(Box::new(a), Box::new(b))
             }
             "%CTX" => {
                 self.get()?;
@@ -1676,16 +1694,40 @@ impl Tokens {
         let mut params = vec![];
         let mut targets = vec![];
         let mut sql = vec![];
+        let mut indicator = None;
+        let mut sum = false;
         while !self.0.is_empty() {
             let tok = self.get()?;
             match tok.as_str() {
-                "INTO" if single && targets.is_empty() => loop {
-                    self.need(":")?;
-                    targets.push(self.field_name()?);
-                    if !self.eat(",") {
-                        break;
+                "INTO" if single && targets.is_empty() => {
+                    sum = matches!(sql.as_slice(), [select, function, open, args @ .., close]
+                        if select=="SELECT" && function=="SUM" && open=="(" && close==")"
+                        && !args.is_empty() && args.iter().all(|s|s!=")" && s!="("));
+                    loop {
+                        self.need(":")?;
+                        targets.push(self.field_name()?);
+                        if self.eat("INDICATOR") || self.peek() == ":" {
+                            if !sum {
+                                return Err("indicator requires a single SUM projection".into());
+                            }
+                            self.need(":")?;
+                            indicator = Some(self.field_name()?);
+                        }
+                        if !self.eat(",") {
+                            break;
+                        }
                     }
-                },
+                    if targets.len() != 1 && indicator.is_some() {
+                        return Err("indicator requires one target".into());
+                    }
+                }
+                "FROM" | "JOIN" if self.0.get(1).is_some_and(|s| s == "/") => {
+                    let lib = self.name()?;
+                    self.need("/")?;
+                    let table = self.name()?;
+                    sql.push(tok);
+                    sql.push(query::table_ident(&format!("{lib}/{table}"))?);
+                }
                 ":" => {
                     params.push(self.field_name()?);
                     sql.push("(? COLLATE RTRIM)".to_owned())
@@ -1707,7 +1749,12 @@ impl Tokens {
         }
         Ok((
             Query {
-                sources: crate::discover::sql_sources(&sql),
+                sources: crate::discover::sql_sources(&sql)
+                    .into_iter()
+                    .map(|name| name.trim_matches('"').to_string())
+                    .collect(),
+                sum,
+                indicator,
                 projections: crate::synthetic::projections(&sql),
                 text: sql.join(" "),
                 params,

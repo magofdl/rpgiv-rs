@@ -75,6 +75,9 @@ impl Machine<'_> {
     }
     pub(super) fn catch(&mut self, pc: usize, error: &str) -> Option<usize> {
         let handler = self.program.handler(pc, error)?;
+        if error == functions::INVALID_DATE {
+            *self.report.diagnostics.entry("RNX0112".into()).or_default() += 1;
+        }
         self.hit(handler - 1, true);
         Some(handler)
     }

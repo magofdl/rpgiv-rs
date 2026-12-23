@@ -63,6 +63,8 @@ pub enum Effect {
 }
 #[derive(Debug, Default, Serialize)]
 pub struct Report {
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    pub diagnostics: Map<String, usize>,
     #[serde(skip_serializing_if = "Row::is_empty")]
     pub observed: Row,
     pub effects: Vec<Effect>,
@@ -71,7 +73,10 @@ pub struct Report {
 }
 impl PartialEq for Report {
     fn eq(&self, rhs: &Self) -> bool {
-        self.observed == rhs.observed && self.effects == rhs.effects && self.error == rhs.error
+        self.diagnostics == rhs.diagnostics
+            && self.observed == rhs.observed
+            && self.effects == rhs.effects
+            && self.error == rhs.error
     }
 }
 impl Report {

@@ -53,11 +53,11 @@ impl Inventory {
                 self.context(k, f);
                 self.expr(k, f)
             }
-            Binary(_, a, b) => {
+            Binary(_, a, b) | DiffYears(a, b) => {
                 self.expr(a, f);
                 self.expr(b, f)
             }
-            Dec(a, ..) | Trim(a, _) | Subdt(a, _) | AsText(a) => self.expr(a, f),
+            IsoDate(a) | Dec(a, ..) | Trim(a, _) | Subdt(a, _) | AsText(a) => self.expr(a, f),
             Apply(name, args) => {
                 self.references.insert(name.clone());
                 self.args(args, f)

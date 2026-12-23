@@ -1,5 +1,8 @@
 //! `rpgiv check`: examine every unit of a directory, then optionally launch the local trial.
-use rpgiv_rs::check::{Catalog, Certainty, Copy, Options, Preprocessor, Unit, check};
+use rpgiv_rs::check::{
+    Availability, BindInventory, Catalog, Certainty, Copy, Naming, Opening, Options, Preprocessor,
+    ProgramAvailability, Target, Unit, assess_binding, check_with_target,
+};
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
@@ -15,8 +18,14 @@ Check complete RPG units and their copies before compiling on IBM i. Nothing in 
   --include DIR        Search DIR for copy members. Repeatable, in order.
   --member NAME=PATH   Supply a copy operand exactly as written, such as *LIBL/COPYSRC,DATES=dates.rpgleinc.
   --catalog DIR        External descriptions: NAME.pf, NAME.lf, NAME.dds or *.json. Repeatable.
+  --bind-inventory FILE Compare selected strong providers with module exports and references.
+  --program NAME=STATE Simulate a *PGM as available or missing. Repeatable.
+  --printer NAME=STATE Simulate a printer file as available, redirected or missing. Repeatable.
   --define NAME        Condition defined by the compile command. Repeatable.
   --rpgppopt VALUE     none, lvl1 or lvl2, as passed to CRTSQLRPGI.
+  --naming VALUE       Effective CRTSQLRPGI naming convention (sql or sys).
+  --tgtccsid VALUE     Effective RPG CCSID (37, 273, or *JOB if unknown).
+  --compile-incdir V   RPG compiler search roots for relative SQL unit copies: matched or none.
   --report FILE        Write the JSON report to a new file.
   --json               Print the JSON report instead of the summary.
   --run-anyway         Run PROGRAM even when the check finds errors.
@@ -35,7 +44,11 @@ struct Arguments {
     include: Vec<PathBuf>,
     members: BTreeMap<String, PathBuf>,
     catalogs: Vec<PathBuf>,
+    binding: Option<BindInventory>,
+    programs: BTreeMap<String, ProgramAvailability>,
+    printers: BTreeMap<String, Availability>,
     options: Options,
+    target: Target,
     report: Option<PathBuf>,
     json: bool,
     anyway: bool,
@@ -57,10 +70,83 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
             "--catalog" => out.catalogs.push(value()?.into()),
             "--define" => out.options.defined.push(value()?),
             "--report" => out.report = Some(value()?.into()),
+            "--bind-inventory" => {
+                if out.binding.is_some() {
+                    return Err("duplicate --bind-inventory".into());
+                }
+                let path = value()?;
+                out.binding = Some(
+                    serde_json::from_str(&read(Path::new(&path))?)
+                        .map_err(|e| format!("{path}: {e}"))?,
+                );
+            }
+            "--program" => {
+                let pair = value()?;
+                let (name, state) = pair.split_once('=').ok_or("--program needs NAME=STATE")?;
+                let state = match state.to_ascii_lowercase().as_str() {
+                    "missing" => ProgramAvailability::Missing,
+                    "available" => ProgramAvailability::Available,
+                    _ => return Err("--program state must be available or missing".into()),
+                };
+                if name.trim().is_empty()
+                    || out
+                        .programs
+                        .insert(name.trim().to_uppercase(), state)
+                        .is_some()
+                {
+                    return Err("empty or duplicate --program name".into());
+                }
+            }
+            "--printer" => {
+                let pair = value()?;
+                let (name, state) = pair.split_once('=').ok_or("--printer needs NAME=STATE")?;
+                let state = match state.to_ascii_lowercase().as_str() {
+                    "missing" => Availability::Missing,
+                    "available" => Availability::Available,
+                    "redirected" => Availability::Redirected,
+                    _ => {
+                        return Err(
+                            "--printer state must be available, redirected or missing".into()
+                        );
+                    }
+                };
+                if name.trim().is_empty()
+                    || out.printers.insert(name.to_uppercase(), state).is_some()
+                {
+                    return Err("empty or duplicate --printer name".into());
+                }
+            }
             "--member" => {
                 let pair = value()?;
                 let (name, path) = pair.split_once('=').ok_or("--member needs NAME=PATH")?;
                 out.members.insert(operand(name), path.into());
+            }
+            "--naming" => {
+                out.target.naming = Some(match value()?.to_ascii_lowercase().as_str() {
+                    "sql" | "*sql" => Naming::Sql,
+                    "sys" | "*sys" => Naming::System,
+                    _ => return Err("--naming must be sql or sys".into()),
+                });
+            }
+            "--tgtccsid" => {
+                let v = value()?;
+                out.target.ccsid = if v.eq_ignore_ascii_case("*JOB") {
+                    None
+                } else {
+                    Some(
+                        v.parse::<u16>()
+                            .ok()
+                            .filter(|n| *n != 0)
+                            .ok_or("--tgtccsid needs a positive CCSID or *JOB")?,
+                    )
+                };
+            }
+            "--compile-incdir" => {
+                out.target.matching_incdir = Some(match value()?.to_ascii_lowercase().as_str() {
+                    "matched" => true,
+                    "none" => false,
+                    _ => return Err("--compile-incdir must be matched or none".into()),
+                });
             }
             "--rpgppopt" => {
                 out.options.preprocessor = Some(
@@ -257,13 +343,24 @@ fn units(a: &Arguments, library: &Library) -> Result<Vec<Unit>, String> {
     let catalog = catalog(&a.catalogs)?;
     let resolve = |name: &str, from: &str| library.resolve(name, from);
     let inspect = |path: &Path| -> Result<Unit, String> {
-        let unit = check(
+        let mut unit = check_with_target(
             &shown(&a.root, path),
             &read(path)?,
             &resolve,
             &catalog,
             &a.options,
+            &a.target,
         );
+        for call in &mut unit.programs {
+            if let Some(state) = call.name.as_ref().and_then(|name| a.programs.get(name)) {
+                call.assess(*state);
+            }
+        }
+        for printer in &mut unit.printers {
+            if let Some(state) = a.printers.get(&printer.name) {
+                printer.assess(*state);
+            }
+        }
         library.failed.borrow_mut().take().map_or(Ok(unit), Err)
     };
     let place = &library.places[0];
@@ -319,9 +416,10 @@ fn trial(a: &Arguments, errors: usize) -> Result<Value, String> {
 fn summary(units: &[Unit], report: &Value) {
     for unit in units {
         println!(
-            "{}: {} errors, {} incomplete",
+            "{}: {} errors, {} warnings, {} incomplete",
             unit.source,
             unit.findings.len(),
+            unit.warnings.len(),
             unit.incomplete.len()
         );
         let mut groups: BTreeMap<&str, Vec<_>> = BTreeMap::new();
@@ -354,6 +452,69 @@ fn summary(units: &[Unit], report: &Value) {
             }
             println!("    Action: {}", group[0].action);
         }
+        for w in &unit.warnings {
+            println!(
+                "  WARNING {}:{}:{} [{}, {}, severity {}] {}",
+                w.at.file, w.at.line, w.at.column, w.rule, w.ibm_message, w.severity, w.message
+            );
+            println!("    Action: {}", w.action);
+        }
+        for risk in &unit.sql_risks {
+            println!(
+                "  RUNTIME {}:{} possible {} if SUM returns NULL for :{} without an indicator. Supply a null indicator or an appropriate COALESCE default.",
+                risk.at.file, risk.at.line, risk.ibm_message, risk.target
+            );
+        }
+        for call in &unit.programs {
+            let state = match call.availability {
+                ProgramAvailability::Unverified => "unverified",
+                ProgramAvailability::Available => "simulated available",
+                ProgramAvailability::Missing => "simulated missing",
+            };
+            let target = call.name.clone().unwrap_or_else(|| {
+                format!(
+                    "dynamic ({})",
+                    call.dynamic_target.as_deref().unwrap_or("?")
+                )
+            });
+            let path = if call.conditional {
+                ", conditional"
+            } else {
+                ""
+            };
+            let procedure = if call.in_procedure {
+                ", in procedure"
+            } else {
+                ""
+            };
+            println!(
+                "  RUNTIME {}:{} *PGM {target} ({state}{path}{procedure})",
+                call.at.file, call.at.line
+            );
+            if let Some(risk) = call.risk {
+                println!("    {risk}");
+            }
+        }
+        for p in &unit.printers {
+            let opening = match p.opening {
+                Opening::ProgramEntry => "implicit OPEN at program entry",
+                Opening::ProcedureEntry => "implicit OPEN at procedure entry",
+                Opening::Explicit => "USROPN, explicit OPEN only",
+            };
+            let state = match p.availability {
+                Availability::Unverified => "unverified",
+                Availability::Available => "simulated available",
+                Availability::Redirected => "simulated redirection",
+                Availability::Missing => "simulated missing",
+            };
+            println!(
+                "  RUNTIME {}:{} PRINTER {} ({opening}, {state})",
+                p.at.file, p.at.line, p.name
+            );
+            if let Some(risk) = p.risk {
+                println!("    {risk}");
+            }
+        }
         for g in &unit.incomplete {
             println!("  INCOMPLETE [{}] {} {}", g.check, g.reason, g.action);
             if !g.items.is_empty() {
@@ -365,6 +526,23 @@ fn summary(units: &[Unit], report: &Value) {
                     String::new()
                 };
                 println!("    {list}{rest}");
+            }
+        }
+    }
+    let binding = &report["binding"];
+    println!(
+        "Binding inventory: {}",
+        binding["status"].as_str().unwrap_or_default()
+    );
+    if let Some(symbols) = binding["symbols"].as_object() {
+        for (name, item) in symbols {
+            if item["status"] == "duplicate_strong" {
+                println!(
+                    "  BIND possible CPD5D03 for {name:?}, duplicate strong definitions in {}",
+                    item["providers"]
+                );
+            } else if item["status"] == "unresolved" {
+                println!("  BIND unresolved reference {name:?} in supplied inventory");
             }
         }
     }
@@ -427,8 +605,10 @@ pub fn execute(args: &[String]) -> Result<u8, String> {
             "status": status,
             "units": units.len(),
             "errors": {"definite": definite, "conditional": conditional, "locations": locations},
+            "warnings": units.iter().map(|u| u.warnings.len()).sum::<usize>(),
             "incomplete": incomplete,
         },
+        "binding": assess_binding(&units,a.binding.as_ref())?,
         "units": units,
         "native": {"sql_precompile": "not_run", "compile": "not_run", "bind": "not_run"},
     });

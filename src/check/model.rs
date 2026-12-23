@@ -63,6 +63,7 @@ impl Def {
     }
 }
 pub(super) struct Calc {
+    pub conditional: bool,
     pub toks: Vec<Tok>,
     pub scope: Option<usize>,
     pub sql: bool,
@@ -71,6 +72,9 @@ pub(super) struct Calc {
 pub(super) struct Model {
     pub defs: Vec<Def>,
     pub calcs: Vec<Calc>,
+    pub procedures: Vec<(usize, String, bool)>,
+    /// Opening parentheses on the parameterless DCL-PROC EXPORT keyword.
+    pub procedure_export_args: Vec<Tok>,
     /// Structural errors: description and position.
     pub problems: Vec<(String, Position)>,
     /// First token after the end of an ordinary free-form RPG statement on its line.
@@ -524,6 +528,22 @@ impl Builder<'_> {
         match op {
             "DCL-PROC" => {
                 let name = toks.get(1).map_or("", |t| t.text.as_str());
+                let mut depth = 0usize;
+                let mut export = false;
+                for (i, t) in toks.iter().enumerate().skip(2) {
+                    if t.is("(") {
+                        depth += 1;
+                    } else if t.is(")") {
+                        depth = depth.saturating_sub(1);
+                    } else if depth == 0 && t.is("EXPORT") {
+                        if let Some(paren) = toks.get(i + 1).filter(|next| next.is("(")) {
+                            self.m.procedure_export_args.push(paren.clone());
+                        } else {
+                            export = true;
+                        }
+                    }
+                }
+                self.m.procedures.push((self.procs, name.into(), export));
                 self.begin_proc(name, first.at);
             }
             "END-PROC" => {
@@ -571,10 +591,12 @@ impl Builder<'_> {
     }
     fn calc(&mut self, toks: Vec<Tok>) {
         let sql = toks.len() >= 2 && toks[0].is("EXEC") && toks[1].is("SQL");
+        let conditional = !self.blocks.is_empty();
         if !sql {
             self.block(&toks);
         }
         self.m.calcs.push(Calc {
+            conditional,
             toks,
             scope: self.scope(),
             sql,
@@ -896,7 +918,10 @@ fn fixed_definition(b: &mut Builder, spec: char, card: &[char], at: (usize, usiz
         }
         return;
     }
-    let raw = lex(card, 44, 80, at);
+    let mut raw = lex(card, 44, 80, at);
+    if spec == 'F' && columns(card, 36, 42) == "PRINTER" {
+        raw.splice(0..0, lex(card, 36, 42, at));
+    }
     let entry = columns(card, 24, 25);
     if name.is_empty() && columns(card, 7, 43).is_empty() {
         // Keyword continuation of the latest definition.

@@ -72,14 +72,32 @@ impl Machine<'_> {
                 0
             }
             Into(q, targets) => {
+                if let Some(ind) = &q.indicator
+                    && (!matches!(self.field(ind)?.0, Kind::Int) || targets.contains(ind))
+                {
+                    return Err("SUM indicator requires a separate INT field".into());
+                }
                 let rows = self.query(q)?;
                 if rows.width != targets.len() {
                     return Err("SELECT INTO arity".into());
                 }
                 match rows.data.as_slice() {
                     [] => 100,
+                    [_] if rows.null_sum => {
+                        self.field(&targets[0])?;
+                        if let Some(ind) = &q.indicator {
+                            self.assign(ind, decimal("-1")?)?;
+                            0
+                        } else {
+                            *self.report.diagnostics.entry("SQL0305".into()).or_default() += 1;
+                            -305
+                        }
+                    }
                     [values] => {
                         self.write_targets(targets, values)?;
+                        if let Some(ind) = &q.indicator {
+                            self.assign(ind, decimal("0")?)?;
+                        }
                         0
                     }
                     _ => return Err("SELECT INTO returned multiple rows".into()),

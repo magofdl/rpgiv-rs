@@ -10,11 +10,44 @@ pub(super) fn positive(v: Value) -> Res<usize> {
     }
     Err("expected positive integer".into())
 }
-pub(super) fn subdt(s: &str, unit: &str) -> Res<Value> {
-    if !s.is_ascii() || s.len() != 10 || &s[4..5] != "-" || &s[7..8] != "-" {
-        return Err("invalid ISO date".into());
+pub(super) const INVALID_DATE: &str = "RNX0112: invalid ISO date";
+pub(super) fn numeric_iso(v: Value) -> Res<Value> {
+    let Value::Num(n) = v.promote() else {
+        return Err("expected numeric %DATE input".into());
+    };
+    if !n.is_integer() {
+        return Err(INVALID_DATE.into());
     }
-    let num = |x: &str| x.parse::<u32>().map_err(|_| "invalid ISO date");
+    let digits = format!("{:08}", n.to_integer());
+    if digits.len() != 8 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(INVALID_DATE.into());
+    }
+    let iso = format!("{}-{}-{}", &digits[..4], &digits[4..6], &digits[6..]);
+    components(&iso)?;
+    Ok(Value::Text(iso))
+}
+pub(super) fn diff_years(a: Value, b: Value) -> Res<Value> {
+    let (Value::Text(a), Value::Text(b)) = (a, b) else {
+        return Err("expected ISO dates for %DIFF".into());
+    };
+    let (a, b) = (components(&a)?, components(&b)?);
+    let (later, earlier, sign) = if a >= b { (a, b, 1) } else { (b, a, -1) };
+    let years = later.0 - earlier.0 - u32::from((later.1, later.2) < (earlier.1, earlier.2));
+    Ok(Value::Num(Number::from_integer(
+        (sign * years as i32).into(),
+    )))
+}
+fn components(s: &str) -> Res<(u32, u32, u32)> {
+    if !s.is_ascii() || s.len() != 10 || &s[4..5] != "-" || &s[7..8] != "-" {
+        return Err(INVALID_DATE.into());
+    }
+    let num = |x: &str| {
+        x.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| x.parse::<u32>().ok())
+            .flatten()
+            .ok_or(INVALID_DATE)
+    };
     let (y, m, d) = (num(&s[..4])?, num(&s[5..7])?, num(&s[8..])?);
     let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
     let days = match m {
@@ -24,8 +57,12 @@ pub(super) fn subdt(s: &str, unit: &str) -> Res<Value> {
         _ => 0,
     };
     if y == 0 || d == 0 || d > days {
-        return Err("invalid ISO date".into());
+        return Err(INVALID_DATE.into());
     }
+    Ok((y, m, d))
+}
+pub(super) fn subdt(s: &str, unit: &str) -> Res<Value> {
+    let (y, m, d) = components(s)?;
     Ok(Value::Num(Number::from_integer(
         match unit {
             "*DAYS" => d,

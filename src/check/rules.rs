@@ -9,12 +9,47 @@ use std::collections::{BTreeMap as Map, BTreeSet as Set};
 
 #[derive(Default)]
 struct Name {
+    /// Simple LIKE operand on an unambiguous visible field.
+    like: Option<String>,
+    /// Unresolved root after copy and catalog resolution.
+    missing_like: Option<std::rc::Rc<str>>,
     template: Option<(usize, usize)>,
     /// Also declared as real storage. The compiler reports the duplicate, not this module.
     real: bool,
     seen: Vec<(usize, usize)>,
 }
 type Names = Map<String, Name>;
+
+/// Resolve globals first. A procedure can inherit a global result, but its
+/// declarations must never change the scope of a global LIKE operand.
+fn resolve_likes(names: &mut Names, globals: Option<&Names>) {
+    let mut dependents: Map<String, Vec<String>> = Map::new();
+    let mut pending = Vec::new();
+    for (field, name) in names.iter() {
+        let Some(base) = &name.like else { continue };
+        if names.contains_key(base) {
+            dependents
+                .entry(base.clone())
+                .or_default()
+                .push(field.clone());
+        } else if let Some(global) = globals.and_then(|g| g.get(base)) {
+            if let Some(root) = &global.missing_like {
+                pending.push((field.clone(), root.clone()));
+            }
+        } else {
+            pending.push((field.clone(), base.as_str().into()));
+        }
+    }
+    // Only missing roots seed traversal. A cycle has no such root. Consume
+    // each edge once, without recursing through arbitrarily long chains.
+    while let Some((field, root)) = pending.pop() {
+        if let Some(children) = dependents.remove(&field) {
+            pending.extend(children.into_iter().map(|child| (child, root.clone())));
+        }
+        names.get_mut(&field).unwrap().missing_like = Some(root);
+    }
+}
+
 struct Rules<'a> {
     e: &'a Expanded,
     m: &'a Model,
@@ -22,7 +57,7 @@ struct Rules<'a> {
     global: Names,
     local: Map<usize, Names>,
     /// Record formats usable by LIKEREC.
-    formats: Set<String>,
+    formats: Map<Option<usize>, Set<String>>,
     findings: Vec<Finding>,
     gaps: Vec<Gap>,
     /// External descriptions that were not supplied: name, reason and first use.
@@ -37,6 +72,7 @@ pub(super) fn run(
     m: &Model,
     catalog: &Catalog,
     options: &Options,
+    target: &super::Target,
 ) -> (Vec<Finding>, Vec<Gap>) {
     let mut r = Rules {
         e,
@@ -44,7 +80,7 @@ pub(super) fn run(
         catalog,
         global: Names::new(),
         local: Map::new(),
-        formats: Set::new(),
+        formats: Map::new(),
         findings: vec![],
         gaps: vec![],
         absent: Map::new(),
@@ -84,6 +120,18 @@ pub(super) fn run(
             None,
         );
     }
+    // ILE RPG Reference, Free-Form Procedure Statement. Data EXPORT has different syntax.
+    for paren in &m.procedure_export_args {
+        r.report(
+            "procedure-export-argument",
+            Some("RNF1507"),
+            Certainty::Definite,
+            paren,
+            "EXPORT takes no argument on DCL-PROC.".into(),
+            "Use plain EXPORT. Specify the external name or *DCLCASE on EXTPROC in the matching prototype.".into(),
+            None,
+        );
+    }
     for (message, at) in &m.problems {
         r.findings.push(Finding {
             rule: "structure",
@@ -99,11 +147,18 @@ pub(super) fn run(
         r.declare(def);
     }
     // File fields are compared with template subfields, which may come from EXTNAME.
+    r.prototype_collisions();
     r.structures();
     r.files();
+    r.file_arguments();
     r.references();
+    resolve_likes(&mut r.global, None);
+    for names in r.local.values_mut() {
+        resolve_likes(names, Some(&r.global));
+    }
     for calc in &m.calcs {
         if calc.sql {
+            r.sql_naming(&calc.toks, target.naming);
             r.sql(calc);
         } else {
             r.calculation(calc);
@@ -111,6 +166,7 @@ pub(super) fn run(
     }
     r.preprocessor(options);
     r.finish();
+    r.environment(target);
     (r.findings, r.gaps)
 }
 
@@ -208,7 +264,7 @@ const OPERATIONS: [&str; 45] = [
 ];
 /// Operations that change or name something without evaluating it as an operand.
 const NAMING: [&str; 5] = ["EXSR", "BEGSR", "ENDSR", "DEFINE", "GOTO"];
-fn operation(toks: &[Tok]) -> Option<&str> {
+pub(super) fn operation(toks: &[Tok]) -> Option<&str> {
     let first = toks.first()?;
     let known = OPERATIONS.contains(&first.text.as_str())
         || matches!(
@@ -218,15 +274,21 @@ fn operation(toks: &[Tok]) -> Option<&str> {
     (known && !assigned(toks)).then_some(first.text.as_str())
 }
 /// Operands of a calculation, without its operation and extender such as `chain(ne)`.
-fn operands(toks: &[Tok]) -> &[Tok] {
+pub(super) fn operands(toks: &[Tok]) -> &[Tok] {
     if operation(toks).is_none() {
         return toks;
     }
-    let extender = toks.len() > 4
+    &toks[if extender(toks).is_some() { 4 } else { 1 }..]
+}
+
+pub(super) fn extender(toks: &[Tok]) -> Option<&str> {
+    (toks.len() > 4
+        && toks[1].at == toks[0].at
+        && toks[1].column == toks[0].column + toks[0].text.len()
         && toks[1].is("(")
         && toks[3].is(")")
-        && toks[2].text.chars().all(|c| "AEHKMNPRTUXDZ".contains(c));
-    &toks[if extender { 4 } else { 1 }..]
+        && toks[2].text.chars().all(|c| "AEHKMNPRTUXDZ".contains(c)))
+    .then(|| toks[2].text.as_str())
 }
 
 impl<'a> Rules<'a> {
@@ -437,7 +499,10 @@ impl<'a> Rules<'a> {
                 .map(|k| (k.args[0].text.as_str(), k.args[2].text.as_str()))
                 .collect();
             for (_, new) in &renamed {
-                self.formats.insert((*new).into());
+                self.formats
+                    .entry(def.scope)
+                    .or_default()
+                    .insert((*new).into());
             }
             let Some(formats) = self.describe(&file, &def.tok) else {
                 continue;
@@ -460,7 +525,7 @@ impl<'a> Rules<'a> {
                     .iter()
                     .find(|(old, _)| *old == format)
                     .map_or(format.clone(), |(_, new)| (*new).into());
-                self.formats.insert(internal);
+                self.formats.entry(def.scope).or_default().insert(internal);
                 let listed = |k: &str| {
                     def.key(k)
                         .map(|k| k.args.iter().any(|t| t.is(format.as_str())))
@@ -468,8 +533,8 @@ impl<'a> Rules<'a> {
                 if listed("IGNORE") == Some(true) || listed("INCLUDE") == Some(false) {
                     continue;
                 }
-                // Qualified and template files generate no unqualified input or output fields.
-                if template || def.has("QUALIFIED") {
+                // Local files require DS I/O and generate no implicit fields.
+                if def.scope.is_some() || template || def.has("QUALIFIED") {
                     continue;
                 }
                 for field in fields {
@@ -578,21 +643,175 @@ impl<'a> Rules<'a> {
             None,
         );
     }
+    fn file_arguments(&mut self) {
+        let mut files = Map::new();
+        let mut prototypes = Map::new();
+        for d in &self.m.defs {
+            match d.kind {
+                Type::File => {
+                    files.insert((d.scope, d.name.as_str()), d);
+                }
+                Type::Prototype => {
+                    prototypes.insert((d.scope, d.name.as_str()), d);
+                }
+                _ => (),
+            }
+        }
+        if !prototypes
+            .values()
+            .any(|p| p.members.iter().any(|m| m.has("LIKEFILE")))
+        {
+            return;
+        }
+        let file = |scope, name: &str| {
+            files
+                .get(&(scope, name))
+                .or_else(|| files.get(&(None, name)))
+                .copied()
+        };
+        for calc in self.m.calcs.iter().filter(|c| !c.sql) {
+            // Each open parenthesis tracks its own parameter index so nested
+            // expressions do not shift the caller's argument positions.
+            let mut stack = Vec::new();
+            for (i, tok) in calc.toks.iter().enumerate() {
+                if tok.is("(") {
+                    let proto = i.checked_sub(1).and_then(|j| {
+                        let word = &calc.toks[j];
+                        if word.kind != Kind::Word {
+                            return None;
+                        }
+                        let name = word.text.as_str();
+                        prototypes
+                            .get(&(calc.scope, name))
+                            .or_else(|| prototypes.get(&(None, name)))
+                            .copied()
+                    });
+                    stack.push((proto, 0usize, i + 1));
+                    continue;
+                }
+                if !tok.is(")") && !tok.is(":") {
+                    continue;
+                }
+                let Some((proto, index, start)) = stack.pop() else {
+                    continue;
+                };
+                if tok.is(":") {
+                    stack.push((proto, index + 1, i + 1));
+                }
+                let Some(proto) = proto else { continue };
+                let Some(param) = proto.members.get(index) else {
+                    continue;
+                };
+                let Some(parent) = param.key("LIKEFILE").and_then(|k| k.args.first()) else {
+                    continue;
+                };
+                let [arg] = &calc.toks[start..i] else {
+                    continue;
+                };
+                if arg.kind != Kind::Word {
+                    continue;
+                }
+                let Some(actual) = file(calc.scope, &arg.text) else {
+                    continue;
+                };
+                let Some(expected) = file(proto.scope, &parent.text) else {
+                    continue;
+                };
+                let passed = match actual.key("LIKEFILE") {
+                    Some(k) => k.args.first().and_then(|t| file(actual.scope, &t.text)),
+                    None => Some(actual),
+                };
+                if let Some(base) = passed
+                    && base.tok.at != expected.tok.at
+                {
+                    let message = format!(
+                        "{} does not share the LIKEFILE({}) parent required by parameter {} of {}.",
+                        arg.text,
+                        parent.text,
+                        index + 1,
+                        proto.name
+                    );
+                    self.report(
+                        "file-parameter-parent",
+                        Some("RNF7535"),
+                        Certainty::Conditional,
+                        arg,
+                        message,
+                        "Compare the RPG file parents, including the prototype.".into(),
+                        Some(param.tok.at),
+                    );
+                }
+            }
+        }
+    }
+
     fn like_file(&mut self, def: &Def) {
         let Some(parent) = def.key("LIKEFILE").and_then(|k| k.args.first()).cloned() else {
             return;
         };
-        let known = self
-            .m
-            .defs
-            .iter()
-            .any(|d| d.kind == Type::File && d.name == parent.text);
+        for key in &def.keys {
+            if matches!(key.name.as_str(), "RENAME" | "PREFIX") {
+                self.report(
+                    "likefile-keyword",
+                    Some("RNF2577"),
+                    Certainty::Definite,
+                    &def.tok,
+                    format!(
+                        "{} is inherited from LIKEFILE({}) and cannot be specified here.",
+                        key.name, parent.text
+                    ),
+                    "Review the parent file definition before changing inherited names.".into(),
+                    None,
+                );
+            }
+        }
+        let known = self.m.defs.iter().any(|d| {
+            d.kind == Type::File
+                && d.name == parent.text
+                && (d.scope.is_none() || d.scope == def.scope)
+        });
         if !known {
             self.undefined("LIKEFILE", &parent, false);
         }
     }
 
     // Data structures and references --------------------------------------------------
+
+    fn prototype_collisions(&mut self) {
+        let mut first = Map::new();
+        for def in &self.m.defs {
+            let prototype = def.kind == Type::Prototype && def.has("EXTPGM");
+            let fields = if prototype {
+                std::slice::from_ref(def)
+            } else if def.kind == Type::Ds && !qualified(def) {
+                &def.members[..]
+            } else {
+                continue;
+            };
+            for field in fields {
+                if field.name.is_empty() {
+                    continue;
+                }
+                let (prior, at) = *first
+                    .entry((def.scope, &field.name))
+                    .or_insert((prototype, field.tok.at));
+                if prior != prototype {
+                    self.report(
+                        "prototype-field-collision",
+                        Some("RNF0516"),
+                        Certainty::Definite,
+                        &field.tok,
+                        format!(
+                            "{} names both an EXTPGM prototype and an unqualified subfield.",
+                            field.name
+                        ),
+                        "Qualify the data structure or rename its subfield.".into(),
+                        Some(at),
+                    );
+                }
+            }
+        }
+    }
 
     fn structures(&mut self) {
         let m = self.m;
@@ -665,8 +884,61 @@ impl<'a> Rules<'a> {
             }
         }
     }
+    // A local template derived from a global field still depends on the
+    // global definition. A concrete local declaration shadows it.
+    fn global_scale_source(&self, proc_id: usize, field: &str) -> Option<&Name> {
+        let locals = self.local.get(&proc_id);
+        let Some(local) = locals.and_then(|names| names.get(field)) else {
+            return self.global.get(field);
+        };
+        if local.real || local.template.is_none() {
+            return None;
+        }
+        let base = local.like.as_ref()?;
+        if locals.is_some_and(|names| names.contains_key(base)) {
+            return None;
+        }
+        self.global.get(base)
+    }
+
     fn definition(&mut self, def: &Def, scope: Option<usize>, siblings: &[Def]) {
         for key in &def.keys {
+            self.check_digits(&key.args);
+            self.decpos_fields(&key.args, scope, siblings);
+            if matches!(key.name.as_str(), "PACKED" | "ZONED")
+                && let [_, colon, fun, open, field, close] = key.args.as_slice()
+                && colon.is(":")
+                && fun.is("%DECPOS")
+                && open.is("(")
+                && close.is(")")
+                && field.kind == Kind::Word
+                && !siblings.iter().any(|d| d.name == field.text)
+            {
+                if let Some(source) = scope.and_then(|id| self.global_scale_source(id, &field.text))
+                {
+                    let message = format!(
+                        "Local {} scale uses %DECPOS({}) with a global type dependency. IBM i 7.5 may ignore the keyword.",
+                        key.name, field.text
+                    );
+                    self.report(
+                        "global-decpos-scale", Some("RNF3320"), Certainty::Conditional, field,
+                        message, "Compute the scale in a global constant or use a confirmed literal. Verify the listing.".into(),
+                        source.seen.first().copied(),
+                    );
+                } else if self.lookup(scope, &field.text).is_none() {
+                    let reason = format!(
+                        "Cannot evaluate %DECPOS({}) for {} at declaration time (possible RNF3320).",
+                        field.text, key.name
+                    );
+                    self.gaps.push(Gap::new(
+                        "decimal-scale",
+                        reason,
+                        "Supply the numeric definition and check the keyword in the RPG listing.",
+                        vec![field.text.clone()],
+                        Some(self.position(fun)),
+                    ));
+                }
+            }
             let Some(target) = key.args.first() else {
                 continue;
             };
@@ -676,6 +948,24 @@ impl<'a> Rules<'a> {
                         || target.text.starts_with('*')
                         || self.lookup(scope, &target.text).is_some()
                         || siblings.iter().any(|d| d.name == target.text);
+                    if key.name == "LIKE"
+                        && def.kind == Type::Field
+                        && key.args.len() == 1
+                        && target.kind == Kind::Word
+                        && !target.text.starts_with('*')
+                    {
+                        // Exclude prototype parameters and qualified members that
+                        // merely share the name of a visible field.
+                        let names = match scope {
+                            None => Some(&mut self.global),
+                            Some(p) => self.local.get_mut(&p),
+                        };
+                        if let Some(name) = names.and_then(|n| n.get_mut(&def.name))
+                            && name.seen == [def.tok.at]
+                        {
+                            name.like = Some(target.text.clone());
+                        }
+                    }
                     if !known {
                         // Only DDS fields can hide behind a missing description, never a DS name.
                         self.undefined(&key.name, &target.clone(), key.name == "LIKE");
@@ -687,7 +977,11 @@ impl<'a> Rules<'a> {
                         Some(dot) if dot.is(".") => key.args.get(2).unwrap_or(target),
                         _ => target,
                     };
-                    if !self.formats.contains(&format.text) {
+                    if ![scope, None].iter().any(|s| {
+                        self.formats
+                            .get(s)
+                            .is_some_and(|names| names.contains(&format.text))
+                    }) {
                         self.undefined("LIKEREC", &format.clone(), true);
                     }
                 }
@@ -760,7 +1054,95 @@ impl<'a> Rules<'a> {
             }
         }
     }
+    // The interpreter implements only a subset of RPG built-ins. Diagnose
+    // this specific token independently of interpreter support.
+    fn check_digits(&mut self, toks: &[Tok]) {
+        for tok in toks
+            .iter()
+            .filter(|t| t.kind == Kind::Word && t.is("%DIGITS"))
+        {
+            self.report(
+                "invalid-rpg-digits",
+                Some("RNF0604"),
+                Certainty::Definite,
+                tok,
+                "%DIGITS is not a valid RPG built-in on IBM i 7.5.".into(),
+                "For zero-padded numeric text, consider %EDITC(value:'X') and verify the width and sign.".into(),
+                None,
+            );
+        }
+    }
+    fn field_operand(&mut self, tok: &Tok, scope: Option<usize>, op: &str) {
+        if tok.kind != Kind::Word
+            || tok.text.starts_with(['*', '%'])
+            || self.lookup(scope, &tok.text).is_some()
+        {
+            return;
+        }
+        if !self.e.missing.is_empty() || !self.absent.is_empty() {
+            self.undefined(op, tok, true);
+            return;
+        }
+        self.report(
+            "undefined-field",
+            Some("RNF7030"),
+            Certainty::Conditional,
+            tok,
+            format!(
+                "{} is not declared as a field for {op} in this scope.",
+                tok.text
+            ),
+            "Check the declaration, scope and external field names in the compiler listing.".into(),
+            None,
+        );
+    }
+    fn decpos_fields(&mut self, toks: &[Tok], scope: Option<usize>, siblings: &[Def]) {
+        for w in toks.windows(4) {
+            if w[0].is("%DECPOS")
+                && w[1].is("(")
+                && w[3].is(")")
+                && !siblings.iter().any(|d| d.name == w[2].text)
+            {
+                self.field_operand(&w[2], scope, "%DECPOS");
+            }
+        }
+    }
+    fn key_fields(&mut self, calc: &Calc, op: &str) {
+        // Fixed-form factor 1 can name a KLIST rather than a field.
+        if calc
+            .toks
+            .get(1)
+            .is_some_and(|t| t.at == calc.toks[0].at && t.column < calc.toks[0].column)
+        {
+            return;
+        }
+        let args = operands(&calc.toks);
+        match args {
+            [key, file, ..] if key.kind == Kind::Word && file.kind == Kind::Word => {
+                self.field_operand(key, calc.scope, op)
+            }
+            [open, rest @ ..] if open.is("(") => {
+                let Some(end) = rest.iter().position(|t| t.is(")")) else {
+                    return;
+                };
+                if rest[..end].iter().any(|t| t.is("(")) {
+                    return;
+                }
+                for component in rest[..end].split(|t| t.is(":")) {
+                    if let [key] = component {
+                        self.field_operand(key, calc.scope, op);
+                    }
+                }
+            }
+            _ => (),
+        }
+    }
     fn calculation(&mut self, calc: &Calc) {
+        self.check_digits(&calc.toks);
+        self.decpos_fields(&calc.toks, calc.scope, &[]);
+        if let Some(op @ ("CHAIN" | "SETLL")) = operation(&calc.toks) {
+            self.key_fields(calc, op);
+        }
         if operation(&calc.toks).is_some_and(|op| NAMING.contains(&op)) {
             return;
         }
@@ -768,6 +1150,80 @@ impl<'a> Rules<'a> {
     }
 
     // SQL -----------------------------------------------------------------------------
+
+    // Track each SELECT separately so FROM in SUBSTRING and commas in expressions
+    // cannot turn a division into a table qualifier.
+    fn sql_naming(&mut self, toks: &[Tok], naming: Option<super::Naming>) {
+        use super::Naming;
+        if naming == Some(Naming::System) {
+            return;
+        }
+        #[derive(Clone, Copy, PartialEq)]
+        enum Phase {
+            Other,
+            Projection,
+            Tables,
+        }
+        use Phase::*;
+        let mut phase = Other;
+        let mut stack = Vec::new();
+        let identifier = |t: &Tok| t.kind == Kind::Word && !t.text.starts_with(['*', '%']);
+        for (i, tok) in toks.iter().enumerate().skip(2) {
+            if tok.is("(") {
+                stack.push(phase);
+                phase = Other;
+                continue;
+            }
+            if tok.is(")") {
+                phase = stack.pop().unwrap_or(Other);
+                continue;
+            }
+            let prev = &toks[i - 1];
+            if prev.is(":") || prev.is(".") || tok.kind == Kind::Text {
+                continue;
+            }
+            match tok.text.as_str() {
+                "SELECT" => phase = Projection,
+                "FROM" if phase == Projection && !prev.is("DISTINCT") => phase = Tables,
+                "JOIN" | "," if phase == Tables => (),
+                "WHERE" | "GROUP" | "HAVING" | "ORDER" | "FETCH" | "FOR" | "OFFSET" | "LIMIT"
+                | "UNION" | "EXCEPT" | "INTERSECT" => phase = Other,
+                _ => continue,
+            }
+            if phase != Tables {
+                continue;
+            }
+            let [schema, slash, table, ..] = &toks[i + 1..] else {
+                continue;
+            };
+            if !identifier(schema) || !slash.is("/") || !identifier(table) {
+                continue;
+            }
+            let name = format!("{}/{}", schema.text, table.text);
+            let action = "Use schema.table under *SQL or confirm *SYS in CRTSQLRPGI OPTION. Pass the effective convention with --naming.";
+            if naming == Some(Naming::Sql) {
+                self.report(
+                    "sql-naming",
+                    Some("SQL5016"),
+                    Certainty::Definite,
+                    schema,
+                    format!("Table {name} uses system qualification under *SQL."),
+                    action.into(),
+                    None,
+                );
+            } else {
+                self.gaps.push(Gap::new(
+                    "sql-naming",
+                    format!(
+                        "Table {name} requires system naming. The SQL naming convention is unknown."
+                    ),
+                    action,
+                    vec![name],
+                    Some(self.position(schema)),
+                ));
+            }
+        }
+    }
 
     fn sql(&mut self, calc: &Calc) {
         let toks = &calc.toks;
@@ -808,6 +1264,16 @@ impl<'a> Rules<'a> {
                     format!(":{} is a template and has no storage for SQL.", host.text),
                     "Use a variable defined with LIKE or LIKEDS from the template.".into(),
                     Some(at),
+                );
+            } else if let Some(dependency) = &name.missing_like {
+                self.report(
+                    "sql-host-like",
+                    Some("SQL0312"),
+                    Certainty::Conditional,
+                    host,
+                    format!(":{} depends on unresolved LIKE({dependency}). The SQL precompiler may report SQL0312 reason 1.", host.text),
+                    "Supply the defining copy or external description and verify that the SQL precompiler sees the declaration.".into(),
+                    name.seen.first().copied(),
                 );
             }
         }
@@ -960,6 +1426,73 @@ impl<'a> Rules<'a> {
         need
     }
 
+    fn environment(&mut self, target: &super::Target) {
+        let mut uncertain = Map::new();
+        for def in self
+            .m
+            .defs
+            .iter()
+            .flat_map(|d| std::iter::once(d).chain(&d.members))
+        {
+            if !def.name.contains(['@', '$', '#']) {
+                continue;
+            }
+            match target.ccsid {
+                Some(37) => (),
+                Some(273) if def.name.contains('@') => self.report(
+                    "target-ccsid",
+                    Some("RNF3301"),
+                    Certainty::Conditional,
+                    &def.tok,
+                    format!(
+                        "{} uses @ under TGTCCSID(273), risking RNF3301 or RNF0604.",
+                        def.name
+                    ),
+                    "Check listing severity. Compare TGTCCSID(37) with the same UTF-8 source."
+                        .into(),
+                    None,
+                ),
+                Some(273) => (),
+                _ => {
+                    uncertain.entry(&def.name).or_insert(&def.tok);
+                }
+            }
+        }
+        if let Some(first) = uncertain.values().min_by_key(|t| t.at) {
+            self.gaps.push(Gap::new(
+                "target-ccsid",
+                "RPG names contain @, $ or # and the target CCSID is unknown or unmodeled.".into(),
+                "Check the RPG listing and pass the effective --tgtccsid (37 or 273).",
+                uncertain.keys().map(|s| (*s).clone()).collect(),
+                Some(self.position(first)),
+            ));
+        }
+        if !self.m.calcs.iter().any(|c| c.sql) || target.matching_incdir == Some(true) {
+            return;
+        }
+        let action = "Inspect the inner RPG listing. If needed, pass INCDIR through CRTSQLRPGI COMPILEOPT('INCDIR(''/root'')') with your IFS root. Outer INCDIR alone may not reach RPG.";
+        for (path, at) in &self.e.relative_paths {
+            if target.matching_incdir == Some(false) {
+                self.findings.push(Finding {
+                    rule: "compile-incdir",
+                    ibm_message: Some("RNF0273"),
+                    certainty: Certainty::Conditional,
+                    message: format!("RPG may miss {path} without INCDIR (possible SQL9019)."),
+                    action: action.into(),
+                    at: at.clone(),
+                    declared_at: None,
+                });
+            } else {
+                self.gaps.push(Gap::new(
+                    "compile-incdir",
+                    format!("Resolved {path} locally, but the RPG compiler's INCDIR is unknown."),
+                    action,
+                    vec![path.clone()],
+                    Some(at.clone()),
+                ));
+            }
+        }
+    }
     fn finish(&mut self) {
         if !self.absent.is_empty() {
             let items = self
@@ -989,7 +1522,7 @@ impl<'a> Rules<'a> {
             self.gaps.push(Gap::new(
                 "sql-precompiler",
                 "SQL syntax, tables and column types were not validated.".into(),
-                "Run CRTSQLRPGI on IBM i. This tool only checks host variables.",
+                "Run CRTSQLRPGI on IBM i. Local checks cover selected host variables and naming rules.",
                 vec![],
                 None,
             ));

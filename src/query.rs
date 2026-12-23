@@ -18,9 +18,12 @@ pub struct Query {
     pub(super) sources: Vec<String>,
     pub(super) projections: Vec<String>,
     pub(super) params: Vec<String>,
+    pub(super) sum: bool,
+    pub(super) indicator: Option<String>,
 }
 pub(super) struct Rows {
     pub width: usize,
+    pub null_sum: bool,
     pub data: Vec<Vec<String>>,
 }
 
@@ -32,6 +35,15 @@ fn ident(s: &str) -> Res<String> {
         return Err(format!("invalid SQL identifier {s}"));
     }
     Ok(format!("\"{s}\""))
+}
+pub(super) fn table_ident(s: &str) -> Res<String> {
+    if let Some((lib, table)) = s.split_once('/') {
+        ident(lib)?;
+        ident(table)?;
+        Ok(format!("\"{s}\""))
+    } else {
+        ident(s)
+    }
 }
 fn authorize(ctx: AuthContext<'_>) -> Authorization {
     use AuthAction::*;
@@ -87,7 +99,11 @@ impl Machine<'_> {
         db.set_limit(Limit::SQLITE_LIMIT_COMPOUND_SELECT, 16)
             .map_err(db_err)?;
         for (name, rows) in &self.fixture.tables {
-            if !q.text.split_ascii_whitespace().any(|token| token == name) {
+            if !q
+                .text
+                .split_ascii_whitespace()
+                .any(|token| token.trim_matches('"') == name)
+            {
                 continue;
             }
             self.permit("READ", name)?;
@@ -131,7 +147,7 @@ impl Machine<'_> {
                     if numeric { "NUMERIC" } else { "TEXT" }
                 ))
             }
-            let table = ident(name)?;
+            let table = table_ident(name)?;
             db.execute(&format!("CREATE TABLE {table} ({})", defs.join(",")), [])
                 .map_err(db_err)?;
             let mut insert = db
@@ -193,10 +209,16 @@ impl Machine<'_> {
             let width = stmt.column_count();
             let mut cursor = stmt.query(params_from_iter(args)).map_err(db_err)?;
             let mut data = vec![];
+            let mut null_sum = false;
             while let Some(row) = cursor.next().map_err(db_err)? {
                 let mut values = vec![];
                 for i in 0..width {
                     let s = match row.get_ref(i).map_err(db_err)? {
+                        ValueRef::Null if q.sum && width == 1 => {
+                            self.charge(24)?;
+                            null_sum = true;
+                            continue;
+                        }
                         ValueRef::Integer(n) => n.to_string(),
                         ValueRef::Real(n) if n.is_finite() => n.to_string(),
                         ValueRef::Text(t) => std::str::from_utf8(t)
@@ -209,7 +231,11 @@ impl Machine<'_> {
                 }
                 data.push(values)
             }
-            Ok(Rows { width, data })
+            Ok(Rows {
+                width,
+                data,
+                null_sum,
+            })
         })();
         self.remaining = left.load(Ordering::Relaxed);
         if self.remaining == 0 && result.is_err() {
