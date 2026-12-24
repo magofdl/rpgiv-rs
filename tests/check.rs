@@ -3428,3 +3428,51 @@ fn eval_time_and_timestamp_are_distinct_for_local_and_external_receivers() {
         }
     }
 }
+
+#[test]
+fn native_timestamp_six_controls_match_at_line_five() {
+    use rpgiv_rs::check::{ObjectType, Target, check_with_object_type};
+    let mut catalog = Catalog::default();
+    catalog
+        .add_dds(
+            "QTEMP/ZTEXAM",
+            &format!(
+                "     A          R ZTEXAM\n{:<34}Z",
+                "     A            CLOCKFIELD"
+            ),
+        )
+        .unwrap();
+    for declaration in [
+        "dcl-s ClockField timestamp(6);",
+        "dcl-ds LocalRow extname('QTEMP/ZTEXAM') end-ds;",
+    ] {
+        for (rhs, rejected) in [
+            ("%time()", true),
+            ("%timestamp(*sys:3)", false),
+            ("%dec(%time():*hms)", true),
+        ] {
+            let src = format!(
+                "**free\nctl-opt nomain;\n{declaration}\ndcl-proc Example export;\nClockField = {rhs};\nend-proc;"
+            );
+            let u = check_with_object_type(
+                "clock.rpgle",
+                &src,
+                &|_: &str, _: &str| None,
+                &catalog,
+                &Options::default(),
+                &Target {
+                    ccsid: Some(284),
+                    ..Target::default()
+                },
+                Some(ObjectType::Module),
+            );
+            assert!(u.incomplete.is_empty(), "{src}");
+            if rejected {
+                assert_eq!(found(&u), [("eval-type", 5)], "{src}");
+                assert_eq!(u.findings[0].ibm_message, Some("RNF7416"));
+            } else {
+                assert!(u.findings.is_empty(), "{src}");
+            }
+        }
+    }
+}

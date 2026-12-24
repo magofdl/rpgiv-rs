@@ -77,7 +77,7 @@ The following pairs are conditional predictions based on the IBM EVAL rule and s
 | Date | Numeric |
 | Timestamp | Numeric, date, time |
 
-For `t = %time()` with a TIMESTAMP receiver, the [IBM EVAL type rule](https://www.ibm.com/docs/it/ssw_ibm_i_76/pdf/sc092508.pdf#page=854) identifies the mismatch. The RNF7416 prediction for this direction awaits a native listing. The local regression covers TIMESTAMP(6) and DDS Z, with and without explicit EVAL. Both `%timestamp()` and `%timestamp(*sys:3)` produce timestamps. This check does not apply SQL or MOVE conversion rules.
+For `t = %time()` with a TIMESTAMP receiver, the [IBM EVAL type rule](https://www.ibm.com/docs/it/ssw_ibm_i_76/pdf/sc092508.pdf#page=854) identifies the mismatch. Six synthetic CRTRPGMOD controls confirmed the behavior for a standalone TIMESTAMP(6) and an unqualified EXTNAME subfield backed by TIMESTAMP(6). For each receiver, both `%time()` and `%dec(%time():*hms)` produced RNF7416 at severity 30 on line 5 and prevented module creation. Assigning `%timestamp(*sys:3)` produced a module with RNS9305 and maximum severity 00. The local regression uses DDS Z for the external type and checks the finding code and location. It does not model fractional precision changes. This check does not apply SQL or MOVE conversion rules.
 
 For example, assign `%time()` to TIME and `%dec(%time():*hms)` to PACKED(6:0). Swapping the receivers triggers a finding in both directions. The checker distinguishes the typed time literal `T'12.34.56'` from the character string `'12.34.56'`.
 
