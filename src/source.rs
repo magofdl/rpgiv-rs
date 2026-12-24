@@ -105,7 +105,7 @@ pub fn link_modules(main: &str, modules: &[&str], members: &Row) -> Res<Program>
     if modules.len() > 31 {
         return Err("module count limit".into());
     }
-    let mut root = parse_with_members(main, members)?;
+    let mut root = parser::parse_unit(&expand_members(main, members)?, true)?;
     let mut owners = Map::new();
     let mut private = std::collections::BTreeSet::new();
     let mut globals = vec![];
@@ -113,8 +113,9 @@ pub fn link_modules(main: &str, modules: &[&str], members: &Row) -> Res<Program>
     let mut prototypes = Map::new();
     let mut externals = Map::new();
     for (unit, src) in modules.iter().enumerate() {
-        let mut p =
-            parse_with_members(src, members).map_err(|e| format!("module {}: {e}", unit + 1))?;
+        let mut p = parser::parse_unit(&expand_members(src, members)?, true)
+            .map_err(|e| format!("module {}: {e}", unit + 1))?;
+        root.shared.merge(p.shared)?;
         let entry = p
             .body
             .iter()
@@ -199,6 +200,7 @@ pub fn link_modules(main: &str, modules: &[&str], members: &Row) -> Res<Program>
         }
     }
     let mut p = parser::link(body, root.templates, root.exports)?;
+    p.shared = root.shared;
     p.owners = owners;
     Ok(p)
 }

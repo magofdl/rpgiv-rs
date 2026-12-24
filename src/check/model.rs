@@ -73,6 +73,7 @@ pub(super) struct Calc {
 #[derive(Default)]
 pub(super) struct Model {
     pub strict_keys: bool,
+    pub no_cycle: bool,
     pub dftactgrp: Vec<Tok>,
     pub defs: Vec<Def>,
     pub calcs: Vec<Calc>,
@@ -763,6 +764,7 @@ const EXTENDED: [&str; 18] = [
 
 impl Model {
     fn control(&mut self, toks: &[Tok]) {
+        self.no_cycle |= toks.iter().any(|x| x.is("MAIN") || x.is("NOMAIN"));
         self.strict_keys |= strict_keys(toks);
         for pair in toks.windows(2) {
             if pair[0].is("DFTACTGRP") && pair[1].is("(") {

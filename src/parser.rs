@@ -697,7 +697,12 @@ fn lex(line: &str) -> Res<Vec<String>> {
     }
     Ok(out)
 }
+pub(super) mod shared;
 pub fn parse(src: &str) -> Res<Program> {
+    parse_unit(src, false)
+}
+pub(super) fn parse_unit(src: &str, linked: bool) -> Res<Program> {
+    let mut state = shared::State::default();
     if src.len() > 1_000_000 {
         return Err("expected source <= 1 MB".into());
     }
@@ -838,6 +843,14 @@ pub fn parse(src: &str) -> Res<Program> {
             }
             if tok == ";" {
                 let mut tokens = Tokens(std::mem::take(&mut buf));
+                if linked
+                    && decl.block.is_none()
+                    && state
+                        .adapt(&mut tokens, &mut body, line)
+                        .map_err(|e| format!("line {line}: {e}"))?
+                {
+                    continue;
+                }
                 if decl.block.is_none() && tokens.eat("KLIST") {
                     let name = tokens.name()?;
                     if !tokens.0.is_empty() || lists.insert(name.clone(), vec![]).is_some() {
@@ -1010,7 +1023,9 @@ pub fn parse(src: &str) -> Res<Program> {
             a.keys = keys.clone();
         }
     }
-    link(body, decl.templates, exports)
+    let mut result = link(body, decl.templates, exports)?;
+    result.shared = state.finish()?;
+    Ok(result)
 }
 // Resolve forward jumps once, including branches that will never execute.
 pub(super) fn link(
@@ -1143,6 +1158,8 @@ pub(super) fn link(
         }
     }
     Ok(Program {
+        cycle: !body.iter().any(|s| matches!(s.op, Op::Entry(_))),
+        shared: Default::default(),
         primary_format: None,
         owners: Map::new(),
         exports,
@@ -1248,6 +1265,9 @@ impl Declarations {
                 if t.eat("END-PR") {
                     Some(Op::Prototype(k, kind, ptr, params))
                 } else {
+                    if t.peek() == "*N" {
+                        t.0[0] = format!("ARG{}", params.len() + 1);
+                    }
                     let param = t.parameter()?;
                     if ptr.starts_with("PGM:") && param.mode == Mode::Value {
                         return Err("EXTPGM VALUE unsupported".into());

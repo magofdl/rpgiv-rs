@@ -389,3 +389,13 @@ These open-source repositories were read, never executed. Their RPG sources serv
 | [IBM/vscode-ibmi-testing](https://github.com/IBM/vscode-ibmi-testing) | Apache-2.0 | `6edd2e0` | Control sources |
 | [smeup/jariko](https://github.com/smeup/jariko) | Apache-2.0 | `c16003a` | Control sources. They exposed vendor directives in column 7. |
 | [rpgleparser/rpgleparser](https://github.com/rpgleparser/rpgleparser) | See its LICENSE.md | `1cd596d` | Control sources |
+
+### Shared data pointers between modules
+
+Run `rpgiv check DIR --catalog DDS_DIR --objtype module --tgtccsid 37` with the driver and its services in the same input group. Provide typed DDS, since a list of field names cannot establish a byte width. Library callers can pass the checked units to `check_shared_storage(&mut units)`.
+
+The conditional finding `based-storage` is a local check and counts towards the CLI error total. It carries no IBM message ID. Both native compilations in the reported IBM i 7.5 comparison succeeded. The failure occurred at runtime. The check matches a direct global `P = %addr(X)` to a `BASED(P)` view by shared structure and pointer name. It compares the resolved scalar types including precision, scale and storage width. A cycle driver's unqualified file field declared as 5S 0 supplies PACKED(5:0) to LIKE (3 bytes). An EXTNAME template preserves ZONED(5:0) (5 bytes).
+
+The [synthetic regression](../tests/pointer_storage.rs) demonstrates `link_modules(driver, &[service], &fixture.members)`. Supply the DDS under `DDS:STOCK`, rows in `fixture.tables`, named CHAR entry parameters in `fixture.context` using uppercase names, and the output buffer in `fixture.observe`. The driver exports an aligned structure containing pointers and indicators. The service imports the same ordered members and uses scalar templates. In this scenario `packed(%len(key):%decpos(key)) based(pk)` aligns the view with the driver. A zoned write over packed storage marks the target invalid until overwritten. The next numeric read reports MCH1202 at the consuming statement. This bounded model does not overwrite adjacent storage.
+
+The CLI runs individual programs. Linked execution uses the Rust API. This subset assumes unique global names, direct bindings and one unqualified external template for unqualified service fields. It does not verify arbitrary pointer flows, prototype storage across units, binary fields with EXTBININT, or general ABI alignment. A clean check cannot establish pointer safety.

@@ -100,6 +100,7 @@ pub enum Op {
     ResultField(String, Kind),
     Positioned(String, usize, Vec<(String, Kind, usize)>),
     Set(String, Expr),
+    BindData(String, String),
     Correspond(String, String),
     Display(Expr),
     Like(String, String, Option<Expr>),
@@ -158,6 +159,8 @@ pub struct Statement {
 pub type Block = Vec<Statement>;
 #[derive(Debug)]
 pub struct Program {
+    cycle: bool,
+    shared: parser::shared::Shared,
     primary_format: Option<(String, String)>,
     exports: std::collections::BTreeSet<String>,
     owners: Map<String, usize>,
@@ -389,6 +392,8 @@ struct Frame {
     constants: Vec<String>,
 }
 struct Machine<'a> {
+    addresses: Row,
+    invalid_packed: std::collections::BTreeSet<String>,
     hits: Option<&'a mut Map<usize, [u64; 2]>>,
     fixture: &'a Fixture,
     program: &'a Program,
@@ -421,12 +426,29 @@ static OFF: (Kind, Value) = (Kind::Ind, Value::Flag(false));
 impl Machine<'_> {
     #[inline]
     fn field(&self, k: &str) -> Res<&(Kind, Value)> {
+        if self.invalid_packed.contains(k) {
+            return Err(format!(
+                "MCH1202 Decimal data error in {} reading {k}",
+                self.frames.last().map_or("main", |f| f.procedure.as_str())
+            ));
+        }
         if self.views.incomplete.contains(k)
             && !self.frames.last().is_some_and(|f| {
                 f.aliases.contains_key(k) || f.locals.as_ref().is_some_and(|l| l.contains_key(k))
             })
         {
             return Err("invalid ASCII decimal".into());
+        }
+        if let Some((ptr, _)) = self.program.shared.views.get(k) {
+            let name = self
+                .addresses
+                .get(ptr)
+                .ok_or_else(|| format!("unbound pointer {ptr}"))?;
+            let target = self.vars.get(name).ok_or("missing pointer target")?;
+            if self.vars.get(k).ok_or("missing based view")?.0 != target.0 {
+                return Err("incompatible based read".into());
+            }
+            return Ok(target);
         }
         self.slot(k)
     }
@@ -472,6 +494,35 @@ impl Machine<'_> {
         {
             return self.write_view(k, v);
         }
+        if let Some((ptr, _)) = self.program.shared.views.get(k) {
+            let name = self
+                .addresses
+                .get(ptr)
+                .ok_or_else(|| format!("unbound pointer {ptr}"))?;
+            let kind = self
+                .vars
+                .get(name)
+                .ok_or("missing pointer target")?
+                .0
+                .clone();
+            let src = self.vars.get(k).ok_or("missing based field")?.0.clone();
+            let v = src.cast(v)?;
+            if kind == src {
+                self.vars.get_mut(name).unwrap().1 = v;
+                self.invalid_packed.remove(name);
+            } else if let (Kind::Decimal(p, s), Kind::Packed(q, t)) = (&src, &kind)
+                && p == q
+                && s == t
+                && *p >= 2
+            {
+                // The first EBCDIC zoned byte has a zone nibble F (or occupies the pad).
+                // Never write past the target. Defer the invalid packed read to its consumer.
+                self.invalid_packed.insert(name.clone());
+            } else {
+                return Err("unsupported based storage mismatch".into());
+            }
+            return Ok(());
+        }
         if indicator(k) && !self.vars.contains_key(k) {
             self.vars.insert(k.to_owned(), OFF.clone());
         }
@@ -482,6 +533,7 @@ impl Machine<'_> {
             .or_else(|| self.vars.get_mut(k))
             .ok_or_else(|| format!("unknown field {k}"))?;
         *dest = t.cast(v)?;
+        self.invalid_packed.remove(k);
         Ok(())
     }
     // Only borrow simple operands. Calls, indexed access and short-circuit
@@ -681,6 +733,12 @@ impl Machine<'_> {
                 self.apply(k, args)?;
             }
             Correspond(dest, src) => self.correspond(dest, src)?,
+            BindData(k, target) => {
+                if !self.vars.contains_key(target) || p.shared.views.contains_key(target) {
+                    return Err(format!("invalid global pointer target {target}"));
+                }
+                self.addresses.insert(k.clone(), target.clone());
+            }
             Set(k, Expr::Var(src))
                 if matches!(self.slot(k)?.0, Kind::Record(_))
                     && matches!(self.field(src)?.0, Kind::Record(_)) =>
@@ -688,7 +746,13 @@ impl Machine<'_> {
                 self.reset(k, Some(src))?
             }
             Like(k, src, init) => {
-                let t = self.like_kind(src)?;
+                let mut t = self.like_kind(src)?;
+                if p.shared.views.get(k).is_some_and(|(_, packed)| *packed) {
+                    t = match t {
+                        Kind::Packed(n, s) | Kind::Decimal(n, s) => Kind::Packed(n, s),
+                        _ => return Err("expected numeric packed projection".into()),
+                    };
+                }
                 let v = if let Some(e) = init {
                     t.cast(self.for_target(&t, e)?)?
                 } else {
@@ -1089,6 +1153,8 @@ impl Program {
             }
         };
         let mut m = Machine {
+            addresses: Default::default(),
+            invalid_packed: Default::default(),
             hits,
             db,
             remainder: None,
@@ -1125,10 +1191,11 @@ impl Program {
                 Ok(n) => pc = n,
                 Err(e) => {
                     if let Some(to) = m.catch(pc, &e) {
+                        m.report.line = None;
                         pc = to;
                         continue;
                     }
-                    m.report.line = Some(self.body[pc].line);
+                    m.report.line.get_or_insert(self.body[pc].line);
                     m.report.error = Some(e);
                     break;
                 }

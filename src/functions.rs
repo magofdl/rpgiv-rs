@@ -320,7 +320,17 @@ impl Machine<'_> {
             };
             pc = match result {
                 Ok(n) => n,
-                Err(e) => self.catch(pc, &e).ok_or(e)?,
+                Err(e) => {
+                    if let Some(next) = self.catch(pc, &e) {
+                        self.report.line = None;
+                        next
+                    } else {
+                        if e.starts_with("MCH1202 ") {
+                            self.report.line.get_or_insert(stmt.line);
+                        }
+                        return Err(e);
+                    }
+                }
             }
         }
         Err("missing return value".into())

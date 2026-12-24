@@ -642,7 +642,8 @@ pub fn execute(args: &[String]) -> Result<u8, String> {
         cache: RefCell::default(),
         failed: RefCell::default(),
     };
-    let units = units(&a, &library)?;
+    let mut units = units(&a, &library)?;
+    rpgiv_rs::check::check_shared_storage(&mut units);
     let count = |c: Certainty| {
         units
             .iter()

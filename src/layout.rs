@@ -69,6 +69,13 @@ impl Machine<'_> {
             if matches!(t, Kind::Record(_)) {
                 return Err("LIKE requires a scalar".into());
             }
+            if let Kind::Decimal(n, s) = t
+                && self.db.unqualified_fields.contains_key(k)
+                && self.frames.is_empty()
+                && self.program.cycle
+            {
+                return Ok(Kind::Packed(*n, *s));
+            }
             return Ok(t.clone());
         }
         let mut path = k.split('.');

@@ -347,6 +347,7 @@ impl Program {
                     out.references.insert(k.clone());
                     out.args(args, f)
                 }
+                BindData(_, target) => out.operation("addr", target),
                 Invoke(_, false, args) => out.args(args, f),
                 Declare(_, _, Some(e))
                 | Like(_, _, Some(e))

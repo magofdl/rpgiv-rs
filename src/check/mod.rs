@@ -3,7 +3,9 @@
 //! The interpreter's parser stops at the first unsupported statement. This module reads whole
 //! units with a tolerant scanner instead, so one missing copy does not hide later errors.
 mod binding;
+mod pointers;
 pub use binding::{BindInventory, BindReport, Provider, Resolution, Symbols, assess_binding};
+pub use pointers::check_shared_storage;
 mod catalog;
 mod expand;
 mod model;
@@ -171,6 +173,8 @@ pub struct CopyRequest {
 }
 #[derive(Debug, Serialize)]
 pub struct Unit {
+    #[serde(skip)]
+    contracts: Vec<pointers::Contract>,
     pub key_trace: KeyTrace,
     pub source: String,
     pub sql: bool,
@@ -283,6 +287,7 @@ pub fn check_with_object_type(
         warnings: warnings::collect(&expanded, &model, catalog),
         printers: printers::collect(&expanded, &model),
         sql_risks: sql_risks::collect(&expanded, &model),
+        contracts: pointers::collect(&expanded, &model, catalog),
         symbols: binding::collect(&model),
         programs: programs::collect(&expanded, &model),
         incomplete,
