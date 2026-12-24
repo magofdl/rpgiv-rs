@@ -111,6 +111,8 @@ impl Catalog {
 pub(super) struct Layout {
     pub fields: Map<String, crate::Kind>,
     pub keys: Vec<String>,
+    pub aliases: Map<String, String>,
+    pub aliases_known: bool,
 }
 impl Catalog {
     // Keep the tolerant name catalog usable even when only a subset has a known type.
@@ -122,6 +124,7 @@ impl Catalog {
         let Some(Source::Dds(text)) = self.files.get(file) else {
             return out;
         };
+        out.aliases_known = true;
         let mut active = false;
         let mut parent = None;
         for line in text.lines() {
@@ -130,6 +133,9 @@ impl Catalog {
                 || !card[..80].is_ascii()
                 || !matches!(&card[5..7], "A " | "  ")
             {
+                if !card.is_char_boundary(80) || !card[..80].is_ascii() {
+                    out.aliases_known = false;
+                }
                 continue;
             }
             let name = card[18..28].trim();
@@ -147,6 +153,20 @@ impl Catalog {
                     parent = Some(arg.rsplit('/').next().unwrap_or_default().to_string());
                 }
             }
+            let keywords = card[44..80].trim();
+            if let Some(alias) = keywords.strip_prefix("ALIAS(")
+                && let Some((value, _)) = alias.split_once(')')
+                && !value.is_empty()
+                && !name.is_empty()
+                && &card[16..17] == " "
+            {
+                // Quoted aliases are not used as RPG names.
+                if !value.starts_with('"') {
+                    out.aliases.insert(name.to_owned(), value.to_owned());
+                }
+            } else if keywords.contains("ALIAS(") || keywords.contains("JFILE(") {
+                out.aliases_known = false;
+            }
             if name.is_empty() {
                 continue;
             }
@@ -162,6 +182,10 @@ impl Catalog {
         }
         if let Some(base) = parent {
             let inherited = self.layout(&base, format, depth + 1);
+            out.aliases_known &= inherited.aliases_known;
+            for (name, alias) in inherited.aliases {
+                out.aliases.entry(name).or_insert(alias);
+            }
             for (name, kind) in inherited.fields {
                 out.fields.entry(name).or_insert(kind);
             }

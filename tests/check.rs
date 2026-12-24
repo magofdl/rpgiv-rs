@@ -2572,3 +2572,129 @@ fn target_284_only_leaves_hash_declarations_unverified() {
     cli(&dir, &["--tgtccsid", "37"], 0);
     cli(&dir, &["--tgtccsid", "500"], 3);
 }
+
+#[test]
+fn invalid_external_names_are_checked_before_qualification_and_excluded_from_scope() {
+    let run = |field: &str, definition: &str, tail: &str| {
+        unit_with(
+            &format!("**free\nctl-opt nomain;\n/include types\n{tail}"),
+            &[(
+                "types",
+                &format!("**free\ndcl-ds shape extname('DATA') template {definition}"),
+            )],
+            &json!({"DATA":{"REC":[field]}}).to_string(),
+            &Options::default(),
+        )
+    };
+    for name in ["A.B", "2CODE", "_CODE", "A-B", "UDATE"] {
+        for body in ["end-ds;", "qualified end-ds;"] {
+            let u = run(name, body, "");
+            assert_eq!(
+                found(&u),
+                [("invalid-external-subfield", 2)],
+                "{name} {body}"
+            );
+            let f = &u.findings[0];
+            assert_eq!(f.ibm_message, Some("RNF3804"));
+            assert_eq!(f.at.included_from[0].line, 3);
+            assert!(f.message.contains(name));
+        }
+    }
+    let ignored = run("_CODE", "end-ds;", "dcl-s result like(_code);");
+    assert_eq!(
+        found(&ignored),
+        [("invalid-external-subfield", 2), ("undefined-reference", 4)]
+    );
+    for (name, body, tail) in [
+        (
+            "A.B",
+            ";\nsafe extfld('A.B');\nend-ds;",
+            "dcl-s result like(safe);",
+        ),
+        ("A.B", "qualified;\nsafe extfld('A.B');\nend-ds;", ""),
+        ("2CODE", "prefix(P_) end-ds;", "dcl-s result like(p_2code);"),
+        ("A.B", "prefix(P_:2) end-ds;", "dcl-s result like(p_b);"),
+        ("GOOD_1", "end-ds;", "dcl-s result like(good_1);"),
+    ] {
+        let u = run(name, body, tail);
+        assert!(
+            u.findings.is_empty() && u.incomplete.is_empty(),
+            "{:?}",
+            u.findings
+        );
+    }
+}
+
+#[test]
+fn external_alias_precedes_prefix_and_extfld() {
+    let mut cat = Catalog::default();
+    cat.add_dds(
+        "DATA",
+        &format!(
+            "     A          R REC\n{:<44}ALIAS(LONG_NAME)\n{:<44}ALIAS(\"Mixed\")",
+            "     A            A.B            9P 0", "     A            XYOTHER        6A"
+        ),
+    )
+    .unwrap();
+    let run = |body: &str| {
+        check(
+            "probe.rpgle",
+            &format!("**free\ndcl-ds shape extname('DATA') alias {body}"),
+            &|_: &str, _: &str| None,
+            &cat,
+            &Options::default(),
+        )
+    };
+    for src in [
+        "prefix(P_:2) end-ds;\ndcl-s a like(p_long_name);\ndcl-s b like(p_other);",
+        "prefix(P_);\nsafe extfld('LONG_NAME');\nend-ds;\ndcl-s a like(safe);",
+    ] {
+        let u = run(src);
+        assert!(
+            u.findings.is_empty() && u.incomplete.is_empty(),
+            "{:?} {:?}",
+            u.findings,
+            u.incomplete
+        );
+    }
+}
+
+#[test]
+fn external_names_under_284_only_report_unverified_hash_after_renaming() {
+    let tmp = Temp::new("external-284");
+    tmp.write(
+        "catalog/names.json",
+        r##"{"DATA":{"REC":["@FIELD","$FIELD","#FIELD"]}}"##,
+    );
+    let dir = tmp.path("src");
+    let catalog = tmp.path("catalog");
+    let args = ["--catalog", catalog.as_str(), "--tgtccsid", "284"];
+    tmp.write(
+        "src/test.rpgle",
+        "**free\ndcl-ds shape extname('DATA') qualified end-ds;",
+    );
+    let r = cli(&dir, &args, 3);
+    assert_eq!(r["units"][0]["incomplete"][0]["items"], json!(["#FIELD"]));
+    tmp.write(
+        "src/test.rpgle",
+        "**free\ndcl-ds shape extname('DATA') qualified;\nsafe extfld('#FIELD');\nend-ds;",
+    );
+    cli(&dir, &args, 0);
+}
+
+#[test]
+fn missing_alias_metadata_and_national_names_are_uncertain() {
+    for (keyword, field, expected) in [
+        ("alias", "A.B", "external-alias"),
+        ("qualified", "ÑFIELD", "external-name-ccsid"),
+    ] {
+        let u = unit_with(
+            &format!("**free\ndcl-ds shape extname('DATA') {keyword} end-ds;"),
+            &[],
+            &json!({"DATA":{"REC":[field]}}).to_string(),
+            &Options::default(),
+        );
+        assert_eq!(gaps(&u), [expected]);
+        assert!(u.findings.is_empty());
+    }
+}

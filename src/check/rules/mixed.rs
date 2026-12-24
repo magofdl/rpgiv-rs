@@ -280,7 +280,7 @@ fn convertible(actual: &Ty, expected: &Ty, strict: bool) -> bool {
 
 impl Rules<'_> {
     pub(super) fn input_name(&self, d: &Def, format: &str, field: &str) -> (String, Option<Tok>) {
-        let normal = prefixed(d, field);
+        let normal = prefixed(d, field, false);
         let alias = self
             .mixed
             .aliases

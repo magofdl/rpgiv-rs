@@ -57,6 +57,7 @@ struct Rules<'a> {
     e: &'a Expanded,
     m: &'a Model,
     catalog: &'a Catalog,
+    imported: Vec<(String, &'a Tok)>,
     global: Names,
     local: Map<usize, Names>,
     /// Record formats usable by LIKEREC.
@@ -82,6 +83,7 @@ pub(super) fn run(
         e,
         m,
         catalog,
+        imported: vec![],
         global: Names::new(),
         local: Map::new(),
         formats: Map::new(),
@@ -220,7 +222,7 @@ fn qualified(def: &Def) -> bool {
         .any(|k| def.has(k))
 }
 /// Apply PREFIX(text) or PREFIX(text:n) to an external name.
-fn prefixed(def: &Def, field: &str) -> String {
+fn prefixed(def: &Def, field: &str, alias: bool) -> String {
     let Some(key) = def.key("PREFIX") else {
         return field.into();
     };
@@ -231,8 +233,33 @@ fn prefixed(def: &Def, field: &str) -> String {
         .find(|t| t.kind == Kind::Number)
         .and_then(|t| t.text.parse().ok())
         .unwrap_or(0);
-    let rest: String = field.chars().skip(drop).collect();
+    let rest: String = field.chars().skip(if alias { 0 } else { drop }).collect();
     format!("{prefix}{rest}").to_uppercase()
+}
+fn invalid_external_name(name: &str) -> bool {
+    name.is_empty()
+        || name.chars().count() > 4096
+        || name.chars().enumerate().any(|(i, c)| {
+            c.is_ascii()
+                && !(c.is_ascii_alphabetic()
+                    || matches!(c, '@' | '#' | '$')
+                    || i > 0 && (c.is_ascii_digit() || c == '_'))
+        })
+        || matches!(
+            name,
+            "UDATE"
+                | "UMONTH"
+                | "UYEAR"
+                | "UDAY"
+                | "PAGE"
+                | "PAGE1"
+                | "PAGE2"
+                | "PAGE3"
+                | "PAGE4"
+                | "PAGE5"
+                | "PAGE6"
+                | "PAGE7"
+        )
 }
 const OPERATIONS: [&str; 45] = [
     "ACQ",
@@ -994,10 +1021,18 @@ impl<'a> Rules<'a> {
                 );
                 continue;
             };
-            if qualified(def) {
+            let layout = self.catalog.layout(&file, record, 0);
+            if def.has("ALIAS") && !layout.aliases_known {
+                self.gaps.push(Gap::new(
+                    "external-alias",
+                    format!("Alias metadata unavailable for {file}/{record}."),
+                    "Supply DDS with simple field-level ALIAS keywords.",
+                    vec![file],
+                    Some(self.position(&def.tok)),
+                ));
                 continue;
             }
-            let layout = self.catalog.layout(&file, record, 0);
+            let alias = |field: &str| layout.aliases.get(field).filter(|_| def.has("ALIAS"));
             let key_only = def
                 .key("EXTNAME")
                 .is_some_and(|k| k.args.iter().any(|t| t.is("*KEY")));
@@ -1024,7 +1059,7 @@ impl<'a> Rules<'a> {
                     continue;
                 };
                 let external = arg.text.to_uppercase();
-                if !fields.contains(&external) {
+                if !fields.iter().any(|f| alias(f).unwrap_or(f) == &external) {
                     self.gaps.push(Gap::new(
                         "external-rename",
                         format!("Cannot resolve EXTFLD({external}) in {file}/{record}."),
@@ -1045,13 +1080,47 @@ impl<'a> Rules<'a> {
                     continue;
                 }
                 // Explicit subfields have already been declared. Only inherit the type.
-                let (name, tok) = if let Some(member) = renamed.get(field) {
+                let alternate = alias(field);
+                let external = alternate.unwrap_or(field);
+                let member = renamed.get(external);
+                let (name, tok) = if let Some(member) = member {
                     (member.name.clone(), &member.tok)
                 } else {
-                    let name = prefixed(def, field);
-                    self.add(def.scope, &name, def.has("TEMPLATE"), def.tok.at);
+                    let name = prefixed(def, external, alternate.is_some());
+                    if invalid_external_name(&name) {
+                        let ds = &def.name;
+                        let literal = external.replace("'", "''");
+                        self.report(
+                            "invalid-external-subfield",
+                            Some("RNF3804"),
+                            Certainty::Conditional,
+                            &def.tok,
+                            format!("{ds} imports {file}/{record}.{field} as invalid RPG name '{name}'. The subfield is ignored."),
+                            format!("Use a valid subfield name with EXTFLD('{literal}') or adjust PREFIX."),
+                            None,
+                        );
+                        continue;
+                    }
+                    if !name.is_ascii() {
+                        self.gaps.push(Gap::new(
+                            "external-name-ccsid",
+                            format!("Unverified national characters in {file}/{record}.{field}."),
+                            "Verify the external name and target CCSID in the native listing.",
+                            vec![name.clone()],
+                            Some(self.position(&def.tok)),
+                        ));
+                    }
+                    if name.contains(['@', '$', '#']) {
+                        self.imported.push((name.clone(), &def.tok));
+                    }
                     (name, &def.tok)
                 };
+                if qualified(def) {
+                    continue;
+                }
+                if member.is_none() {
+                    self.add(def.scope, &name, def.has("TEMPLATE"), def.tok.at);
+                }
                 let ty = layout.fields.get(field);
                 let origin = format!(
                     "{} ({file}/{record}.{field}, {})",
@@ -1669,28 +1738,37 @@ impl<'a> Rules<'a> {
 
     fn environment(&mut self, target: &super::Target) {
         let mut uncertain = Map::new();
-        for def in self
+        for (name, tok, implicit) in self
             .m
             .defs
             .iter()
             .flat_map(|d| std::iter::once(d).chain(&d.members))
+            .map(|d| (&d.name, &d.tok, false))
+            .chain(
+                std::mem::take(&mut self.imported)
+                    .iter()
+                    .map(|(name, tok)| (name, *tok, true)),
+            )
         {
-            if !def.name.contains(['@', '$', '#']) {
+            if !name.contains(['@', '$', '#']) {
                 continue;
             }
             match target.ccsid {
                 Some(37) => (),
                 // IBM284 preserves @ and $ at 7C and 5B. The mapping of #
                 // to 69 alone does not establish a native compiler error.
-                Some(284) if !def.name.contains('#') => (),
-                Some(273) if def.name.contains('@') => self.report(
+                Some(284) if !name.contains('#') => (),
+                Some(273) if implicit && name.contains('@') => {
+                    uncertain.entry(name.clone()).or_insert(tok);
+                }
+                Some(273) if name.contains('@') => self.report(
                     "target-ccsid",
                     Some("RNF3301"),
                     Certainty::Conditional,
-                    &def.tok,
+                    tok,
                     format!(
                         "{} uses @ under TGTCCSID(273), risking RNF3301 or RNF0604.",
-                        def.name
+                        name
                     ),
                     "Check listing severity. Compare TGTCCSID(37) with the same UTF-8 source."
                         .into(),
@@ -1698,7 +1776,7 @@ impl<'a> Rules<'a> {
                 ),
                 Some(273) => (),
                 _ => {
-                    uncertain.entry(&def.name).or_insert(&def.tok);
+                    uncertain.entry(name.clone()).or_insert(tok);
                 }
             }
         }
@@ -1722,7 +1800,7 @@ impl<'a> Rules<'a> {
                 "target-ccsid",
                 reason.into(),
                 action,
-                uncertain.keys().map(|s| (*s).clone()).collect(),
+                uncertain.keys().cloned().collect(),
                 Some(self.position(first)),
             ));
         }
