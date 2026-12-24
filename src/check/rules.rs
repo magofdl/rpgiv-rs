@@ -160,8 +160,31 @@ pub(super) fn run(
             declared_at: None,
         });
     }
+    let mut explicit = Map::new();
     for def in &m.defs {
         r.declare(def);
+        // Exclude calculation results, implicit DDS fields, parameters and anonymous DS.
+        if !matches!(def.kind, Type::Field | Type::Ds | Type::Constant)
+            || (def.fixed && def.tok.column != 7)
+            || def.name.is_empty()
+            || def.name.starts_with('*')
+        {
+            continue;
+        }
+        let first = explicit.entry((def.scope, &def.name)).or_insert(&def.tok);
+        if first.at != def.tok.at || first.column != def.tok.column {
+            r.report(
+                "duplicate-declaration",
+                None,
+                Certainty::Definite,
+                &def.tok,
+                format!("{} is declared twice in this scope.", def.name),
+                "Compare both inclusion paths. Remove the duplicate or guard the shared copy."
+                    .into(),
+                None,
+            );
+            r.findings.last_mut().unwrap().declared_at = Some(r.position(first));
+        }
     }
     // File fields are compared with template subfields, which may come from EXTNAME.
     r.prototype_collisions();
@@ -512,7 +535,14 @@ impl<'a> Rules<'a> {
             Ok(formats) => Some(formats),
             Err(reason) => {
                 let at = self.position(tok);
-                self.absent.entry(file.into()).or_insert((reason, at));
+                self.absent
+                    .entry(file.into())
+                    .and_modify(|(_, prior)| {
+                        if at.expansion_order().cmp(prior.expansion_order()).is_lt() {
+                            *prior = at.clone();
+                        }
+                    })
+                    .or_insert((reason, at));
                 None
             }
         }
@@ -1610,19 +1640,13 @@ impl<'a> Rules<'a> {
         }
     }
     fn finish(&mut self) {
-        if !self.absent.is_empty() {
-            let items = self
-                .absent
-                .iter()
-                .map(|(file, (reason, _))| format!("{file}: {reason}"))
-                .collect();
-            let at = self.absent.values().next().map(|v| v.1.clone());
+        for (file, (reason, at)) in &self.absent {
             self.gaps.push(Gap::new(
                 "external-description",
-                "Fields, types and record formats of these files were not checked.".into(),
-                "Supply their DDS or an exported field list with --catalog DIR.",
-                items,
-                at,
+                format!("Fields, types and record formats of {file} were not checked."),
+                "Supply its DDS or an exported field list with --catalog DIR.",
+                vec![format!("{file}: {reason}")],
+                Some(at.clone()),
             ));
         }
         if let Some(at) = &self.m.io_specs {

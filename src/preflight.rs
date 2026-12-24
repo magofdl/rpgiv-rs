@@ -422,6 +422,15 @@ fn summary(units: &[Unit], report: &Value) {
             unit.warnings.len(),
             unit.incomplete.len()
         );
+        if let Some(g) = unit.incomplete.first()
+            && matches!(g.check, "copy-member" | "external-description")
+            && let Some(at) = &g.at
+        {
+            println!(
+                "  First missing dependency at {}:{}:{} — {}",
+                at.file, at.line, at.column, g.reason
+            );
+        }
         let mut groups: BTreeMap<&str, Vec<_>> = BTreeMap::new();
         for f in &unit.findings {
             groups.entry(f.rule).or_default().push(f);
@@ -440,6 +449,17 @@ fn summary(units: &[Unit], report: &Value) {
                     },
                     f.message
                 );
+                if rule == "duplicate-declaration"
+                    && let Some(first) = &f.declared_at
+                {
+                    println!(
+                        "    first declared at {}:{}:{}",
+                        first.file, first.line, first.column
+                    );
+                    for site in &first.included_from {
+                        println!("      included from {}:{}", site.file, site.line);
+                    }
+                }
                 for site in &f.at.included_from {
                     println!("    included from {}:{}", site.file, site.line);
                 }
@@ -517,6 +537,12 @@ fn summary(units: &[Unit], report: &Value) {
         }
         for g in &unit.incomplete {
             println!("  INCOMPLETE [{}] {} {}", g.check, g.reason, g.action);
+            if let Some(at) = &g.at {
+                println!("    at {}:{}:{}", at.file, at.line, at.column);
+                for site in &at.included_from {
+                    println!("    included from {}:{}", site.file, site.line);
+                }
+            }
             if !g.items.is_empty() {
                 let more = g.items.len().saturating_sub(SHOWN);
                 let list = g.items[..g.items.len() - more].join(", ");

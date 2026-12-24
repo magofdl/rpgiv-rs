@@ -34,6 +34,15 @@ pub struct Position {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub included_from: Vec<Site>,
 }
+impl Position {
+    fn expansion_order(&self) -> impl Iterator<Item = usize> + '_ {
+        self.included_from
+            .iter()
+            .rev()
+            .map(|site| site.line)
+            .chain([self.line, self.column])
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Certainty {
@@ -148,6 +157,13 @@ pub struct KeyCheck {
     pub status: &'static str,
 }
 #[derive(Debug, Serialize)]
+pub struct CopyRequest {
+    pub directive: &'static str,
+    pub operand: String,
+    pub resolved: Option<String>,
+    pub at: Position,
+}
+#[derive(Debug, Serialize)]
 pub struct Unit {
     pub key_trace: KeyTrace,
     pub source: String,
@@ -163,6 +179,7 @@ pub struct Unit {
     pub interpreter: String,
     /// Files read through /COPY or /INCLUDE.
     pub copies: Vec<String>,
+    pub copy_trace: Vec<CopyRequest>,
 }
 
 /// Check one compilation unit. `resolve` supplies copy members by their written operand.
@@ -204,6 +221,20 @@ pub fn check_with_target(
     }
     findings.sort_by(|a, b| (&a.at, a.rule).cmp(&(&b.at, b.rule)));
     incomplete.extend(expanded.gaps());
+    // Report missing inputs before dependent checks such as unresolved LIKE.
+    incomplete.sort_by_cached_key(|gap| {
+        let dependency = matches!(gap.check, "copy-member" | "external-description");
+        (
+            !dependency,
+            if dependency {
+                gap.at
+                    .as_ref()
+                    .map(|at| at.expansion_order().collect::<Vec<_>>())
+            } else {
+                None
+            },
+        )
+    });
     let mut copies: Vec<_> = expanded.inclusions[1..]
         .iter()
         .map(|i| i.file.clone())
@@ -223,6 +254,7 @@ pub fn check_with_target(
         incomplete,
         interpreter: interpreter(&expanded),
         copies,
+        copy_trace: expanded.copy_trace,
     }
 }
 fn interpreter(e: &expand::Expanded) -> String {

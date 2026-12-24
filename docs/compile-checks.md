@@ -15,6 +15,14 @@ cargo run --locked -- check examples/check/after --catalog examples/check/catalo
 
 The first command exits with 1 and reports RNF3523, RNF7062, RNF0655 and SQL5011, each with its file, line and chain of copies. The second exits with 3. It finds no errors, but the SQL still needs the precompiler. `rpgiv run` on the same file only says that a member is missing.
 
+## Trace nested copies and missing inputs
+
+In the JSON report, `units[].copies` is a sorted inventory of distinct resolved files. Use `units[].copy_trace` for active requests in expansion order, including repeats. Each entry records the directive, written operand, resolved file and request position. Read `at.included_from` from the immediate caller outward. A null resolution means the member was unavailable or expansion reached the nesting limit. Check the accompanying gaps and findings.
+
+The first missing member or external description appears before dependent incomplete checks. Each unavailable external file has its own gap at its first use. Restore the missing inputs and rerun the check before interpreting downstream errors. An incomplete check alone exits with 3. A clean local check still leaves native compilation unverified.
+
+The local `duplicate-declaration` rule compares explicit standalone variables, constants and named data structures within one scope. Inspect `declared_at` for the first declaration and the finding position for the repeat. The rule excludes implicit file fields, calculation results, prototype parameters and anonymous structures. Independent units can share a copy. Conditional compilation guards can prevent repeated declarations within a unit. This rule does not predict a native message number.
+
 ## Check the effective RPG compiler settings
 
 Use the settings from the RPG compiler listing. These examples assume the same local source tree and different native environments.

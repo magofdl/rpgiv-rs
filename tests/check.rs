@@ -2166,3 +2166,96 @@ fn repeated_copy_has_one_source_site_and_two_expanded_key_uses() {
     assert_eq!(r["static_check"]["klist_mismatch_uses"], 2);
     assert_eq!(r["static_check"]["klist_additional_mismatches"], 0);
 }
+
+#[test]
+fn nomain_nested_members_prioritize_dependencies_and_keep_both_declarations() {
+    let src =
+        "**free\nctl-opt nomain;\n/include 'inc/types.rpgleinc'\ndcl-proc run export;\nend-proc;";
+    let head = "**free\n/copy *LIBL/QCPYSRC,ZTYPE\n/copy *LIBL/QCPYSRC,ATYPE\n/copy *LIBL/QCPYSRC,ROW\n/copy *LIBL/QCPYSRC,FIELDS\n/copy *LIBL/QCPYSRC,ENDT";
+    let mut copies = vec![
+        ("'inc/types.rpgleinc'", head),
+        ("*LIBL/QCPYSRC,ATYPE", "**free\ndcl-s alias like(root);"),
+        (
+            "*LIBL/QCPYSRC,ROW",
+            "**free\ndcl-ds row extname('ZFILE') qualified template end-ds;",
+        ),
+        ("*LIBL/QCPYSRC,FIELDS", "**free\ndcl-f afile keyed;"),
+        ("*LIBL/QCPYSRC,ENDT", "**free\ndcl-s item like(sku);"),
+    ];
+    let scan = |copies: &[(&str, &str)], catalog: &str| {
+        unit_with(src, copies, catalog, &Options::default())
+    };
+    let u = scan(&copies, "{}");
+    assert_eq!(u.copy_trace.len(), 6);
+    assert_eq!(u.copy_trace[0].directive, "INCLUDE");
+    assert!(u.copy_trace[1].resolved.is_none());
+    assert_eq!(u.copy_trace[1].operand, "*LIBL/QCPYSRC,ZTYPE");
+    assert_eq!(
+        u.copy_trace[2].resolved.as_deref(),
+        Some("*LIBL/QCPYSRC,ATYPE")
+    );
+    assert_eq!(u.incomplete[0].check, "copy-member");
+    let at = u.incomplete[0].at.as_ref().unwrap();
+    assert_eq!((at.line, at.included_from[0].line), (2, 3));
+    let missing = u
+        .incomplete
+        .iter()
+        .filter(|g| g.check == "external-description")
+        .map(|g| g.at.as_ref().unwrap().file.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(missing, ["*LIBL/QCPYSRC,ROW", "*LIBL/QCPYSRC,FIELDS"]);
+    let cat = r#"{"ZFILE":{"RZ":["SKU"]},"AFILE":{"RA":["SKU"]}}"#;
+    copies.push((
+        "*LIBL/QCPYSRC,ZTYPE",
+        "**free\ndcl-s root char(3) template;",
+    ));
+    let ok = scan(&copies, cat);
+    assert!(
+        ok.findings.is_empty() && ok.incomplete.is_empty(),
+        "{:?} {:?}",
+        ok.findings,
+        ok.incomplete
+    );
+    copies[1].1 = "**free\ndcl-s ROOT char(4) template;";
+    let duplicate = scan(&copies, cat);
+    assert_eq!(found(&duplicate), [("duplicate-declaration", 2)]);
+    let f = &duplicate.findings[0];
+    assert_eq!(f.at.file, "*LIBL/QCPYSRC,ATYPE");
+    assert_eq!(f.at.included_from[0].line, 3);
+    let prior = f.declared_at.as_ref().unwrap();
+    assert_eq!(prior.file, "*LIBL/QCPYSRC,ZTYPE");
+    assert_eq!(prior.included_from[0].line, 2);
+}
+
+#[test]
+fn shared_copy_is_scoped_per_unit_and_respects_guards() {
+    let tmp = Temp::new("nomain-guards");
+    tmp.write(
+        "src/inc/types.rpgleinc",
+        "**free\n/copy *LIBL/QCPYSRC,SHAPE\n",
+    );
+    for name in ["first", "second"] {
+        tmp.write(&format!("src/{name}.rpgle"),"**free\nctl-opt nomain;\n/include 'inc/types.rpgleinc'\n/include 'inc/types.rpgleinc'\n");
+    }
+    let dir = tmp.path("src");
+    let partial = cli(&dir, &[], 3);
+    assert_eq!(partial["static_check"]["status"], "incomplete");
+    let shape = tmp.write(
+        "members/shape.rpgleinc",
+        "**free\n/if not defined(SEEN)\n/define SEEN\ndcl-s note char(2);\n/endif\n",
+    );
+    let member = format!("*LIBL/QCPYSRC,SHAPE={shape}");
+    let ok = cli(&dir, &["--member", &member], 0);
+    for u in ok["units"].as_array().unwrap() {
+        assert_eq!(u["copies"].as_array().unwrap().len(), 2);
+        assert_eq!(u["copy_trace"].as_array().unwrap().len(), 4);
+    }
+    tmp.write("members/shape.rpgleinc", "**free\ndcl-s note char(2);\n");
+    let bad = cli(&dir, &["--member", &member], 1);
+    assert_eq!(bad["static_check"]["errors"]["definite"], 2);
+    for u in bad["units"].as_array().unwrap() {
+        let f = &u["findings"][0];
+        assert_eq!(f["declared_at"]["included_from"][1]["line"], 3);
+        assert_eq!(f["included_from"][1]["line"], 4);
+    }
+}

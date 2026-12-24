@@ -28,6 +28,7 @@ pub(super) enum Directive {
 #[derive(Default)]
 pub(super) struct Expanded {
     pub inclusions: Vec<Inclusion>,
+    pub copy_trace: Vec<super::CopyRequest>,
     pub lines: Vec<Line>,
     /// Copies the resolver could not supply, with their position.
     pub missing: Vec<(String, Position)>,
@@ -275,13 +276,34 @@ impl Expander<'_> {
                         } else {
                             Directive::Include
                         };
+                        let column = if full {
+                            raw.chars().take_while(|c| c.is_whitespace()).count() + 1
+                        } else {
+                            7
+                        };
+                        let position = self.out.position(at, column);
+                        let resolved = if depth >= DEPTH {
+                            None
+                        } else {
+                            (self.resolve)(name, file)
+                        };
+                        self.out.copy_trace.push(super::CopyRequest {
+                            directive: if kind == Directive::Copy {
+                                "COPY"
+                            } else {
+                                "INCLUDE"
+                            },
+                            operand: name.to_owned(),
+                            resolved: resolved.as_ref().map(|c| c.file.clone()),
+                            at: position.clone(),
+                        });
                         if depth >= DEPTH {
                             let at = self.out.position(at, 1);
                             self.out.problems.push((
                                 format!("Copy nesting exceeds {DEPTH} levels at {name}."),
                                 at,
                             ));
-                        } else if let Some(copy) = (self.resolve)(name, file) {
+                        } else if let Some(copy) = resolved {
                             let path = name.trim_matches(['\'', '"']);
                             if path.contains('/') && !path.starts_with('/') && !path.contains(',') {
                                 let position = self.out.position(at, if full { 1 } else { 7 });
@@ -289,7 +311,6 @@ impl Expander<'_> {
                             }
                             self.file(&copy.file, &copy.text, Some(at), Some(kind), depth + 1);
                         } else {
-                            let position = self.out.position(at, 1);
                             self.out.missing.push((name.to_owned(), position));
                         }
                     }
