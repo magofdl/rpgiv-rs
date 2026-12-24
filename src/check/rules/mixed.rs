@@ -258,7 +258,7 @@ impl Mixed {
         }
     }
 }
-fn describe(ty: &Ty) -> String {
+pub(super) fn describe(ty: &Ty) -> String {
     match ty {
         Ty::Char(n) => format!("CHAR({n})"),
         Ty::Decimal(n, s) => format!("ZONED({n}:{s})"),

@@ -926,6 +926,9 @@ impl<'a> Rules<'a> {
 
     fn structures(&mut self) {
         let m = self.m;
+        // Only DS subfields introduce names here. File input buffers have
+        // different sharing rules and are checked separately in files().
+        let mut owners = Map::new();
         for def in m.defs.iter().filter(|d| d.kind == Type::Ds) {
             if !(def.has("EXTNAME") || def.has("EXT") || def.external) {
                 continue;
@@ -959,15 +962,52 @@ impl<'a> Rules<'a> {
                 continue;
             }
             let layout = self.catalog.layout(&file, record, 0);
-            let renamed: Map<_, _> = def
-                .members
-                .iter()
-                .filter_map(|f| {
-                    let name = f.key("EXTFLD")?.args.first()?.text.to_uppercase();
-                    Some((name, f))
-                })
-                .collect();
+            let key_only = def
+                .key("EXTNAME")
+                .is_some_and(|k| k.args.iter().any(|t| t.is("*KEY")));
+            if fields.is_empty() || (key_only && layout.keys.is_empty()) {
+                let at = self.position(&def.tok);
+                self.absent
+                    .entry(file.clone())
+                    .or_insert(("missing fields or key metadata for EXTNAME".into(), at));
+                continue;
+            }
+            if let Some(member) = def.members.iter().find(|f| f.has("EXTFIELD")) {
+                self.gaps.push(Gap::new(
+                    "external-rename",
+                    "EXTFIELD is not a recognized RPG subfield rename.".into(),
+                    "Check the EXTFLD keyword and supply the external field name.",
+                    vec![member.name.clone()],
+                    Some(self.position(&member.tok)),
+                ));
+                continue;
+            }
+            let mut renamed = Map::new();
+            for member in &def.members {
+                let Some(arg) = member.key("EXTFLD").and_then(|k| k.args.first()) else {
+                    continue;
+                };
+                let external = arg.text.to_uppercase();
+                if !fields.contains(&external) {
+                    self.gaps.push(Gap::new(
+                        "external-rename",
+                        format!("Cannot resolve EXTFLD({external}) in {file}/{record}."),
+                        "Check the rename and supply a complete external description.",
+                        vec![external],
+                        Some(self.position(arg)),
+                    ));
+                    continue;
+                }
+                renamed.insert(external, member);
+            }
+            let mut seen = Set::new();
             for field in fields {
+                if !seen.insert(field) {
+                    continue;
+                }
+                if key_only && !layout.keys.contains(field) {
+                    continue;
+                }
                 // Explicit subfields have already been declared. Only inherit the type.
                 let (name, tok) = if let Some(member) = renamed.get(field) {
                     (member.name.clone(), &member.tok)
@@ -976,7 +1016,28 @@ impl<'a> Rules<'a> {
                     self.add(def.scope, &name, def.has("TEMPLATE"), def.tok.at);
                     (name, &def.tok)
                 };
-                if let Some(ty) = layout.fields.get(field) {
+                let ty = layout.fields.get(field);
+                let origin = format!(
+                    "{} ({file}/{record}.{field}, {})",
+                    def.name,
+                    ty.map_or_else(|| "type unknown".into(), mixed::describe)
+                );
+                let (prior_ds, prior_tok, prior_origin) = owners
+                    .entry((def.scope, name.clone()))
+                    .or_insert_with(|| (def.tok.at, tok, origin.clone()));
+                if *prior_ds != def.tok.at {
+                    self.report(
+                        "external-subfield-collision",
+                        Some("RNF3804"),
+                        Certainty::Conditional,
+                        tok,
+                        format!("{name} is visible in both {prior_origin} and {origin}."),
+                        "Qualify a data structure or give the subfield a distinct name with PREFIX or EXTFLD.".into(),
+                        Some(prior_tok.at),
+                    );
+                    self.findings.last_mut().unwrap().declared_at = Some(self.position(prior_tok));
+                }
+                if let Some(ty) = ty {
                     self.mixed.structure_field(def.scope, name, ty, tok);
                 }
             }

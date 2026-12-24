@@ -23,6 +23,12 @@ The first missing member or external description appears before dependent incomp
 
 The local `duplicate-declaration` rule compares explicit standalone variables, constants and named data structures within one scope. Inspect `declared_at` for the first declaration and the finding position for the repeat. The rule excludes implicit file fields, calculation results, prototype parameters and anonymous structures. Independent units can share a copy. Conditional compilation guards can prevent repeated declarations within a unit. This rule does not predict a native message number.
 
+### External data structure names
+
+Two unqualified externally described data structures in the same scope can expose the same internal name, even with identical attributes and no executable reference. The checker reports a conditional RNF3804 at the second declaration and links to the first. This includes TEMPLATE structures. A LIKE reference alone does not introduce another copy of the subfield. Shared fields on ordinary files follow separate input compatibility rules.
+
+Use QUALIFIED, a distinct PREFIX or an explicit EXTFLD rename. An explicit rename takes precedence over PREFIX. See the [IBM ILE RPG Reference on external data structures](https://www.ibm.com/docs/it/ssw_ibm_i_76/pdf/sc092508.pdf#page=252). The checker handles simple external names and limits *KEY extraction to listed keys. Missing descriptions, unavailable key metadata and unresolved rename targets leave incomplete checks. EXTFIELD is not treated as an alias for EXTFLD. A reduced catalog can hide collisions when it omits fields. A clean local report cannot establish catalog completeness or predict subsequent compiler diagnostics.
+
 ## Check the effective RPG compiler settings
 
 Use the settings from the RPG compiler listing. These examples assume the same local source tree and different native environments.

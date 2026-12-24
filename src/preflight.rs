@@ -449,8 +449,10 @@ fn summary(units: &[Unit], report: &Value) {
                     },
                     f.message
                 );
-                if rule == "duplicate-declaration"
-                    && let Some(first) = &f.declared_at
+                if matches!(
+                    rule,
+                    "duplicate-declaration" | "external-subfield-collision"
+                ) && let Some(first) = &f.declared_at
                 {
                     println!(
                         "    first declared at {}:{}:{}",

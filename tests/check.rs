@@ -2259,3 +2259,115 @@ fn shared_copy_is_scoped_per_unit_and_respects_guards() {
         assert_eq!(f["included_from"][1]["line"], 4);
     }
 }
+
+#[test]
+fn nomain_extname_collisions_follow_visible_names_and_copy_order() {
+    let run = |ty: &str, definition: &str, usage: &str| {
+        let mut cat = Catalog::default();
+        cat.add_dds("TABLE1","     A          R FIRST\n     A            COMMON         9P 0\n     A            OWN            4A").unwrap();
+        if !ty.is_empty() {
+            cat.add_dds("TABLE2",&format!("     A          R SECOND\n     A            COMMON     {ty}\n     A            EXTRA          6A\n     A          K EXTRA")).unwrap();
+        }
+        let resolver = |name: &str, _: &str| {
+            Some(Copy {
+                file: name.into(),
+                text: match name {
+                    "types" => "**free\n/copy zfirst\n/copy asecond".into(),
+                    "zfirst" => "**free\ndcl-ds typeA extname('TABLE1') template end-ds;".into(),
+                    "asecond" => format!("**free\ndcl-ds typeB {definition}"),
+                    _ => return None,
+                },
+            })
+        };
+        check(
+            "service.rpgle",
+            &format!(
+                "**free\nctl-opt nomain;\n/include types\n{usage}\ndcl-proc work export;\nend-proc;"
+            ),
+            &resolver,
+            &cat,
+            &Options::default(),
+        )
+    };
+    let plain = "extname('TABLE2') template end-ds;";
+    for ty in ["   12P 0", "    9P 0", "    9A"] {
+        for usage in ["", "dcl-s result like(common);"] {
+            let u = run(ty, plain, usage);
+            assert_eq!(found(&u), [("external-subfield-collision", 2)]);
+            let f = &u.findings[0];
+            assert_eq!(f.ibm_message, Some("RNF3804"));
+            assert_eq!(f.at.file, "asecond");
+            assert_eq!(f.at.included_from[0].line, 3);
+            let first = f.declared_at.as_ref().unwrap();
+            assert_eq!(first.file, "zfirst");
+            assert_eq!(first.included_from[0].line, 2);
+            assert!(f.message.contains("COMMON"));
+        }
+    }
+    for (definition, usage) in [
+        (
+            "extname('TABLE2') qualified template end-ds;",
+            "dcl-s result like(common);",
+        ),
+        (
+            "extname('TABLE2') prefix(B_) template end-ds;",
+            "dcl-s result like(b_common);",
+        ),
+        (
+            "extname('TABLE2') template;\nother extfld('COMMON');\nend-ds;",
+            "dcl-s result like(other);",
+        ),
+        (
+            "extname('TABLE2':*key) template end-ds;",
+            "dcl-s result like(extra);",
+        ),
+    ] {
+        let u = run("   12P 0", definition, usage);
+        assert!(
+            u.findings.is_empty() && u.incomplete.is_empty(),
+            "{:?} {:?}",
+            u.findings,
+            u.incomplete
+        );
+    }
+    let missing = run("", plain, "dcl-s result like(extra);");
+    assert!(missing.findings.is_empty());
+    assert_eq!(missing.incomplete[0].check, "external-description");
+    assert_eq!(missing.incomplete[0].at.as_ref().unwrap().file, "asecond");
+}
+
+#[test]
+fn external_members_are_scoped_and_incomplete_renames_do_not_pass() {
+    let cat = r#"{"LEFTFILE":{"RL":["CODE"]},"RIGHTFILE":{"RR":["CODE"]}}"#;
+    let run = |body: &str| {
+        unit_with(
+            &format!("**free\nctl-opt nomain;\n{body}"),
+            &[],
+            cat,
+            &Options::default(),
+        )
+    };
+    let separate = run("dcl-proc p;
+dcl-ds a extname('LEFTFILE') template end-ds;
+dcl-s v like(code);
+end-proc;
+dcl-proc q;
+dcl-ds b extname('RIGHTFILE') template end-ds;
+dcl-s v like(code);
+end-proc;");
+    assert!(separate.findings.is_empty() && separate.incomplete.is_empty());
+    for declaration in ["renamed extfield('CODE');", "renamed extfld('UNKNOWN');"] {
+        let u = run(&format!(
+            "dcl-ds a extname('LEFTFILE') template;\n{declaration}\nend-ds;"
+        ));
+        assert_eq!(gaps(&u), ["external-rename"]);
+    }
+    let u = run("dcl-ds a extname('LEFTFILE':*key) template end-ds;");
+    assert_eq!(gaps(&u), ["external-description"]);
+    let u = run(
+        "dcl-ds a extname('LEFTFILE') template end-ds;\ndcl-ds b extname('RIGHTFILE') template end-ds;",
+    );
+    assert_eq!(found(&u), [("external-subfield-collision", 4)]);
+    let u = run("dcl-ds a extname('LEFTFILE') qualified template end-ds;\ndcl-s v like(code);");
+    assert_eq!(found(&u), [("undefined-reference", 4)]);
+}
