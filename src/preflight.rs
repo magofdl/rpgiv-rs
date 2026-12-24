@@ -24,7 +24,7 @@ Check complete RPG units and their copies before compiling on IBM i. Nothing in 
   --define NAME        Condition defined by the compile command. Repeatable.
   --rpgppopt VALUE     none, lvl1 or lvl2, as passed to CRTSQLRPGI.
   --naming VALUE       Effective CRTSQLRPGI naming convention (sql or sys).
-  --tgtccsid VALUE     Effective RPG CCSID (37, 273, or *JOB if unknown).
+  --tgtccsid VALUE     Effective RPG CCSID (37, 273, 284, or *JOB if unknown).
   --compile-incdir V   RPG compiler search roots for relative SQL unit copies: matched or none.
   --report FILE        Write the JSON report to a new file.
   --json               Print the JSON report instead of the summary.

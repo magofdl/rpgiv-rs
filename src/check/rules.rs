@@ -1680,6 +1680,9 @@ impl<'a> Rules<'a> {
             }
             match target.ccsid {
                 Some(37) => (),
+                // IBM284 preserves @ and $ at 7C and 5B. The mapping of #
+                // to 69 alone does not establish a native compiler error.
+                Some(284) if !def.name.contains('#') => (),
                 Some(273) if def.name.contains('@') => self.report(
                     "target-ccsid",
                     Some("RNF3301"),
@@ -1699,11 +1702,26 @@ impl<'a> Rules<'a> {
                 }
             }
         }
-        if let Some(first) = uncertain.values().min_by_key(|t| t.at) {
+        if let Some(first) = uncertain.values().min_by(|a, b| {
+            self.position(a)
+                .expansion_order()
+                .cmp(self.position(b).expansion_order())
+        }) {
+            let (reason, action) = if target.ccsid == Some(284) {
+                (
+                    "Under TGTCCSID(284), # maps to X'69' instead of X'7B'. Its use in RPG names is unverified.",
+                    "Check the listed names in the native compiler listing at TGTCCSID(284).",
+                )
+            } else {
+                (
+                    "RPG names contain @, $ or # and the target CCSID is unknown or unmodeled.",
+                    "Check the RPG listing and pass the effective --tgtccsid. Modeled values include 37, 273 and 284.",
+                )
+            };
             self.gaps.push(Gap::new(
                 "target-ccsid",
-                "RPG names contain @, $ or # and the target CCSID is unknown or unmodeled.".into(),
-                "Check the RPG listing and pass the effective --tgtccsid (37 or 273).",
+                reason.into(),
+                action,
                 uncertain.keys().map(|s| (*s).clone()).collect(),
                 Some(self.position(first)),
             ));

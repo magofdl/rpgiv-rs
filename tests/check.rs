@@ -2538,3 +2538,37 @@ fn large_mixed_report_keeps_later_codes_even_when_the_rule_is_shared() {
         }
     }
 }
+
+#[test]
+fn target_284_only_leaves_hash_declarations_unverified() {
+    let tmp = Temp::new("ccsid-284");
+    let dir = tmp.path("src");
+    let run = |names: &[&str], code| {
+        let mut src = String::from("**free\nctl-opt nomain;\n");
+        for name in names {
+            src.push_str(&format!("dcl-s {name} char(10);\n"));
+        }
+        src.push_str("dcl-proc Prueba export;\nreturn;\nend-proc;");
+        tmp.write("src/example.rpgle", src);
+        cli(&dir, &["--tgtccsid", "284"], code)
+    };
+    for names in [vec!["@dato"], vec!["$otro"], vec!["@dato", "$otro"]] {
+        assert_eq!(run(&names, 0)["static_check"]["status"], "clean");
+    }
+    for names in [vec!["#tercero"], vec!["@dato", "$otro", "#tercero"]] {
+        let report = run(&names, 3);
+        let u = &report["units"][0];
+        assert_eq!(u["findings"], json!([]));
+        assert_eq!(u["incomplete"].as_array().unwrap().len(), 1);
+        let gap = &u["incomplete"][0];
+        assert_eq!(gap["check"], "target-ccsid");
+        assert_eq!(gap["items"], json!(["#TERCERO"]));
+        assert_eq!(gap["at"]["line"], names.len() + 2);
+        let reason = gap["reason"].as_str().unwrap();
+        assert!(reason.contains("284") && reason.contains("#") && !reason.contains("unmodeled"));
+    }
+    let u = run(&["@a$b#c"], 3);
+    assert_eq!(u["units"][0]["incomplete"][0]["items"], json!(["@A$B#C"]));
+    cli(&dir, &["--tgtccsid", "37"], 0);
+    cli(&dir, &["--tgtccsid", "500"], 3);
+}
