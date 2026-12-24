@@ -101,6 +101,15 @@ For these checks, supply typed DDS. Unresolved argument types or missing divisio
 
 `check` inspects calculations in unreachable branches too. `run` checks executed operations only. It rejects numeric %SUBST destinations and direct scaled PACKED or ZONED operands of %DIV even if the current value is integral (for example, 7.00). General expression results can lose scale during evaluation. Use the static check with the correct field descriptions before running a scenario.
 
+### Synthetic diagnostic comparison (2026-12-24)
+
+An independent comparison of local build `9836705` (SHA-256 prefix `7f4e76bfcf1e`) against reported IBM i results covered two cases in [the checker tests](../tests/check.rs).
+
+* `based_like_native_qtemp_positions_and_visibility` checks two RNF7030 findings and one RNF7503 for each missing external field, both qualified and unqualified. The codes and starting positions matched. Providing the visible field as CHAR(1) or CHAR(7) cleared the findings.
+* `div_checks_each_inherited_scale_even_in_unreachable_length_branches` checks four RNF0551 findings, two each for LIKE operands inheriting ZONED(5:2) and PACKED(5:2), including unreachable code. Using an integer intermediate for %DIV and ordinary division to restore scale cleared all four findings.
+
+These comparisons cover static diagnostics only. They do not establish runtime arithmetic equivalence.
+
 ## Check the effective RPG compiler settings
 
 Use the settings from the RPG compiler listing. These examples assume the same local source tree and different native environments.

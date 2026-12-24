@@ -3766,3 +3766,49 @@ end-proc;"
         }
     }
 }
+
+#[test]
+fn div_checks_each_inherited_scale_even_in_unreachable_length_branches() {
+    let source = "**free
+dcl-s amount zoned(5:2);
+dcl-s cost packed(5:2);
+dcl-s a like(amount);
+dcl-s b like(cost);
+dcl-s cents int(10);
+dcl-s result packed(5:2);
+dcl-s tag char(2);
+result = %div(a:1);
+result = %div(b:1);
+if %len(tag) = 7;
+result = %div(a:1);
+result = %div(b:1);
+endif;";
+    let report = unit(source);
+    assert_eq!(
+        found(&report),
+        [
+            ("div-operand", 9),
+            ("div-operand", 10),
+            ("div-operand", 12),
+            ("div-operand", 13)
+        ]
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| f.ibm_message == Some("RNF0551"))
+    );
+    let corrected = source
+        .replace(
+            "result = %div(a:1);",
+            "cents = a * 100;\nresult = %div(cents:1) / 100;",
+        )
+        .replace(
+            "result = %div(b:1);",
+            "cents = b * 100;\nresult = %div(cents:1) / 100;",
+        );
+    let clean = unit(&corrected);
+    assert!(clean.findings.is_empty(), "{:?}", found(&clean));
+    assert!(clean.incomplete.is_empty(), "{:?}", gaps(&clean));
+}
