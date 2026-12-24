@@ -3371,3 +3371,60 @@ fn based_pointer_array_element_reports_one_primary_finding() {
         assert!(u.findings.is_empty() && u.incomplete.is_empty(), "{u:?}");
     }
 }
+
+#[test]
+fn eval_time_and_timestamp_are_distinct_for_local_and_external_receivers() {
+    use rpgiv_rs::check::{ObjectType, Target, check_with_object_type};
+    let mut cat = Catalog::default();
+    cat.add_dds(
+        "EVENTS",
+        &format!(
+            "     A          R REC\n{:<34}Z\n{:<34}T",
+            "     A            STAMP", "     A            STARTAT"
+        ),
+    )
+    .unwrap();
+    let run = |statement: &str| {
+        check_with_object_type(
+            "probe.rpgle",
+            &format!(
+                "**free\nctl-opt nomain;\ndcl-s t timestamp(6);\ndcl-s h time;\ndcl-ds row extname('EVENTS') qualified end-ds;\ndcl-proc Example export;\n{statement}\nend-proc;"
+            ),
+            &|_: &str, _: &str| None,
+            &cat,
+            &Options::default(),
+            &Target {
+                ccsid: Some(284),
+                ..Target::default()
+            },
+            Some(ObjectType::Module),
+        )
+    };
+    for op in ["", "eval "] {
+        for (lhs, rhs, bad) in [
+            ("t", "%time()", true),
+            ("row.stamp", "%time()", true),
+            ("row.stamp", "h", true),
+            ("t", "row.startat", true),
+            ("row.startat", "%timestamp()", true),
+            ("h", "row.stamp", true),
+            ("row.stamp", "%date()", true),
+            ("t", "%dec(%time():*hms)", true),
+            ("t", "%timestamp(*sys:3)", false),
+            ("row.stamp", "%timestamp()", false),
+            ("row.startat", "%time()", false),
+            ("h", "row.startat", false),
+        ] {
+            let statement = format!("{op}{lhs} = {rhs};");
+            let u = run(&statement);
+            assert!(u.incomplete.is_empty(), "{statement}");
+            if bad {
+                assert_eq!(found(&u), [("eval-type", 7)], "{statement}");
+                assert_eq!(u.findings[0].ibm_message, Some("RNF7416"));
+                assert_eq!(u.findings[0].certainty, Certainty::Conditional);
+            } else {
+                assert!(u.findings.is_empty(), "{statement}");
+            }
+        }
+    }
+}

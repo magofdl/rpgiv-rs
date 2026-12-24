@@ -161,15 +161,15 @@ impl Rules<'_> {
             ) else {
                 continue;
             };
-            // Only predict pairs covered by native controls. In particular,
-            // do not assume every temporal conversion is symmetric.
+            // ILE RPG Reference, EVAL: the expression and result types must
+            // match. Restrict predictions to these scalar pairs.
             if matches!(
                 (to, from),
                 (Time | Date | Timestamp, Numeric)
                     | (Numeric, Time | Date | Timestamp | Character)
                     | (Character, Numeric | Time)
                     | (Time, Character | Date | Timestamp)
-                    | (Timestamp, Date)
+                    | (Timestamp, Date | Time)
             ) {
                 self.report(
                     "eval-type",

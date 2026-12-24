@@ -67,7 +67,7 @@ Run `rpgiv check src --objtype module --rpgppopt lvl2 --tgtccsid 284` for a modu
 * RNF3453 flags an indexed basing pointer such as `BASED(pp(1))`. Use a scalar pointer such as `BASED(pFirst)` and assign the desired address before accessing the field. The checker reports the primary location once. It does not synthesize secondary RNF0312 or RNF0633 messages. The rule covers a single simple index. See [IBM BASED](https://www.ibm.com/docs/it/ssw_ibm_i_76/pdf/sc092508.pdf#page=476).
 * RNF7416 flags selected incompatible scalar assignments with or without an explicit EVAL. Supply typed DDS for external fields. A name-only catalog cannot establish assignment compatibility. See [IBM EVAL](https://www.ibm.com/docs/en/i/7.5.0?topic=codes-eval-evaluate-expression) and [IBM %TIME](https://www.ibm.com/docs/en/i/7.5.0?topic=functions-time-convert-time).
 
-The following pairs are conditional predictions based on synthetic IBM i controls at CCSID 284. An unlisted pair still needs verification.
+The following pairs are conditional predictions based on the IBM EVAL rule and synthetic IBM i controls at CCSID 284. An unlisted pair still needs verification.
 
 | Receiver | Source families flagged by the checker |
 | --- | --- |
@@ -75,7 +75,9 @@ The following pairs are conditional predictions based on synthetic IBM i control
 | Character | Numeric, time |
 | Time | Numeric, character, date, timestamp |
 | Date | Numeric |
-| Timestamp | Numeric, date |
+| Timestamp | Numeric, date, time |
+
+For `t = %time()` with a TIMESTAMP receiver, the [IBM EVAL type rule](https://www.ibm.com/docs/it/ssw_ibm_i_76/pdf/sc092508.pdf#page=854) identifies the mismatch. The RNF7416 prediction for this direction awaits a native listing. The local regression covers TIMESTAMP(6) and DDS Z, with and without explicit EVAL. Both `%timestamp()` and `%timestamp(*sys:3)` produce timestamps. This check does not apply SQL or MOVE conversion rules.
 
 For example, assign `%time()` to TIME and `%dec(%time():*hms)` to PACKED(6:0). Swapping the receivers triggers a finding in both directions. The checker distinguishes the typed time literal `T'12.34.56'` from the character string `'12.34.56'`.
 
