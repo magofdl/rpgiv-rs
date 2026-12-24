@@ -79,6 +79,7 @@ pub(super) struct Model {
     pub problems: Vec<(String, Position)>,
     /// First token after the end of an ordinary free-form RPG statement on its line.
     pub trailing: Vec<Tok>,
+    pub unclosed_fixed: Vec<Tok>,
     /// Code the SQL precompiler may omit after an outer terminator.
     pub sql_trailing: Vec<Tok>,
     /// First input or output specification. Their columns are not analyzed.
@@ -589,6 +590,22 @@ impl Builder<'_> {
             external: false,
         }
     }
+    // Only inspect the assembled extended factor 2, after all continuation cards.
+    fn extended_calc(&mut self, toks: Vec<Tok>) {
+        let mut closes = 0;
+        for t in toks.iter().rev() {
+            if t.is(")") {
+                closes += 1;
+            } else if t.is("(") {
+                if closes == 0 {
+                    self.m.unclosed_fixed.push(t.clone());
+                    break;
+                }
+                closes -= 1;
+            }
+        }
+        self.calc(toks);
+    }
     fn calc(&mut self, toks: Vec<Tok>) {
         let sql = toks.len() >= 2 && toks[0].is("EXEC") && toks[1].is("SQL");
         let conditional = !self.blocks.is_empty();
@@ -768,7 +785,7 @@ pub(super) fn build(e: &Expanded) -> Model {
         let free = misplaced || matches!(line.card, Card::Free | Card::Spec(' '));
         if free {
             if let Some(toks) = extended.take() {
-                b.calc(toks);
+                b.extended_calc(toks);
             }
             let (from, to) = if misplaced || line.card == Card::Free {
                 (0, chars.len())
@@ -828,7 +845,7 @@ pub(super) fn build(e: &Expanded) -> Model {
             }
             let toks = std::mem::take(toks);
             extended = None;
-            b.calc(toks);
+            b.extended_calc(toks);
         }
         match spec {
             'F' | 'D' | 'P' => {
@@ -897,7 +914,7 @@ pub(super) fn build(e: &Expanded) -> Model {
         }
     }
     if let Some(toks) = extended {
-        b.calc(toks);
+        b.extended_calc(toks);
     }
     if sql.is_some() {
         let at = e.lines.last().map_or((0, 1), |l| l.at);

@@ -113,6 +113,17 @@ pub(super) fn run(
             Some(r.position(extra)),
         ));
     }
+    for open in &m.unclosed_fixed {
+        r.report(
+            "missing-right-parenthesis",
+            Some("RNF0312"),
+            Certainty::Definite,
+            open,
+            "This opening parenthesis has no matching close in the extended calculation.".into(),
+            "Close the expression on this card or a continuation before the next statement.".into(),
+            None,
+        );
+    }
     for extra in &m.trailing {
         r.report(
             "trailing-statement",

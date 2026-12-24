@@ -103,6 +103,7 @@ Supply the corresponding physical or logical DDS descriptions with `--catalog`. 
 
 | Code | Check |
 | --- | --- |
+| RNF0312 | Locate an unmatched opening parenthesis after joining fixed extended factor 2 continuations across fixed comments. |
 | RNF0530 | Flag an unsigned integer literal outside 1 through the declared literal DIM bound of an unqualified array in a calculation. |
 | RNF7073 | Compare each known KFLD with its corresponding DDS key when the KLIST is used. |
 | RNF7078 | Compare a simple named key with the first DDS key. |

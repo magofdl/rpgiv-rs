@@ -2025,3 +2025,30 @@ label = 'items(11)';",
         &[],
     );
 }
+
+#[test]
+fn fixed_condition_requires_closure_after_all_continuations() {
+    let src = "       ctl-opt dftactgrp(*no);
+       dcl-s x int(10) inz;
+     c                   if        (x = 1 or x = 2)
+     c                             or (x = 3
+     c                             and x <> 4
+     c* ignored )
+     c* ignored (
+       x = 5;
+       endif;
+       *inlr = *on;";
+    let u = unit(src);
+    assert_eq!(found(&u), [("missing-right-parenthesis", 4)]);
+    assert_eq!(u.findings[0].ibm_message, Some("RNF0312"));
+    let valid = src.replace(
+        "       x = 5;",
+        "     c                             and x < 9)\n       x = 5;",
+    );
+    assert!(unit(&valid).findings.is_empty());
+    assert!(
+        unit("     C                   EVAL      msg = %trim('(')")
+            .findings
+            .is_empty()
+    );
+}
