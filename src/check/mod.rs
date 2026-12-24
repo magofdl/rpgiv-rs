@@ -121,8 +121,27 @@ pub struct Target {
     /// Whether the RPG compiler has the matching search roots for relative IFS paths.
     pub matching_incdir: Option<bool>,
 }
+#[derive(Debug, Default, Serialize)]
+pub struct KeyTrace {
+    pub checks: Vec<KeyCheck>,
+    pub omitted: usize,
+}
+#[derive(Debug, Serialize)]
+pub struct KeyCheck {
+    pub operation: String,
+    pub at: Position,
+    pub target: String,
+    pub key: String,
+    pub component: Option<String>,
+    pub ordinal: usize,
+    pub actual: Option<String>,
+    pub expected: Option<String>,
+    pub declared_at: Option<Position>,
+    pub status: &'static str,
+}
 #[derive(Debug, Serialize)]
 pub struct Unit {
+    pub key_trace: KeyTrace,
     pub source: String,
     pub sql: bool,
     pub findings: Vec<Finding>,
@@ -160,7 +179,8 @@ pub fn check_with_target(
 ) -> Unit {
     let expanded = expand::expand(file, text, &options.defined, resolve);
     let model = model::build(&expanded);
-    let (mut findings, mut incomplete) = rules::run(&expanded, &model, catalog, options, target);
+    let (mut findings, mut incomplete, key_trace) =
+        rules::run(&expanded, &model, catalog, options, target);
     for (message, at) in &expanded.problems {
         findings.push(Finding {
             occurrence: Occurrence::Primary,
@@ -183,6 +203,7 @@ pub fn check_with_target(
     copies.sort();
     copies.dedup();
     Unit {
+        key_trace,
         source: file.into(),
         sql: model.calcs.iter().any(|c| c.sql),
         findings,

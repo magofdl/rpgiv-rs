@@ -17,6 +17,7 @@ fn get<'a, T>(map: &'a Scoped<T>, scope: Scope, name: &str) -> Option<&'a T> {
 
 #[derive(Default)]
 pub(super) struct Mixed {
+    pub(super) trace: crate::check::KeyTrace,
     fields: Scoped<(Ty, Tok)>,
     arrays: Set<(Scope, String)>,
     lists: Scoped<Vec<Tok>>,
@@ -170,6 +171,30 @@ impl Mixed {
         }
         out
     }
+    pub(super) fn select_inputs(&mut self, inputs: &[(String, String, String, Ty, Tok)]) {
+        // Recovery heuristic for inconsistent external descriptions only.
+        // Do not widen a declared scalar or change representation or scale.
+        let mut chosen = Map::new();
+        for (_, _, name, ty, tok) in inputs {
+            if !self.input_sites.contains(&tok.at) {
+                continue;
+            }
+            let slot = chosen.entry(name).or_insert((ty, tok));
+            let wider = match (ty, slot.0) {
+                (Ty::Char(a), Ty::Char(b)) => a > b,
+                (Ty::Packed(a, s), Ty::Packed(b, t)) | (Ty::Decimal(a, s), Ty::Decimal(b, t)) => {
+                    s == t && a > b
+                }
+                _ => false,
+            };
+            if wider {
+                *slot = (ty, tok);
+            }
+        }
+        for (name, (ty, tok)) in chosen {
+            self.structure_field(None, name.clone(), ty, tok);
+        }
+    }
     pub(super) fn is_list(&self, scope: Scope, name: &str) -> bool {
         get(&self.lists, scope, name).is_some()
     }
@@ -307,6 +332,68 @@ impl Rules<'_> {
             }
         }
     }
+    fn check_key(&mut self, scope: Scope, op: &Tok, key: &Tok, file: &Tok) {
+        let site = self.position(op);
+        let list = get(&self.mixed.lists, scope, &key.text).cloned();
+        let keys = get(&self.mixed.keys, scope, &file.text).cloned();
+        let items = list.as_deref().unwrap_or_else(|| std::slice::from_ref(key));
+        let context = if list.is_some() {
+            format!(
+                "{} via {} at {}:{}",
+                file.text, key.text, site.file, site.line
+            )
+        } else {
+            file.text.clone()
+        };
+        for (i, t) in items.iter().enumerate() {
+            let expected = keys
+                .as_ref()
+                .and_then(|v| v.get(i))
+                .and_then(Option::as_ref);
+            let actual = get(&self.mixed.fields, scope, &t.text);
+            let status = match (actual, expected) {
+                _ if keys.is_none() => "unknown_target",
+                (_, None) => "unknown_key_type",
+                (None, _) => "unknown_operand_type",
+                (Some((ty, _)), Some(want)) if ty.same_value_type(want) => "match",
+                _ => "mismatch",
+            };
+            if self.mixed.trace.checks.len() < 4096 {
+                self.mixed.trace.checks.push(crate::check::KeyCheck {
+                    operation: op.text.clone(),
+                    at: site.clone(),
+                    target: file.text.clone(),
+                    key: key.text.clone(),
+                    component: list.as_ref().map(|_| t.text.clone()),
+                    ordinal: i + 1,
+                    actual: actual.map(|(ty, _)| describe(ty)),
+                    expected: expected.map(describe),
+                    declared_at: actual.map(|(_, d)| self.position(d)),
+                    status,
+                });
+            } else {
+                self.mixed.trace.omitted += 1;
+            }
+            if let Some(ty) = expected
+                && status == "mismatch"
+            {
+                let code = if list.is_some() { "RNF7073" } else { "RNF7078" };
+                self.compare(scope, t, ty, code, &context);
+                if list.is_some()
+                    && let Some(f) = self.findings.last_mut()
+                {
+                    f.used_at = Some(site.clone());
+                    if !self
+                        .mixed
+                        .compared
+                        .insert((f.at.clone(), scope, file.text.clone()))
+                    {
+                        f.occurrence = Occurrence::Repeated;
+                    }
+                }
+            }
+        }
+    }
     pub(super) fn mixed_checks(&mut self) {
         self.inherit_types();
         for t in self.mixed.outputs.clone() {
@@ -360,45 +447,15 @@ impl Rules<'_> {
                     "CHAIN" | "SETLL" | "SETGT" | "READE" | "READPE" | "DELETE"
                 )
             }) {
-                let [key, file, ..] = operands(&c.toks) else {
-                    continue;
+                let (key, file) = match operands(&c.toks) {
+                    [left, key, right, file, ..] if left.is("(") && right.is(")") => (key, file),
+                    [key, file, ..] => (key, file),
+                    _ => continue,
                 };
                 if key.kind != Kind::Word || file.kind != Kind::Word {
                     continue;
                 }
-                let Some(keys) = get(&self.mixed.keys, scope, &file.text) else {
-                    continue;
-                };
-                if let Some(list) = get(&self.mixed.lists, scope, &key.text) {
-                    let pairs: Vec<_> = list
-                        .iter()
-                        .zip(keys)
-                        .filter_map(|(t, k)| Some((t.clone(), k.clone()?)))
-                        .collect();
-                    if !pairs.is_empty() {
-                        let site = self.position(op);
-                        let context = format!(
-                            "{} via {} at {}:{}",
-                            file.text, key.text, site.file, site.line
-                        );
-                        for (t, ty) in pairs {
-                            let before = self.findings.len();
-                            self.compare(scope, &t, &ty, "RNF7073", &context);
-                            if let Some(f) = self.findings.get_mut(before) {
-                                f.used_at = Some(site.clone());
-                                if !self.mixed.compared.insert((
-                                    f.at.clone(),
-                                    scope,
-                                    file.text.clone(),
-                                )) {
-                                    f.occurrence = Occurrence::Repeated;
-                                }
-                            }
-                        }
-                    }
-                } else if let Some(Some(ty)) = keys.first() {
-                    self.compare(scope, key, &ty.clone(), "RNF7078", &file.text);
-                }
+                self.check_key(scope, op, key, file);
             }
         }
     }

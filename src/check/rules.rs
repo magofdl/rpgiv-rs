@@ -75,7 +75,7 @@ pub(super) fn run(
     catalog: &Catalog,
     options: &Options,
     target: &super::Target,
-) -> (Vec<Finding>, Vec<Gap>) {
+) -> (Vec<Finding>, Vec<Gap>, super::KeyTrace) {
     let mut r = Rules {
         mixed: mixed::Mixed::new(e, m),
         e,
@@ -173,7 +173,7 @@ pub(super) fn run(
     r.preprocessor(options);
     r.finish();
     r.environment(target);
-    (r.findings, r.gaps)
+    (r.findings, r.gaps, r.mixed.trace)
 }
 
 /// Head words of an expression with the function that directly encloses each one.
@@ -470,7 +470,7 @@ impl<'a> Rules<'a> {
     // Files ---------------------------------------------------------------------------
 
     fn files(&mut self) {
-        let mut implicit = Vec::new();
+        let mut inputs = Vec::new();
         let m = self.m;
         for def in m.defs.iter().filter(|d| d.kind == Type::File) {
             let template = def.has("TEMPLATE");
@@ -558,18 +558,17 @@ impl<'a> Rules<'a> {
                     let (visible, alias) = self.input_name(def, &internal, &field);
                     self.file_field(def, &file, &visible);
                     if let Some(ty) = layout.fields.get(&field) {
-                        if let Some(t) = alias {
-                            self.input_type(&internal, &field, visible, ty, t);
-                        } else {
-                            implicit.push((def, internal.clone(), field, visible, ty.clone()));
-                        }
+                        let site = alias.unwrap_or_else(|| def.tok.clone());
+                        inputs.push((internal.clone(), field, visible, ty.clone(), site));
                     }
                 }
             }
         }
-        // Explicit I renames establish the visible field before implicit file inputs.
-        for (def, format, field, name, ty) in implicit {
-            self.input_type(&format, &field, name, &ty, def.tok.clone());
+        // Resolve the shared type before checking individual mappings. File keys
+        // retain their own DDS attributes even when their field name is shared.
+        self.mixed.select_inputs(&inputs);
+        for (format, field, name, ty, site) in inputs {
+            self.input_type(&format, &field, name, &ty, site);
         }
     }
     fn file_field(&mut self, def: &Def, file: &str, field: &str) {

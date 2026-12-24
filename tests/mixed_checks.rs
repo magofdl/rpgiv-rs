@@ -410,3 +410,97 @@ fn renamed_global_controls_both_direct_and_inherited_local_searches() {
         assert!(run(9, first).findings.is_empty());
     }
 }
+
+#[test]
+fn conflicting_external_widths_are_checked_at_the_actual_call_sites() {
+    let run = |num, text, first: bool| {
+        let mut cat = Catalog::default();
+        cat.add_dds("BASE","     A          R BASEREC\n     A            GNUM           9P 0\n     A            GTEXT         25A\n     A          K GNUM").unwrap();
+        cat.add_dds(
+            "NUMBERS",
+            &format!("     A          R NUMREC\n     A            NUM        {num:5}P 0"),
+        )
+        .unwrap();
+        cat.add_dds(
+            "WORDS",
+            &format!("     A          R TEXTREC\n     A            TXT        {text:5}A"),
+        )
+        .unwrap();
+        cat.add_dds("TEXTKEY","     A          R SEARCHREC\n     A            TERM          25A\n     A          K TERM").unwrap();
+        cat.add_dds("LOCALFILE","     A          R ORIGINAL\n     A            GNUM           9P 0\n     A          K GNUM").unwrap();
+        let base = "     FBASE      IF   E           K DISK";
+        let numbers = "     FNUMBERS   IF   E             DISK";
+        let (a, b) = if first {
+            (base, numbers)
+        } else {
+            (numbers, base)
+        };
+        let src=format!("{a}\n     FWORDS     IF   E             DISK\n{b}\n     INUMREC\n     I              {:<28}GNUM\n     ITEXTREC\n     I              {:<28}GTEXT\n{}\n{}\n       dcl-proc work;
+       dcl-f localfile keyed rename(original:renamed);
+       dcl-ds row likerec(renamed:*input);
+       chain(n) aliasid renamed row;
+       end-proc;
+       dcl-proc search;
+       dcl-pi *n;
+         ide like(gtext) const;
+       end-pi;
+       dcl-f textkey keyed;
+       dcl-ds foundrow likerec(searchrec:*input);
+       chain ide textkey foundrow;
+       end-proc;","NUM","TXT",c("*LIKE","DEFINE","GNUM","ALIASID"),c("GNUM","CHAIN","BASE",""));
+        check(
+            "demo.rpgle",
+            &src,
+            &|_: &str, _: &str| None,
+            &cat,
+            &Options::default(),
+        )
+    };
+    for first in [true, false] {
+        let u = run(12, 12, first);
+        let lines = |u: &Unit| {
+            u.findings
+                .iter()
+                .filter(|f| f.ibm_message == Some("RNF7078"))
+                .map(|f| f.at.line)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(lines(&u), [9, 13]);
+        let checks = &u.key_trace.checks;
+        assert_eq!(checks.len(), 3);
+        assert_eq!(checks[1].target, "RENAMED");
+        assert_eq!(checks[1].actual.as_deref(), Some("PACKED(12:0)"));
+        assert_eq!(checks[1].expected.as_deref(), Some("PACKED(9:0)"));
+        assert_eq!(checks[2].status, "match");
+        assert_eq!(checks[2].actual.as_deref(), Some("CHAR(25)"));
+        assert!(lines(&run(9, 12, first)).is_empty());
+        assert!(run(9, 25, first).findings.is_empty());
+    }
+}
+
+#[test]
+fn trace_distinguishes_a_parenthesized_key_from_unknown_operands_and_targets() {
+    let u = scan(
+        &format!(
+            "{FILE}\n       chain(n) (arg) rf;\n       chain unknown stock;\n       chain arg missing;"
+        ),
+        12,
+    );
+    let statuses = u
+        .key_trace
+        .checks
+        .iter()
+        .map(|c| c.status)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        statuses,
+        ["mismatch", "unknown_operand_type", "unknown_target"]
+    );
+    assert_eq!(
+        u.findings
+            .iter()
+            .filter(|f| f.ibm_message == Some("RNF7078"))
+            .count(),
+        1
+    );
+}
