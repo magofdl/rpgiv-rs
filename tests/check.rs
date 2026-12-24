@@ -2142,3 +2142,27 @@ fn klist_report_preserves_all_bad_fields_and_counts_first_per_use() {
     assert_eq!(r["static_check"]["klist_mismatch_uses"], 4);
     assert_eq!(r["static_check"]["klist_additional_mismatches"], 4);
 }
+
+#[test]
+fn repeated_copy_has_one_source_site_and_two_expanded_key_uses() {
+    let tmp = Temp::new("copy-sites");
+    tmp.write(
+        "catalog/STOCK.pf",
+        "     A          R RF\n     A            ID             9P 0\n     A          K ID",
+    );
+    tmp.write(
+        "src/demo.rpgle",
+        "     FSTOCK     IF   E           K DISK
+     DSEARCHID         S             12P 0
+     C     LISTA         KLIST
+     C                   KFLD                    SEARCHID
+      /copy probe.rpgleinc
+      /copy probe.rpgleinc",
+    );
+    tmp.write("src/probe.rpgleinc", "       chain lista stock;\n");
+    let r = cli(&tmp.path("src"), &["--catalog", &tmp.path("catalog")], 1);
+    assert_eq!(r["static_check"]["klist_source_sites"], 1);
+    assert_eq!(r["static_check"]["klist_mismatch_sites"], 2);
+    assert_eq!(r["static_check"]["klist_mismatch_uses"], 2);
+    assert_eq!(r["static_check"]["klist_additional_mismatches"], 0);
+}

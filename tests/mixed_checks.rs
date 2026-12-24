@@ -746,3 +746,90 @@ chain (area:number) stock;";
     assert_eq!(u.key_trace.checks[1].key, "AREA");
     assert_eq!(u.key_trace.checks[1].status, "convertible");
 }
+
+#[test]
+fn define_type_is_not_lost_to_a_same_named_implicit_input() {
+    let run = |source_width, reverse| {
+        let mut cat = Catalog::default();
+        cat.add_dds(
+            "BASE",
+            &format!("     A          R RB\n     A            SOURCE     {source_width:5}P 0"),
+        )
+        .unwrap();
+        for file in ["ONE", "TWO", "THREE"] {
+            cat.add_dds(file,&format!("     A          R R{file}\n     A            DERIVED        9P 0\n     A          K DERIVED")).unwrap();
+        }
+        let mut files = [
+            "     FBASE      IF   E             DISK",
+            "     FONE       IF   E           K DISK",
+            "     FTWO       IF   E           K DISK",
+        ];
+        if reverse {
+            files.reverse();
+        }
+        let mut src = format!(
+            "{}\n{}\n{}\n{}",
+            files.join("\n"),
+            c("*LIKE", "DEFINE", "SOURCE", "DERIVED"),
+            c("SEARCH", "KLIST", "", ""),
+            c("", "KFLD", "", "DERIVED")
+        );
+        for i in 0..26 {
+            src.push_str(&format!(
+                "\n{}",
+                c(
+                    "SEARCH",
+                    ["CHAIN", "SETLL", "READE"][i % 3],
+                    ["ONE", "RONE", "TWO", "RTWO"][i % 4],
+                    ""
+                )
+            ));
+        }
+        src.push_str("\n       dcl-proc work;\n       dcl-f three keyed rename(rthree:renamed);\n       dcl-ds row likerec(renamed:*input);\n       chain derived renamed row;\n       end-proc;");
+        check(
+            "same.rpgle",
+            &src,
+            &|_: &str, _: &str| None,
+            &cat,
+            &Options::default(),
+        )
+    };
+    for reverse in [false, true] {
+        let u = run(12, reverse);
+        assert_eq!(u.key_trace.klist_mismatch_uses, 26);
+        let checks = &u.key_trace.checks;
+        assert_eq!(checks.len(), 27);
+        for (i, check) in checks.iter().enumerate() {
+            assert_eq!(check.declared_at.as_ref().unwrap().line, 4);
+            assert_eq!(
+                check.type_origin.as_ref().unwrap().line,
+                if reverse { 3 } else { 1 }
+            );
+            assert_eq!(
+                check.target_file.as_deref(),
+                Some(if i == 26 {
+                    "THREE"
+                } else if i % 4 < 2 {
+                    "ONE"
+                } else {
+                    "TWO"
+                })
+            );
+        }
+        assert_eq!(u.key_trace.klist_additional_mismatches, 0);
+        assert_eq!(ids(&u).iter().filter(|&&id| id == "RNF7078").count(), 1);
+        assert_eq!(ids(&u).iter().filter(|&&id| id == "RNF7408").count(), 2);
+        assert!(run(9, reverse).findings.is_empty());
+    }
+}
+
+#[test]
+fn unresolved_define_does_not_borrow_an_implicit_type() {
+    let src = format!(
+        "{FILE}\n{}\n       chain arg stock;",
+        c("*LIKE", "DEFINE", "NOTFOUND", "ARG")
+    );
+    let u = scan(&src, 12);
+    assert!(!ids(&u).contains(&"RNF7078"));
+    assert_eq!(u.key_trace.checks[0].status, "unknown_operand_type");
+}

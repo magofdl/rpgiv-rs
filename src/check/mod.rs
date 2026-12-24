@@ -130,6 +130,8 @@ pub struct KeyTrace {
 }
 #[derive(Debug, Serialize)]
 pub struct KeyCheck {
+    pub target_file: Option<String>,
+    pub type_origin: Option<Position>,
     pub first_klist_mismatch: bool,
     pub like_source: Option<String>,
     pub parenthesized: bool,

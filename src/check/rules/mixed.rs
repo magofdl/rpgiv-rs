@@ -15,10 +15,21 @@ fn get<'a, T>(map: &'a Scoped<T>, scope: Scope, name: &str) -> Option<&'a T> {
         .or_else(|| map.get(&(None, name.into())))
 }
 
+pub(super) struct Input {
+    pub file: String,
+    pub format: String,
+    pub field: String,
+    pub name: String,
+    pub ty: Ty,
+    pub site: Tok,
+}
+
 #[derive(Default)]
 pub(super) struct Mixed {
     pub(super) trace: crate::check::KeyTrace,
     fields: Scoped<(Ty, Tok)>,
+    inherited_from: Scoped<Tok>,
+    owners: Scoped<Option<String>>,
     arrays: Set<(Scope, String)>,
     lists: Scoped<Vec<Tok>>,
     keys: Scoped<Vec<Option<Ty>>>,
@@ -174,15 +185,29 @@ impl Mixed {
         }
         out
     }
-    pub(super) fn select_inputs(&mut self, inputs: &[(String, String, String, Ty, Tok)]) {
+    fn select_inputs(&mut self, inputs: &[Input], globals: &Names) {
         // Recovery heuristic for inconsistent external descriptions only.
         // Do not widen a declared scalar or change representation or scale.
         let mut chosen = Map::new();
-        for (_, _, name, ty, tok) in inputs {
-            if !self.input_sites.contains(&tok.at) {
+        for Input {
+            name,
+            ty,
+            site: tok,
+            ..
+        } in inputs
+        {
+            if globals.get(name).is_some_and(|n| n.like.is_some()) {
                 continue;
             }
             let slot = chosen.entry(name).or_insert((ty, tok));
+            // Keep output-only declarations available to LIKE as a fallback.
+            if !self.input_sites.contains(&tok.at) {
+                continue;
+            }
+            if !self.input_sites.contains(&slot.1.at) {
+                *slot = (ty, tok);
+                continue;
+            }
             let wider = match (ty, slot.0) {
                 (Ty::Char(a), Ty::Char(b)) => a > b,
                 (Ty::Packed(a, s), Ty::Packed(b, t)) | (Ty::Decimal(a, s), Ty::Decimal(b, t)) => {
@@ -213,7 +238,16 @@ impl Mixed {
             .map(|k| layout.fields.get(k).cloned())
             .collect();
         for name in [&d.name, format] {
-            let entry = self.keys.entry((d.scope, name.to_string()));
+            let key = (d.scope, name.to_string());
+            self.owners
+                .entry(key.clone())
+                .and_modify(|owner| {
+                    if owner.as_ref() != Some(&d.name) {
+                        *owner = None;
+                    }
+                })
+                .or_insert_with(|| Some(d.name.clone()));
+            let entry = self.keys.entry(key);
             entry
                 .and_modify(|old| {
                     if *old != keys {
@@ -256,41 +290,49 @@ impl Rules<'_> {
         let name = alias.as_ref().map_or(normal, |a| a.text.clone());
         (name, alias)
     }
-    pub(super) fn input_type(&mut self, format: &str, field: &str, name: String, ty: &Ty, t: Tok) {
+    fn input_type(&mut self, input: Input) {
+        let Input {
+            file,
+            format,
+            field,
+            name,
+            ty,
+            site: t,
+        } = input;
+        let ty = &ty;
         let id = (None, name.clone());
-        if let Some((other, prior)) = self.mixed.fields.get(&id) {
-            if !other.same_value_type(ty) && self.mixed.input_sites.contains(&t.at) {
-                let msg = format!(
-                    "{format}.{field} is {} but {name} is {}.",
-                    describe(ty),
-                    describe(other)
-                );
-                let prior = prior.clone();
-                // One shared definition can invalidate several input specifications.
-                if self.mixed.reported_definitions.insert(name.clone()) {
-                    self.report(
-                        "input-rename-conflict",
-                        Some("RNF6033"),
-                        Certainty::Conditional,
-                        &prior,
-                        format!("The definition of {name} conflicts with an external input. {msg}"),
-                        "Compare the shared field with all of its external descriptions.".into(),
-                        Some(t.at),
-                    );
-                }
+        if let Some((other, prior)) = self.mixed.fields.get(&id)
+            && !other.same_value_type(ty)
+            && self.mixed.input_sites.contains(&t.at)
+        {
+            let msg = format!(
+                "{file}/{format}.{field} is {} but {name} is {}.",
+                describe(ty),
+                describe(other)
+            );
+            let prior = prior.clone();
+            // One shared definition can invalidate several input specifications.
+            if self.mixed.reported_definitions.insert(name.clone()) {
                 self.report(
-                    "input-field-length",
-                    Some("RNF7408"),
+                    "input-rename-conflict",
+                    Some("RNF6033"),
                     Certainty::Conditional,
-                    &t,
-                    format!("Input field conflicts with the shared definition. {msg}"),
-                    "Check this input mapping against the related declaration.".into(),
-                    Some(prior.at),
+                    &prior,
+                    format!("The definition of {name} conflicts with an external input. {msg}"),
+                    "Compare the shared field with all of its external descriptions.".into(),
+                    Some(t.at),
                 );
-                self.findings.last_mut().unwrap().occurrence = Occurrence::Derived;
             }
-        } else {
-            self.mixed.fields.insert(id, (ty.clone(), t));
+            self.report(
+                "input-field-length",
+                Some("RNF7408"),
+                Certainty::Conditional,
+                &t,
+                format!("Input field conflicts with the shared definition. {msg}"),
+                "Check this input mapping against the related declaration.".into(),
+                Some(prior.at),
+            );
+            self.findings.last_mut().unwrap().occurrence = Occurrence::Derived;
         }
     }
     fn compare(&mut self, scope: Scope, t: &Tok, expected: &Ty, code: &'static str, context: &str) {
@@ -335,12 +377,15 @@ impl Rules<'_> {
             let Some(children) = dependents.remove(&key) else {
                 continue;
             };
-            let ty = self.mixed.fields[&key].0.clone();
+            let (ty, decl) = &self.mixed.fields[&key];
+            let ty = ty.clone();
+            let root = self.mixed.inherited_from.get(&key).unwrap_or(decl).clone();
             for (scope, t) in children {
                 let id = (scope, t.text.clone());
                 if let std::collections::btree_map::Entry::Vacant(slot) =
                     self.mixed.fields.entry(id.clone())
                 {
+                    self.mixed.inherited_from.insert(id.clone(), root.clone());
                     slot.insert((ty.clone(), t));
                     ready.push(id);
                 }
@@ -400,7 +445,24 @@ impl Rules<'_> {
             }
             if self.mixed.trace.checks.len() < 4096 {
                 let like_source = self.lookup(scope, &t.text).and_then(|n| n.like.clone());
+                let type_origin = actual.map(|(_, decl)| {
+                    let id = if self.mixed.fields.contains_key(&(scope, t.text.clone())) {
+                        scope
+                    } else {
+                        None
+                    };
+                    self.position(
+                        self.mixed
+                            .inherited_from
+                            .get(&(id, t.text.clone()))
+                            .unwrap_or(decl),
+                    )
+                });
                 self.mixed.trace.checks.push(crate::check::KeyCheck {
+                    target_file: get(&self.mixed.owners, scope, &file.text)
+                        .cloned()
+                        .flatten(),
+                    type_origin,
                     first_klist_mismatch,
                     like_source,
                     parenthesized: expressions.is_some(),
@@ -443,8 +505,14 @@ impl Rules<'_> {
             }
         }
     }
-    pub(super) fn mixed_checks(&mut self) {
+    pub(super) fn mixed_checks(&mut self, inputs: Vec<Input>) {
+        // External roots must be available before resolving DEFINE/LIKE, but
+        // each file mapping is validated only after the aliases have types.
+        self.mixed.select_inputs(&inputs, &self.global);
         self.inherit_types();
+        for input in inputs {
+            self.input_type(input);
+        }
         for t in self.mixed.outputs.clone() {
             self.field_operand(&t, None, "O specification");
         }

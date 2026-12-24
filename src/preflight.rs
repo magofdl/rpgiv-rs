@@ -613,6 +613,7 @@ pub fn execute(args: &[String]) -> Result<u8, String> {
     };
     let mut counts = [0usize; 3];
     let mut uses = BTreeSet::new();
+    let mut source_sites = BTreeSet::new();
     for f in units.iter().flat_map(|unit| &unit.findings) {
         counts[match f.occurrence {
             Occurrence::Primary => 0,
@@ -621,6 +622,7 @@ pub fn execute(args: &[String]) -> Result<u8, String> {
         }] += 1;
         if let Some(at) = &f.used_at {
             uses.insert(at);
+            source_sites.insert((&at.file, at.line, at.column));
         }
     }
     let mut report = json!({
@@ -631,6 +633,7 @@ pub fn execute(args: &[String]) -> Result<u8, String> {
             "units": units.len(),
             "occurrences":{"primary":counts[0],"derived":counts[1],"repeated":counts[2]},
             "klist_mismatch_sites":uses.len(),
+            "klist_source_sites":source_sites.len(),
             "klist_mismatch_uses":units.iter().map(|u|u.key_trace.klist_mismatch_uses).sum::<usize>(),
             "klist_additional_mismatches":units.iter().map(|u|u.key_trace.klist_additional_mismatches).sum::<usize>(),
             "errors": {"definite": definite, "conditional": conditional, "locations": locations},

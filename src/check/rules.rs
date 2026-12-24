@@ -166,10 +166,10 @@ pub(super) fn run(
     // File fields are compared with template subfields, which may come from EXTNAME.
     r.prototype_collisions();
     r.structures();
-    r.files();
+    let inputs = r.files();
     r.file_arguments();
     r.references();
-    r.mixed_checks();
+    r.mixed_checks(inputs);
     resolve_likes(&mut r.global, None);
     for names in r.local.values_mut() {
         resolve_likes(names, Some(&r.global));
@@ -365,6 +365,26 @@ impl<'a> Rules<'a> {
     }
     fn declare_variable(&mut self, scope: Option<usize>, def: &Def, template: bool) {
         self.add(scope, &def.name, template, def.tok.at);
+        // Bind an explicit LIKE while only visible declarations are present.
+        // Implicit file inputs added later cannot erase this dependency.
+        if def.kind == Type::Field {
+            let names = match scope {
+                Some(p) => self.local.get_mut(&p),
+                None => Some(&mut self.global),
+            };
+            if let Some(name) = names.and_then(|names| names.get_mut(&def.name)) {
+                name.like = match def.key("LIKE").map(|k| k.args.as_slice()) {
+                    Some([base])
+                        if name.seen.len() == 1
+                            && base.kind == Kind::Word
+                            && !base.text.starts_with('*') =>
+                    {
+                        Some(base.text.clone())
+                    }
+                    _ => None,
+                };
+            }
+        }
         if !template
             && matches!(def.kind, Type::Field | Type::Ds)
             && let Some(dim) = def.key("DIM")
@@ -500,7 +520,7 @@ impl<'a> Rules<'a> {
 
     // Files ---------------------------------------------------------------------------
 
-    fn files(&mut self) {
+    fn files(&mut self) -> Vec<mixed::Input> {
         let mut inputs = Vec::new();
         let m = self.m;
         for def in m.defs.iter().filter(|d| d.kind == Type::File) {
@@ -590,17 +610,19 @@ impl<'a> Rules<'a> {
                     self.file_field(def, &file, &visible);
                     if let Some(ty) = layout.fields.get(&field) {
                         let site = alias.unwrap_or_else(|| def.tok.clone());
-                        inputs.push((internal.clone(), field, visible, ty.clone(), site));
+                        inputs.push(mixed::Input {
+                            file: def.name.clone(),
+                            format: internal.clone(),
+                            field,
+                            name: visible,
+                            ty: ty.clone(),
+                            site,
+                        });
                     }
                 }
             }
         }
-        // Resolve the shared type before checking individual mappings. File keys
-        // retain their own DDS attributes even when their field name is shared.
-        self.mixed.select_inputs(&inputs);
-        for (format, field, name, ty, site) in inputs {
-            self.input_type(&format, &field, name, &ty, site);
-        }
+        inputs
     }
     fn file_field(&mut self, def: &Def, file: &str, field: &str) {
         if let Some(at) = self.template(def.scope, field) {
@@ -1018,24 +1040,6 @@ impl<'a> Rules<'a> {
                         || target.text.starts_with('*')
                         || self.lookup(scope, &target.text).is_some()
                         || siblings.iter().any(|d| d.name == target.text);
-                    if key.name == "LIKE"
-                        && def.kind == Type::Field
-                        && key.args.len() == 1
-                        && target.kind == Kind::Word
-                        && !target.text.starts_with('*')
-                    {
-                        // Exclude prototype parameters and qualified members that
-                        // merely share the name of a visible field.
-                        let names = match scope {
-                            None => Some(&mut self.global),
-                            Some(p) => self.local.get_mut(&p),
-                        };
-                        if let Some(name) = names.and_then(|n| n.get_mut(&def.name))
-                            && name.seen == [def.tok.at]
-                        {
-                            name.like = Some(target.text.clone());
-                        }
-                    }
                     if !known {
                         // Only DDS fields can hide behind a missing description, never a DS name.
                         self.undefined(&key.name, &target.clone(), key.name == "LIKE");
