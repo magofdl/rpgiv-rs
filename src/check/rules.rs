@@ -2,6 +2,7 @@
 //!
 //! IBM rules come from ILE RPG Reference SC09-2508 (keywords TEMPLATE, LIKEFILE, USROPN,
 //! EXTNAME, LIKEREC) and Embedded SQL Programming (RPGPPOPT, host structure arrays).
+mod eval;
 mod mixed;
 use super::expand::{Directive, Expanded};
 use super::model::{Calc, Def, Kind, Model, Tok, Type, assigned};
@@ -10,6 +11,8 @@ use std::collections::{BTreeMap as Map, BTreeSet as Set};
 
 #[derive(Default)]
 struct Name {
+    family: Option<eval::Family>,
+    eval_like: Option<(Option<usize>, Vec<Tok>)>,
     dimension: Option<u64>,
     /// Simple LIKE operand on an unambiguous visible field.
     like: Option<String>,
@@ -56,6 +59,8 @@ fn resolve_likes(names: &mut Names, globals: Option<&Names>) {
 #[derive(Default)]
 struct Members {
     visible: Set<String>,
+    types: Map<String, eval::Family>,
+    unqualified: bool,
     ignored: Set<String>,
     complete: bool,
     external: bool,
@@ -87,6 +92,7 @@ pub(super) fn run(
     catalog: &Catalog,
     options: &Options,
     target: &super::Target,
+    object: Option<super::ObjectType>,
 ) -> (Vec<Finding>, Vec<Gap>, super::KeyTrace) {
     let mut r = Rules {
         structures_by_decl: Map::new(),
@@ -115,6 +121,20 @@ pub(super) fn run(
             if !function.is_empty() && !function.starts_with('%') {
                 r.passed.entry(&tok.text).or_default().push(calc.scope);
             }
+        }
+    }
+    if object == Some(super::ObjectType::Module) {
+        for keyword in &m.dftactgrp {
+            r.report(
+                "module-dftactgrp",
+                Some("RNF1324"),
+                Certainty::Definite,
+                keyword,
+                "DFTACTGRP applies to program creation and is invalid for a module.".into(),
+                "Remove DFTACTGRP from the module control options or guard it for program builds."
+                    .into(),
+                None,
+            );
         }
     }
     for extra in &m.sql_trailing {
@@ -188,6 +208,7 @@ pub(super) fn run(
         resolve_likes(names, Some(&r.global));
     }
     r.dependent_likes();
+    r.eval_checks();
     for calc in &m.calcs {
         if calc.sql {
             r.sql_naming(&calc.toks, target.naming);
@@ -412,6 +433,13 @@ impl<'a> Rules<'a> {
                 None => Some(&mut self.global),
             };
             if let Some(name) = names.and_then(|names| names.get_mut(&def.name)) {
+                name.family = eval::declared(def);
+                if !def.has("DIM")
+                    && let Some(k) = def.key("LIKE")
+                    && k.args.len() <= 3
+                {
+                    name.eval_like = Some((scope, k.args.clone()));
+                }
                 name.like = match def.key("LIKE").map(|k| k.args.as_slice()) {
                     Some([base])
                         if name.seen.len() == 1
@@ -658,6 +686,7 @@ impl<'a> Rules<'a> {
                 for field in fields {
                     let (visible, alias) = self.input_name(def, &internal, &field);
                     self.file_field(def, &file, &visible);
+                    self.bind_external(def.scope, &visible, eval::external(&layout, &field));
                     if let Some(ty) = layout.fields.get(&field) {
                         let site = alias.unwrap_or_else(|| def.tok.clone());
                         inputs.push(mixed::Input {
@@ -1035,10 +1064,16 @@ impl<'a> Rules<'a> {
         let mut owners = Map::new();
         for def in m.defs.iter().filter(|d| d.kind == Type::Ds) {
             if !(def.has("EXTNAME") || def.has("EXT") || def.external) {
-                if def.has("QUALIFIED") && !def.has("LIKEDS") && !def.has("LIKEREC") {
+                if !def.has("LIKEDS") && !def.has("LIKEREC") {
                     self.structures_by_decl.insert(
                         def.tok.at,
                         Members {
+                            unqualified: !qualified(def),
+                            types: def
+                                .members
+                                .iter()
+                                .filter_map(|f| eval::declared(f).map(|ty| (f.name.clone(), ty)))
+                                .collect(),
                             visible: def.members.iter().map(|m| m.name.clone()).collect(),
                             complete: self.e.missing.is_empty(),
                             ..Members::default()
@@ -1049,6 +1084,7 @@ impl<'a> Rules<'a> {
             }
             let mut members = Members {
                 external: true,
+                unqualified: !qualified(def),
                 ..Members::default()
             };
             self.structures_by_decl
@@ -1175,6 +1211,9 @@ impl<'a> Rules<'a> {
                     }
                     (name, &def.tok)
                 };
+                if let Some(ty) = eval::external(&layout, field) {
+                    members.types.insert(name.clone(), ty);
+                }
                 members.visible.insert(name.clone());
                 if qualified(def) {
                     continue;
@@ -1182,6 +1221,7 @@ impl<'a> Rules<'a> {
                 if member.is_none() {
                     self.add(def.scope, &name, def.has("TEMPLATE"), def.tok.at);
                 }
+                self.bind_external(def.scope, &name, members.types.get(&name).copied());
                 let ty = layout.fields.get(field);
                 let origin = format!(
                     "{} ({file}/{record}.{field}, {})",

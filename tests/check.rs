@@ -3086,3 +3086,163 @@ fn qtemp_six_groups_count_locations_and_dependent_views() {
         }
     }
 }
+
+#[test]
+fn unqualified_ds_dot_access_requires_qualification() {
+    let src = "**free\nctl-opt nomain;\ndcl-ds ModCtx align import;\npp pointer dim(8);\nready ind;\nend-ds;\ndcl-proc UnitA export;\nModCtx.ready = *on;\nend-proc;";
+    let u = unit(src);
+    assert_eq!(found(&u), [("unqualified-ds-access", 8)]);
+    assert_eq!(u.findings[0].ibm_message, Some("RNF7591"));
+    assert_eq!(u.findings[0].declared_at.as_ref().unwrap().line, 3);
+    for fixed in [
+        src.replace("ModCtx.ready", "ready"),
+        src.replace("align import", "qualified align import"),
+        src.replace(
+            "ModCtx.ready = *on;",
+            "dcl-ds ModCtx qualified;\nready ind;\nend-ds;\nModCtx.ready = *on;",
+        ),
+    ] {
+        assert!(unit(&fixed).findings.is_empty());
+    }
+}
+
+#[test]
+fn module_control_keyword_depends_on_explicit_object_type() {
+    let tmp = Temp::new("module-option");
+    tmp.write(
+        "src/main.sqlrpgle",
+        "**free\nctl-opt dftactgrp(*no);\n*inlr=*on;",
+    );
+    let root = tmp.path("src");
+    let r = cli(&root, &["--objtype", "*MODULE", "--rpgppopt", "lvl2"], 1);
+    assert_eq!(r["units"][0]["findings"][0]["ibm_message"], "RNF1324");
+    cli(&root, &["--objtype", "pgm"], 0);
+    cli(&root, &[], 0);
+    cli(&root, &["--objtype", "unknown"], 2);
+    tmp.write(
+        "src/main.sqlrpgle",
+        "**free\nctl-opt nomain;\ndcl-proc work export;\nreturn;\nend-proc;",
+    );
+    cli(&root, &["--objtype", "module"], 0);
+}
+
+#[test]
+fn eval_checks_known_character_numeric_families_only() {
+    let src = "**free\ndcl-s txt char(8);\ndcl-s amt packed(7:2);\ndcl-s copy like(amt);\ndcl-s seq int(10);\neval txt = amt;\ncopy = txt;\nseq = '12';\ntxt = 42;\ntxt = %char(copy);\ncopy = %dec(txt:7:2);\nseq = 2;\ntxt = 'OK';\nif txt = 'A';\nendif;";
+    let u = unit(src);
+    assert!(u.findings.is_empty());
+    assert_eq!(gaps(&u), ["eval-conversion"; 4]);
+    let src = "**free\ndcl-ds data extname('ITEMS') qualified template end-ds;\ndcl-s amount like(data.qty);\ndcl-s txt char(8);\namount = txt;";
+    let u = unit(src);
+    assert!(u.findings.is_empty() && gaps(&u).contains(&"external-description"));
+    let mut cat = Catalog::default();
+    cat.add_dds(
+        "ITEMS",
+        "     A          R REC\n     A            QTY            7P 2",
+    )
+    .unwrap();
+    let u = check(
+        "eval.rpgle",
+        src,
+        &|_: &str, _: &str| None,
+        &cat,
+        &Options::default(),
+    );
+    assert_eq!(gaps(&u), ["eval-conversion"]);
+}
+
+#[test]
+fn native_time_assignment_controls() {
+    for (ty, rhs, bad) in [
+        ("time", "%dec(%time():*hms)", true),
+        ("timestamp", "%dec(%time():*hms)", true),
+        ("date", "%dec(%time():*hms)", true),
+        ("packed(6:0)", "%dec(%time():*hms)", false),
+        ("time", "%time()", false),
+        ("time", "123456", true),
+        ("time", "%time(123456:*hms)", false),
+    ] {
+        for op in ["", "eval "] {
+            let u = unit(&format!(
+                "**free\nctl-opt nomain;\ndcl-proc work export;\ndcl-s result {ty};\n{op}result = {rhs};\nend-proc;"
+            ));
+            if bad {
+                assert_eq!(found(&u), [("eval-type", 5)], "{ty} {rhs}");
+                assert_eq!(u.findings[0].ibm_message, Some("RNF7416"));
+            } else {
+                assert!(u.findings.is_empty() && u.incomplete.is_empty(), "{u:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn external_time_assignment_follows_renames_and_derived_types() {
+    let mut cat = Catalog::default();
+    cat.add_dds(
+        "CLOCKS",
+        &format!(
+            "     A          R REC\n{:<34}T\n{:<34}L\n{:<34}Z\n     A            HMS            6P 0",
+            "     A            STIME", "     A            SDATE", "     A            STAMP"
+        ),
+    )
+    .unwrap();
+    let src = "**free\ndcl-ds rec extname('CLOCKS') qualified;\nstart extfld('STIME');\nend-ds;\ndcl-s a like(rec.start);\ndcl-s b like(a);\nb = %dec(%time():*hms);\nrec.sdate = 123456;\neval rec.stamp = 1;\nrec.start = %time();";
+    let run = |src| {
+        check(
+            "clock.rpgle",
+            src,
+            &|_: &str, _: &str| None,
+            &cat,
+            &Options::default(),
+        )
+    };
+    let direct = run(
+        "**free\ndcl-ds clock extname('CLOCKS') qualified end-ds;\nclock.stime = %dec(%time():*hms);\nclock.stime = %time();\nclock.hms = %dec(%time():*hms);\neval clock.stime = clock.hms;",
+    );
+    assert_eq!(found(&direct), [("eval-type", 3), ("eval-type", 6)]);
+    assert!(direct.incomplete.is_empty());
+    assert_eq!(
+        found(&run(src)),
+        [("eval-type", 7), ("eval-type", 8), ("eval-type", 9)]
+    );
+    assert_eq!(
+        found(&run("**free\ndcl-f clocks;\nstime = 123456;")),
+        [("eval-type", 3)]
+    );
+    assert_eq!(
+        found(&run(
+            "**free\ndcl-ds ctx extname('CLOCKS') end-ds;\nstime = 123456;"
+        )),
+        [("eval-type", 3)]
+    );
+}
+
+#[test]
+fn qualified_like_locations_do_not_depend_on_structure_sort_order() {
+    for name in ["WType", "ZType", "WrongType", "ZrongType"] {
+        let src = format!(
+            "**free\ndcl-ds {name} extname('SOURCE') qualified template end-ds;\ndcl-ds valid extname('OTHER') qualified template end-ds;\n"
+        );
+        let src = (1..=4).fold(src, |s, i| {
+            format!("{s}dcl-s XREF{i} like({name}.PART{i}) template;\n")
+        });
+        let u = unit_with(
+            &src,
+            &[],
+            r#"{"SOURCE":{"R":["ID"]},"OTHER":{"R":["PART1","PART2","PART3","PART4"]}}"#,
+            &Options::default(),
+        );
+        assert_eq!(
+            found(&u),
+            [
+                ("qualified-like", 4),
+                ("qualified-like", 5),
+                ("qualified-like", 6),
+                ("qualified-like", 7)
+            ]
+        );
+        assert!(u.findings.iter().all(|f| f.ibm_message == Some("RNF7030")
+            && f.occurrence == rpgiv_rs::check::Occurrence::Primary));
+    }
+}

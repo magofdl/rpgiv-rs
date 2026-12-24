@@ -223,6 +223,10 @@ impl Mixed {
             self.structure_field(None, name.clone(), ty, tok);
         }
     }
+    pub(super) fn scalar_at(&self, scope: Scope, name: &str, at: (usize, usize)) -> Option<&Ty> {
+        let (ty, t) = get(&self.fields, scope, name)?;
+        (t.at == at && !self.arrays.contains(&(scope, name.into()))).then_some(ty)
+    }
     pub(super) fn is_list(&self, scope: Scope, name: &str) -> bool {
         get(&self.lists, scope, name).is_some()
     }

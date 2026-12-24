@@ -121,6 +121,12 @@ pub enum Naming {
     System,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjectType {
+    Module,
+    Program,
+}
+
 /// Effective RPG compiler settings, independent of the local copy resolver.
 #[derive(Default)]
 pub struct Target {
@@ -202,10 +208,23 @@ pub fn check_with_target(
     options: &Options,
     target: &Target,
 ) -> Unit {
+    check_with_object_type(file, text, resolve, catalog, options, target, None)
+}
+
+/// Supply the effective compile target without changing existing Target literals.
+pub fn check_with_object_type(
+    file: &str,
+    text: &str,
+    resolve: &Resolver,
+    catalog: &Catalog,
+    options: &Options,
+    target: &Target,
+    object: Option<ObjectType>,
+) -> Unit {
     let expanded = expand::expand(file, text, &options.defined, resolve);
     let model = model::build(&expanded);
     let (mut findings, mut incomplete, key_trace) =
-        rules::run(&expanded, &model, catalog, options, target);
+        rules::run(&expanded, &model, catalog, options, target, object);
     for (message, at) in &expanded.problems {
         findings.push(Finding {
             occurrence: Occurrence::Primary,

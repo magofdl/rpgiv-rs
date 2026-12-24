@@ -1,7 +1,8 @@
 //! `rpgiv check`: examine every unit of a directory, then optionally launch the local trial.
 use rpgiv_rs::check::{
-    Availability, BindInventory, Catalog, Certainty, Copy, Naming, Occurrence, Opening, Options,
-    Preprocessor, ProgramAvailability, Target, Unit, assess_binding, check_with_target,
+    Availability, BindInventory, Catalog, Certainty, Copy, Naming, ObjectType, Occurrence, Opening,
+    Options, Preprocessor, ProgramAvailability, Target, Unit, assess_binding,
+    check_with_object_type,
 };
 use serde_json::{Value, json};
 use std::{
@@ -24,6 +25,7 @@ Check complete RPG units and their copies before compiling on IBM i. Nothing in 
   --define NAME        Condition defined by the compile command. Repeatable.
   --rpgppopt VALUE     none, lvl1 or lvl2, as passed to CRTSQLRPGI.
   --naming VALUE       Effective CRTSQLRPGI naming convention (sql or sys).
+  --objtype TYPE       Native compile destination (module or pgm).
   --tgtccsid VALUE     Effective RPG CCSID (37, 273, 284, or *JOB if unknown).
   --compile-incdir V   RPG compiler search roots for relative SQL unit copies: matched or none.
   --report FILE        Write the JSON report to a new file.
@@ -49,6 +51,7 @@ struct Arguments {
     printers: BTreeMap<String, Availability>,
     options: Options,
     target: Target,
+    object: Option<ObjectType>,
     report: Option<PathBuf>,
     json: bool,
     anyway: bool,
@@ -126,6 +129,13 @@ fn arguments(args: &[String]) -> Result<Arguments, String> {
                     "sql" | "*sql" => Naming::Sql,
                     "sys" | "*sys" => Naming::System,
                     _ => return Err("--naming must be sql or sys".into()),
+                });
+            }
+            "--objtype" => {
+                out.object = Some(match value()?.to_ascii_uppercase().as_str() {
+                    "MODULE" | "*MODULE" => ObjectType::Module,
+                    "PGM" | "*PGM" => ObjectType::Program,
+                    _ => return Err("--objtype must be module or pgm".into()),
                 });
             }
             "--tgtccsid" => {
@@ -343,13 +353,14 @@ fn units(a: &Arguments, library: &Library) -> Result<Vec<Unit>, String> {
     let catalog = catalog(&a.catalogs)?;
     let resolve = |name: &str, from: &str| library.resolve(name, from);
     let inspect = |path: &Path| -> Result<Unit, String> {
-        let mut unit = check_with_target(
+        let mut unit = check_with_object_type(
             &shown(&a.root, path),
             &read(path)?,
             &resolve,
             &catalog,
             &a.options,
             &a.target,
+            a.object,
         );
         for call in &mut unit.programs {
             if let Some(state) = call.name.as_ref().and_then(|name| a.programs.get(name)) {

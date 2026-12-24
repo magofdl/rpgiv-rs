@@ -52,10 +52,22 @@ Synthetic IBM i 7.5 compiler observations at TGTCCSID(284) illustrate why raw to
 | Scenario | Native RNF7030 messages | Local root locations | Local dependent locations |
 | --- | ---: | ---: | ---: |
 | One missing qualified field | 3 | 1 | 0 |
-| Four missing fields present in another template | 8 | 4 | 0 |
+| Four missing fields present in another template | 8 or 12 | 4 | 0 |
 | Same four with a dependent view per alias | 12 | 4 | 4 |
 
+Changing only the structure name changed the native message count in two synthetic pairs. The local checker keeps one root per broken declaration regardless of name order.
+
 The six-group regression also checks 79 RNF3804 collisions on identical CHAR(7) fields and one RNF3316 candidate. The corrected variant renames 23 subfields with EXTFLD, qualifies the final group, removes the conflicting scalar and uses the correct qualified providers. The reported native compile reached maximum severity 00. The local regression checks for a clean static report using synthetic DDS equivalents. It does not compile RPG or predict an exact native message count.
+
+## Check a module and its assignments
+
+Run `rpgiv check src --objtype module --rpgppopt lvl2 --tgtccsid 284` for a module build. Use `--objtype pgm` for a one-step program build. The flag also accepts quoted `'*MODULE'` and `'*PGM'`. A module control specification containing DFTACTGRP produces RNF1324. Omitting the flag preserves the previous behavior and skips this target-specific rule. Rust callers can use `check_with_object_type` with `Some(ObjectType::Module)` or `Some(ObjectType::Program)`. See [IBM DFTACTGRP](https://www.ibm.com/docs/en/i/7.5.0?topic=keywords-dftactgrpyes-no).
+
+* RNF7591 checks a calculation using `ctx.ready` when `ready` is a known member of an unqualified structure. Use `ready` directly or review all accesses before adding QUALIFIED.
+* RNF7416 checks numeric values assigned to TIME, DATE or TIMESTAMP by simple assignment or EVAL. Synthetic IBM i controls at CCSID 284 rejected `%dec(%time():*hms)` for all three temporal receivers. A PACKED(6:0) receiver accepted the decimal value and a TIME receiver accepted `%time()`. See [IBM EVAL](https://www.ibm.com/docs/en/i/7.5.0?topic=codes-eval-evaluate-expression) and [IBM %TIME](https://www.ibm.com/docs/en/i/7.5.0?topic=functions-time-convert-time).
+* Character and numeric assignments without a verified conversion leave an incomplete `eval-conversion` check. No specific native message is predicted. Supply typed DDS for external fields. A name-only catalog cannot establish assignment compatibility.
+
+These checks inspect simple scalar names, one level of qualification, short LIKE chains (up to 32 resolution steps), numeric literals and selected conversion results. They do not validate conversion arguments, array expressions, arbitrary arithmetic or runtime values. The checker can recognize temporal declarations even where the interpreter cannot execute them.
 
 ## Check the effective RPG compiler settings
 

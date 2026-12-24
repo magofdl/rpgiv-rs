@@ -72,6 +72,7 @@ pub(super) struct Calc {
 #[derive(Default)]
 pub(super) struct Model {
     pub strict_keys: bool,
+    pub dftactgrp: Vec<Tok>,
     pub defs: Vec<Def>,
     pub calcs: Vec<Calc>,
     pub procedures: Vec<(usize, String, bool)>,
@@ -555,7 +556,7 @@ impl Builder<'_> {
                 self.end_proc(Some(&name), first.at);
             }
             "CTL-OPT" => {
-                self.m.strict_keys |= strict_keys(&toks[1..]);
+                self.m.control(&toks[1..]);
                 self.abandon();
             }
             _ if !self.open.is_empty() => {
@@ -752,6 +753,17 @@ const EXTENDED: [&str; 18] = [
     "ON-EXIT",
 ];
 
+impl Model {
+    fn control(&mut self, toks: &[Tok]) {
+        self.strict_keys |= strict_keys(toks);
+        for pair in toks.windows(2) {
+            if pair[0].is("DFTACTGRP") && pair[1].is("(") {
+                self.dftactgrp.push(pair[0].clone());
+            }
+        }
+    }
+}
+
 fn strict_keys(toks: &[Tok]) -> bool {
     keys(Type::Field, toks)
         .iter()
@@ -860,7 +872,7 @@ pub(super) fn build(e: &Expanded) -> Model {
             b.extended_calc(toks);
         }
         match spec {
-            'H' => b.m.strict_keys |= strict_keys(&lex(card, 7, 80, at)),
+            'H' => b.m.control(&lex(card, 7, 80, at)),
             'F' | 'D' | 'P' => {
                 let whole = columns(card, 7, 80);
                 if let Some(part) = whole.strip_suffix("...") {
