@@ -103,6 +103,7 @@ Supply the corresponding physical or logical DDS descriptions with `--catalog`. 
 
 | Code | Check |
 | --- | --- |
+| RNF0530 | Flag an unsigned integer literal outside 1 through the declared literal DIM bound of an unqualified array in a calculation. |
 | RNF7073 | Compare each known KFLD with its corresponding DDS key when the KLIST is used. |
 | RNF7078 | Compare a simple named key with the first DDS key. |
 | RNF7021 | Compare the search field of a fixed LOOKUP with a DIM array element. |
@@ -124,7 +125,7 @@ Use `static_check.occurrences` to separate the following local diagnostic catego
 
 Classification is per unit. The checker does not infer a unique root cause for unrelated messages or count identical native listing events automatically.
 
-Unknown widths are skipped. The checker does not validate array bounds, general expressions, join files, complex DDS references, or all input and output specifications. Findings for layout comparisons are conditional and do not reproduce native message counts. Check the compiler listing for the actual target. See IBM's [input overrides](https://www.ibm.com/docs/en/i/7.4.0?topic=files-using-input-specifications-modify-external-description), [output field names](https://www.ibm.com/docs/en/i/7.4.0?topic=files-using-output-specifications) and [TIME formats](https://www.ibm.com/docs/en/i/7.5.0?topic=codes-time-retrieve-time-date).
+Unknown widths are skipped. The checker does not evaluate dynamic indices, qualified array references, computed dimensions, general expressions, join files, complex DDS references, or all input and output specifications. Findings for layout comparisons are conditional and do not reproduce native message counts. Check the compiler listing for the actual target. See IBM's [input overrides](https://www.ibm.com/docs/en/i/7.4.0?topic=files-using-input-specifications-modify-external-description), [output field names](https://www.ibm.com/docs/en/i/7.4.0?topic=files-using-output-specifications) and [TIME formats](https://www.ibm.com/docs/en/i/7.5.0?topic=codes-time-retrieve-time-date).
 
 ## Compare selected binding providers
 

@@ -10,6 +10,7 @@ use std::collections::{BTreeMap as Map, BTreeSet as Set};
 
 #[derive(Default)]
 struct Name {
+    dimension: Option<u64>,
     /// Simple LIKE operand on an unambiguous visible field.
     like: Option<String>,
     /// Unresolved root after copy and catalog resolution.
@@ -351,6 +352,25 @@ impl<'a> Rules<'a> {
             entry.real = true;
         }
     }
+    fn declare_variable(&mut self, scope: Option<usize>, def: &Def, template: bool) {
+        self.add(scope, &def.name, template, def.tok.at);
+        if !template
+            && matches!(def.kind, Type::Field | Type::Ds)
+            && let Some(dim) = def.key("DIM")
+            && let [n] = dim.args.as_slice()
+            && n.kind == Kind::Number
+            && let Ok(bound) = n.text.parse::<u64>()
+            && bound > 0
+        {
+            let names = match scope {
+                Some(id) => self.local.get_mut(&id),
+                None => Some(&mut self.global),
+            };
+            if let Some(name) = names.and_then(|names| names.get_mut(&def.name)) {
+                name.dimension = Some(bound);
+            }
+        }
+    }
     fn declare(&mut self, def: &Def) {
         if def.kind == Type::File {
             return;
@@ -358,7 +378,7 @@ impl<'a> Rules<'a> {
         let template = def.has("TEMPLATE");
         // An interface repeats the procedure name. Only its parameters are variables.
         if def.kind != Type::Interface {
-            self.add(def.scope, &def.name, template, def.tok.at);
+            self.declare_variable(def.scope, def, template);
         }
         let visible = match def.kind {
             Type::Ds | Type::Enum => !qualified(def),
@@ -367,7 +387,7 @@ impl<'a> Rules<'a> {
         };
         if visible {
             for member in &def.members {
-                self.add(def.scope, &member.name, template, member.tok.at);
+                self.declare_variable(def.scope, member, template);
             }
         }
     }
@@ -1178,7 +1198,45 @@ impl<'a> Rules<'a> {
             _ => (),
         }
     }
+    fn array_indices(&mut self, calc: &Calc) {
+        for (i, tokens) in calc.toks.windows(4).enumerate() {
+            let [array, left, index, right] = tokens else {
+                continue;
+            };
+            if array.kind != Kind::Word
+                || !left.is("(")
+                || !right.is(")")
+                || index.kind != Kind::Number
+                || (i > 0 && calc.toks[i - 1].is("."))
+            {
+                continue;
+            }
+            let Some(name) = self.lookup(calc.scope, &array.text) else {
+                continue;
+            };
+            let (Some(bound), [decl]) = (name.dimension, name.seen.as_slice()) else {
+                continue;
+            };
+            if let Ok(value) = index.text.parse::<u64>()
+                && !(1..=bound).contains(&value)
+            {
+                self.report(
+                    "array-index",
+                    Some("RNF0530"),
+                    Certainty::Definite,
+                    index,
+                    format!(
+                        "Array index {value} is outside 1 through {bound} for {}.",
+                        array.text
+                    ),
+                    "Use a one-based index within the declared DIM limit.".into(),
+                    Some(*decl),
+                );
+            }
+        }
+    }
     fn calculation(&mut self, calc: &Calc) {
+        self.array_indices(calc);
         self.check_digits(&calc.toks);
         self.decpos_fields(&calc.toks, calc.scope, &[]);
         if let Some(op @ ("CHAIN" | "SETLL")) = operation(&calc.toks) {

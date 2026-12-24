@@ -1966,3 +1966,62 @@ fn mixed_report_separates_definition_conflicts_and_repeated_key_uses() {
         );
     }
 }
+
+#[test]
+fn literal_array_indices_respect_bounds_and_scope() {
+    let u = free(
+        "dcl-s items char(4) dim(10) inz;
+dcl-s n int(10);
+ITEMS(11) = '';
+items(1) = Items(0);
+items(10) = items(1);
+if n < 11;
+  items(n) = items(n + 1);
+endif;
+dcl-proc local;
+  dcl-s items char(4) dim(20);
+  items(11) = '';
+end-proc;",
+        &[("array-index", 4), ("array-index", 5)],
+    );
+    for f in &u.findings {
+        assert_eq!(f.ibm_message, Some("RNF0530"));
+        assert_eq!(f.certainty, Certainty::Definite);
+        assert_eq!(f.declared_at.as_ref().unwrap().line, 2);
+    }
+}
+
+#[test]
+fn literal_array_indices_follow_copies_and_mixed_cards() {
+    let u = unit_with(
+        "**free\n/copy defs\n/copy body\n",
+        &[
+            ("defs", "**free\ndcl-s slots int(10) dim(10);"),
+            ("body", "**free\nslots(11) = 2;"),
+        ],
+        "{}",
+        &Options::default(),
+    );
+    assert_eq!(found(&u), [("array-index", 2)]);
+    assert_eq!(u.findings[0].at.file, "body");
+    assert_eq!(u.findings[0].declared_at.as_ref().unwrap().file, "defs");
+    let u = unit(
+        "     DITEMS            S              4A   DIM(10)\n      /free\n       items(0) = '';\n      /end-free\n     C                   EVAL      ITEMS(11) = ''",
+    );
+    assert_eq!(found(&u), [("array-index", 3), ("array-index", 5)]);
+}
+
+#[test]
+fn literal_array_indices_skip_unrelated_names_and_unknown_dimensions() {
+    free(
+        "dcl-s items int(10) dim(2);
+dcl-s other int(10) dim(%elem(items));
+dcl-ds row qualified;
+  items int(10) dim(20);
+end-ds;
+row.items(11) = other(11);
+dcl-s label char(20);
+label = 'items(11)';",
+        &[],
+    );
+}
