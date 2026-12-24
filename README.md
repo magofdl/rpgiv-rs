@@ -406,7 +406,8 @@ The built-in `CALLP send(destination : content)` test double records arguments w
 - CHAR holds 1 to 65,535 ASCII bytes. Assignment pads on the right with spaces or truncates the right end. Free-form VARCHAR stores unpadded ASCII. Text comparisons use byte order and ignore trailing spaces.
 - Expressions support optional `EVAL` for assignment, parentheses, `+ - * /`, concatenation with `+`, `= <> < > <= >=`, `NOT`, and short-circuit `AND` and `OR`. Indicators `*IN01` through `*IN99` and `*INLR` start at `*OFF`. LR behaves like an ordinary indicator.
 - `%DATE(number:*ISO)` validates an integral YYYYMMDD value. `%DIFF(left:right:*YEARS)` counts signed whole years by month and day. A zero or impossible date raises RNX0112. A plain `MONITOR` with `ON-ERROR` can handle it. The run report counts handled occurrences in `diagnostics`. Without a handler the error stops execution. Other %DIFF units and timestamps are outside this subset.
-- Built-ins include integer `%DIV` and `%REM`, `%TRIM`, `%TRIMR`, `%CHAR`, `%CHECK`, and `%SUBDT` for the day, month, or year of an ISO date. `%SUBST` supports both reading and assignment.
+- Built-ins include integer `%DIV` and `%REM`, `%TRIM`, `%TRIMR`, `%CHAR`, `%CHECK`, and `%SUBDT` for the day, month, or year of an ISO date. `%SUBST` supports both reading and assignment. A positive-length range extending past the available bytes raises RNX0100. A plain `ON-ERROR` handler can catch it and the report counts handled occurrences.
+- Assigning `*ZERO` or `*ZEROS` to a fixed CHAR variable fills its width with zero characters. In arithmetic these constants evaluate to numeric zero.
 
 ### Control flow and data structures
 

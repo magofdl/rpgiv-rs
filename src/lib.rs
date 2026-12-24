@@ -537,6 +537,9 @@ impl Machine<'_> {
                 }
                 decimal(&n.to_string())
             }
+            Expr::Fill(s) if matches!(s.as_str(), "*ZERO" | "*ZEROS") => {
+                Ok(Value::Small(Compact::ZERO))
+            }
             Expr::Fill(_) => Err("figurative constant requires a destination".into()),
             Expr::Address(k) => self.address(k),
             Expr::AsText(e) => Ok(Value::Text(self.eval(e)?.render())),
@@ -562,10 +565,10 @@ impl Machine<'_> {
                 } else {
                     start
                         .checked_add(functions::positive(self.eval(&args[2])?)?)
-                        .ok_or("substring bounds")?
+                        .ok_or(functions::SUBSTRING_BOUNDS)?
                 };
                 Ok(Value::image(
-                    t.get(start..end).ok_or("substring bounds")?.into(),
+                    t.get(start..end).ok_or(functions::SUBSTRING_BOUNDS)?.into(),
                 ))
             }
             Expr::Found(file) => Ok(Value::Flag(
@@ -748,7 +751,7 @@ impl Machine<'_> {
                 let [start, len, rhs] = parts.as_ref();
                 let pos = functions::positive(self.eval(start)?)? - 1;
                 let count = functions::positive(self.eval(len)?)?;
-                let end = pos.checked_add(count).ok_or("substring bounds")?;
+                let end = pos.checked_add(count).ok_or(functions::SUBSTRING_BOUNDS)?;
                 let mut replacement = self.eval(rhs)?.bytes()?;
                 let record = matches!(self.field(k)?.0, Kind::Record(_));
                 let mut text = if record {
@@ -757,7 +760,7 @@ impl Machine<'_> {
                     self.field(k)?.1.bytes()?
                 };
                 if end > text.len() {
-                    return Err("substring bounds".into());
+                    return Err(functions::SUBSTRING_BOUNDS.into());
                 }
                 replacement.resize(count, b' ');
                 text[pos..end].copy_from_slice(&replacement);
@@ -998,6 +1001,7 @@ impl Program {
                     | "division by zero"
                     | "decimal overflow"
                     | functions::INVALID_DATE
+                    | functions::SUBSTRING_BOUNDS
                     | "invalid decimal"
                     | "invalid packed sign"
                     | "invalid packed digit"

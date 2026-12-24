@@ -245,10 +245,7 @@ impl Tokens {
                 self.need(")")?;
                 Trim(Box::new(e), both)
             }
-            "*ZERO" | "*ZEROS" => {
-                self.get()?;
-                Lit(Value::Small(Compact::ZERO))
-            }
+            "*ZERO" | "*ZEROS" => Fill(self.get()?),
             "%ERROR" => {
                 self.get()?;
                 IoError
@@ -648,6 +645,10 @@ fn lex(line: &str) -> Res<Vec<String>> {
                                 | "DOU"
                                 | ";"
                                 | ":"
+                                | "+"
+                                | "-"
+                                | "*"
+                                | "/"
                                 | "AND"
                                 | "OR"
                                 | "<>"

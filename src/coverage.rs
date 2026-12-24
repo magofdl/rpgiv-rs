@@ -78,6 +78,9 @@ impl Machine<'_> {
         if error == functions::INVALID_DATE {
             *self.report.diagnostics.entry("RNX0112".into()).or_default() += 1;
         }
+        if error == functions::SUBSTRING_BOUNDS {
+            *self.report.diagnostics.entry("RNX0100".into()).or_default() += 1;
+        }
         self.hit(handler - 1, true);
         Some(handler)
     }

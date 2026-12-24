@@ -2052,3 +2052,26 @@ fn fixed_condition_requires_closure_after_all_continuations() {
             .is_empty()
     );
 }
+
+#[test]
+fn date_width_warning_is_nonblocking_for_fixed_and_free_test() {
+    for test in [
+        "     c     *YMD          test(de)                fecha",
+        "       TEST(DE) *YMD fecha;",
+    ] {
+        let src = format!(
+            "       ctl-opt dftactgrp(*no);\n       dcl-s fecha zoned(8:0) inz(20240229);\n{test}\n       *inlr = *on;"
+        );
+        let u = unit(&src);
+        assert!(u.findings.is_empty());
+        assert_eq!(u.warnings.len(), 1, "{test}");
+        let w = &u.warnings[0];
+        assert_eq!((w.ibm_message, w.severity, w.at.line), ("RNF5287", 10, 3));
+        assert!(
+            unit(&src.replace("8:0", "6:0").replace("20240229", "240229"))
+                .warnings
+                .is_empty()
+        );
+        assert!(unit(&src.replace("*YMD", "*ISO")).warnings.is_empty());
+    }
+}

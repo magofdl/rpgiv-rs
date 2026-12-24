@@ -863,8 +863,10 @@ pub(super) fn build(e: &Expanded) -> Model {
                     continue;
                 };
                 let op = op.text.clone();
-                // Drop the extender. It carries no variable.
-                toks.truncate(1);
+                // TEST(D) needs the date extender for the width diagnostic.
+                if op != "TEST" {
+                    toks.truncate(1);
+                }
                 if EXTENDED.contains(&op.as_str()) {
                     toks.extend(lex(card, 36, 80, at));
                     extended = Some(toks);

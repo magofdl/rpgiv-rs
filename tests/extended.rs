@@ -207,3 +207,29 @@ dsply edad;
     }
     assert!(parse("**free\ndsply %diff(%date():%date():*hours);").is_err());
 }
+
+#[test]
+fn synthetic_character_defaults_and_truncation() {
+    let r = run("dcl-s code char(12); dcl-s src char(11) inz('ABCDEFGHIJK');
+dcl-s dest char(10); dcl-s n zoned(8:0); dcl-s pair char(2) inz(*zero);
+code=*zeros; dsply code; dest=src; dsply dest; dsply n;
+dsply pair; n=*zeros; dsply n + *zero;");
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["000000000000", "ABCDEFGHIJ", "0", "00", "0"]);
+}
+
+#[test]
+fn short_substring_raises_a_monitorable_error() {
+    let r = run("dcl-s code char(3) inz('old');
+monitor; code=%subst(%trim('abc '):1:15); dsply 'unexpected';
+on-error; dsply code; endmon; dsply %subst('abc':1:3);");
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["old", "abc"]);
+    assert_eq!(r.diagnostics["RNX0100"], 1);
+    assert!(
+        run("dsply %subst('abc':1:15);")
+            .error
+            .unwrap()
+            .contains("RNX0100")
+    );
+}

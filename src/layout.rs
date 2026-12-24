@@ -43,6 +43,8 @@ impl Machine<'_> {
             return self.eval(e);
         };
         match (t, s.as_str()) {
+            (Kind::Char(w), "*ZERO" | "*ZEROS") => Ok(Value::Text("0".repeat(*w))),
+            (_, "*ZERO" | "*ZEROS") => self.eval(e),
             (Kind::Int3, "*HIVAL") => decimal("127"),
             (Kind::Int3, "*LOVAL") => decimal("-128"),
             (Kind::Decimal(p, 0) | Kind::Packed(p, 0), "*HIVAL" | "*LOVAL") => {

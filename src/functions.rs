@@ -10,6 +10,7 @@ pub(super) fn positive(v: Value) -> Res<usize> {
     }
     Err("expected positive integer".into())
 }
+pub(super) const SUBSTRING_BOUNDS: &str = "RNX0100: substring bounds";
 pub(super) const INVALID_DATE: &str = "RNX0112: invalid ISO date";
 pub(super) fn numeric_iso(v: Value) -> Res<Value> {
     let Value::Num(n) = v.promote() else {
