@@ -466,6 +466,13 @@ fn conflicting_external_widths_are_checked_at_the_actual_call_sites() {
                 .collect::<Vec<_>>()
         };
         assert_eq!(lines(&u), [9, 13]);
+        assert_eq!(
+            u.warnings
+                .iter()
+                .map(|w| (w.ibm_message, w.at.line))
+                .collect::<Vec<_>>(),
+            [("RNF5277", 13)]
+        );
         let checks = &u.key_trace.checks;
         assert_eq!(checks.len(), 3);
         assert_eq!(checks[1].target, "RENAMED");
@@ -503,4 +510,83 @@ fn trace_distinguishes_a_parenthesized_key_from_unknown_operands_and_targets() {
             .count(),
         1
     );
+}
+
+#[test]
+fn repeated_fixed_list_uses_keep_individual_lock_warnings() {
+    use rpgiv_rs::check::Occurrence;
+    let src = format!(
+        "{FILE}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n       chain(n) keys stock;\n       reade keys stock;",
+        c("KEYS", "KLIST", "", ""),
+        c("", "KFLD", "", "ARG"),
+        c("KEYS", "CHAIN(N)", "STOCK", ""),
+        c("KEYS", "CHAIN", "STOCK", ""),
+        c("KEYS", "READE(N)", "RF", ""),
+        c("KEYS", "READE", "RF", ""),
+        c("KEYS", "SETLL", "STOCK", "")
+    );
+    let u = scan(&src, 12);
+    assert_eq!(ids(&u), ["RNF7073"; 7]);
+    assert_eq!(
+        u.findings
+            .iter()
+            .map(|f| f.used_at.as_ref().unwrap().line)
+            .collect::<Vec<_>>(),
+        [4, 5, 6, 7, 8, 9, 10]
+    );
+    assert_eq!(
+        u.findings
+            .iter()
+            .filter(|f| matches!(f.occurrence, Occurrence::Repeated))
+            .count(),
+        5
+    );
+    assert_eq!(
+        u.warnings
+            .iter()
+            .map(|w| (w.at.line, w.ibm_message, w.severity))
+            .collect::<Vec<_>>(),
+        [(4, "RNF5277", 10), (6, "RNF5277", 10), (9, "RNF5277", 10)]
+    );
+    let good = scan(&src, 9);
+    assert!(good.findings.is_empty());
+    assert_eq!(good.warnings.len(), 3);
+    assert!(
+        scan(&src.replace("IF   E", "UF   E"), 9)
+            .warnings
+            .is_empty()
+    );
+}
+
+#[test]
+fn shared_input_name_has_one_conflict_and_one_consequence_per_short_file() {
+    use rpgiv_rs::check::Occurrence;
+    let mut cat = Catalog::default();
+    for (file, width) in [("LONGFILE", 12), ("SHORTONE", 9), ("SHORTTWO", 9)] {
+        cat.add_dds(file,&format!("     A          R R{file}\n     A            IDENT      {width:5}P 0\n     A          K IDENT")).unwrap();
+    }
+    let src = "**free
+dcl-f shortone keyed;
+dcl-f longfile keyed;
+dcl-f shorttwo keyed;
+chain(n) ident shortone;
+reade ident shorttwo;
+chain ident longfile;";
+    let u = check(
+        "shared.rpgle",
+        src,
+        &|_: &str, _: &str| None,
+        &cat,
+        &Options::default(),
+    );
+    assert_eq!(
+        ids(&u),
+        ["RNF7408", "RNF6033", "RNF7408", "RNF7078", "RNF7078"]
+    );
+    for i in [0, 2] {
+        assert!(matches!(u.findings[i].occurrence, Occurrence::Derived));
+        assert_eq!(u.findings[i].declared_at.as_ref().unwrap().line, 3);
+    }
+    assert_eq!(u.warnings.len(), 1);
+    assert_eq!(u.warnings[0].at.line, 5);
 }

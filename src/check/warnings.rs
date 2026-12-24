@@ -20,9 +20,49 @@ pub struct Warning {
     pub declared_at: Position,
 }
 
-pub(super) fn collect(e: &Expanded, model: &Model) -> Vec<Warning> {
+pub(super) fn collect(e: &Expanded, model: &Model, catalog: &super::Catalog) -> Vec<Warning> {
+    let mut formats = BTreeMap::new();
+    let fixed_input: std::collections::BTreeSet<_> = e
+        .lines
+        .iter()
+        .filter(|l| {
+            l.card == super::expand::Card::Spec('F')
+                && matches!(l.text.chars().nth(16), Some('I' | 'i'))
+                && l.text
+                    .chars()
+                    .skip(35)
+                    .take(7)
+                    .collect::<String>()
+                    .trim()
+                    .eq_ignore_ascii_case("DISK")
+        })
+        .map(|l| l.at)
+        .collect();
     let mut defs = BTreeMap::new();
     for d in &model.defs {
+        if d.kind == Type::File && !d.has("TEMPLATE") && !d.has("QUALIFIED") {
+            let source = match d.key("EXTDESC") {
+                None => Some(&d.name),
+                Some(key) => key
+                    .args
+                    .first()
+                    .filter(|t| t.kind == Kind::Text || d.fixed)
+                    .map(|t| &t.text),
+            };
+            if let Some(records) = source.and_then(|s| catalog.formats(s).ok()) {
+                for (format, _) in records {
+                    let visible = d
+                        .keys
+                        .iter()
+                        .find(|k| k.name == "RENAME" && k.args.len() >= 3 && k.args[0].is(&format))
+                        .map_or(format, |k| k.args[2].text.clone());
+                    formats
+                        .entry((d.scope, visible))
+                        .and_modify(|v| *v = None)
+                        .or_insert(Some(d));
+                }
+            }
+        }
         if d.kind != Type::Interface {
             defs.insert((d.scope, d.name.as_str()), d);
         }
@@ -77,7 +117,17 @@ pub(super) fn collect(e: &Expanded, model: &Model) -> Vec<Warning> {
             let Some(file) = file_operand(op, args) else {
                 continue;
             };
-            let Some(d) = lookup(calc.scope, &file.text).filter(|d| d.kind == Type::File) else {
+            let resolve = |scope| {
+                defs.get(&(scope, file.text.as_str()))
+                    .copied()
+                    .map(Some)
+                    .or_else(|| formats.get(&(scope, file.text.clone())).copied())
+            };
+            let Some(d) = resolve(calc.scope)
+                .or_else(|| resolve(None))
+                .flatten()
+                .filter(|d| d.kind == Type::File)
+            else {
                 continue;
             };
             let source = if let Some(key) = d.key("LIKEFILE") {
@@ -88,7 +138,12 @@ pub(super) fn collect(e: &Expanded, model: &Model) -> Vec<Warning> {
             } else {
                 d
             };
-            if !reads_without_update(source) || d.has("TEMPLATE") {
+            let input = if source.fixed {
+                fixed_input.contains(&source.tok.at)
+            } else {
+                reads_without_update(source)
+            };
+            if !input || d.has("TEMPLATE") {
                 continue;
             }
             out.push(Warning {

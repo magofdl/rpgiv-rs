@@ -863,8 +863,11 @@ pub(super) fn build(e: &Expanded) -> Model {
                     continue;
                 };
                 let op = op.text.clone();
-                // TEST(D) needs the date extender for the width diagnostic.
-                if op != "TEST" {
+                // Preserve extenders used by date and no-lock diagnostics.
+                if !matches!(
+                    op.as_str(),
+                    "TEST" | "CHAIN" | "READ" | "READP" | "READE" | "READPE"
+                ) {
                     toks.truncate(1);
                 }
                 if EXTENDED.contains(&op.as_str()) {

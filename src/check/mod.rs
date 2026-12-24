@@ -207,7 +207,7 @@ pub fn check_with_target(
         source: file.into(),
         sql: model.calcs.iter().any(|c| c.sql),
         findings,
-        warnings: warnings::collect(&expanded, &model),
+        warnings: warnings::collect(&expanded, &model, catalog),
         printers: printers::collect(&expanded, &model),
         sql_risks: sql_risks::collect(&expanded, &model),
         symbols: binding::collect(&model),
