@@ -34,7 +34,7 @@ Exit 0 = no errors and nothing incomplete, 1 = errors found, 2 = usage or read e
 3 = no errors, but some checks are incomplete, 4 = the trial failed.";
 const UNITS: [&str; 2] = ["rpgle", "sqlrpgle"];
 const COPIES: [&str; 6] = ["", ".rpgleinc", ".rpgle", ".sqlrpgle", ".inc", ".mbr"];
-/// Findings of one rule printed per unit before the summary refers to the JSON report.
+/// Console examples per rule and IBM message in one unit.
 const SHOWN: usize = 5;
 
 #[derive(Default)]
@@ -431,17 +431,19 @@ fn summary(units: &[Unit], report: &Value) {
                 at.file, at.line, at.column, g.reason
             );
         }
-        let mut groups: BTreeMap<&str, Vec<_>> = BTreeMap::new();
-        let mut order = vec![];
+        // A rule can predict several IBM messages. Preserve first appearance
+        // without letting frequent messages consume another code's examples.
+        let mut indices = BTreeMap::new();
+        let mut groups = Vec::new();
         for f in &unit.findings {
-            let group = groups.entry(f.rule).or_default();
-            if group.is_empty() {
-                order.push(f.rule);
-            }
-            group.push(f);
+            let index = *indices.entry((f.rule, f.ibm_message)).or_insert_with(|| {
+                groups.push(Vec::new());
+                groups.len() - 1
+            });
+            groups[index].push(f);
         }
-        for rule in order {
-            let group = &groups[rule];
+        for group in groups {
+            let rule = group[0].rule;
             for f in group.iter().take(SHOWN) {
                 println!(
                     "  ERROR {}:{}:{} [{rule}{}{}] {}",
@@ -474,8 +476,9 @@ fn summary(units: &[Unit], report: &Value) {
             }
             if group.len() > SHOWN {
                 println!(
-                    "  ... {} more {rule} errors in the JSON report",
-                    group.len() - SHOWN
+                    "  ... {} more {} errors in the JSON report",
+                    group.len() - SHOWN,
+                    group[0].ibm_message.unwrap_or(rule)
                 );
             }
             println!("    Action: {}", group[0].action);
@@ -569,10 +572,11 @@ fn summary(units: &[Unit], report: &Value) {
         || report["static_check"]["klist_mismatch_sites"] != 0
     {
         println!(
-            "Findings: {} primary, {} derived, {} repeated. KLIST mismatch sites: {}.",
+            "Findings: {} primary, {} derived, {} repeated. Distinct rule locations: {}. KLIST mismatch sites: {}.",
             counts["primary"],
             counts["derived"],
             counts["repeated"],
+            report["static_check"]["errors"]["locations"],
             report["static_check"]["klist_mismatch_sites"]
         );
     }

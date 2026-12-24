@@ -2467,3 +2467,74 @@ dcl-s localValue like(renamed);"
     }
     assert!(run(&left, &right, true).findings.is_empty());
 }
+
+#[test]
+fn large_mixed_report_keeps_later_codes_even_when_the_rule_is_shared() {
+    let tmp = Temp::new("mixed-codes");
+    let fields: Vec<_> = (0..101).map(|n| format!("FIELD{n}")).collect();
+    tmp.write(
+        "catalog/templates.json",
+        json!({"LEFTFILE":{"RL":fields},"RIGHTFILE":{"RR":fields}}).to_string(),
+    );
+    tmp.write(
+        "catalog/STOCK.pf",
+        "     A          R RF\n     A            ID             9P 0\n     A          K ID",
+    );
+    let mut source = String::from(
+        "       ctl-opt nomain;
+     FSTOCK     IF   E           K DISK
+       dcl-s base char(1);
+       dcl-s alias like(base);
+       dcl-s alias like(base);
+       dcl-ds a extname('LEFTFILE') template end-ds;
+       dcl-ds b extname('RIGHTFILE') template end-ds;
+       dcl-s searchid packed(12:0);
+       dcl-proc work export;
+     C     LISTA         KLIST
+     C                   KFLD                    SEARCHID
+",
+    );
+    source.push_str(&"       chain lista stock;\n".repeat(8));
+    source.push_str("       chain searchid stock;\n       setll missing stock;\n       end-proc;");
+    tmp.write("src/service.rpgle", source);
+    let dir = tmp.path("src");
+    let catalog = tmp.path("catalog");
+    let report = cli(&dir, &["--catalog", &catalog], 1);
+    let findings = report["units"][0]["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 112);
+    assert_eq!(
+        report["static_check"]["occurrences"],
+        json!({"primary":105,"derived":0,"repeated":7})
+    );
+    let out = Command::new(EXE)
+        .args(["check", &dir, "--catalog", &catalog])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(report["static_check"]["errors"]["locations"], 5);
+    assert!(text.contains("105 primary, 0 derived, 7 repeated. Distinct rule locations: 5."));
+    for (code, total) in [
+        ("RNF3316", 1),
+        ("RNF3804", 101),
+        ("RNF7073", 8),
+        ("RNF7078", 1),
+        ("RNF7030", 1),
+    ] {
+        assert_eq!(
+            findings.iter().filter(|f| f["ibm_message"] == code).count(),
+            total,
+            "{code}"
+        );
+        assert_eq!(
+            text.lines()
+                .filter(|line| line.starts_with("  ERROR ") && line.contains(code))
+                .count(),
+            total.min(5),
+            "{code}"
+        );
+        if total > 5 {
+            assert!(text.contains(&format!("{} more {code} errors", total - 5)));
+        }
+    }
+}
