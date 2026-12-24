@@ -501,14 +501,14 @@ fn trace_distinguishes_a_parenthesized_key_from_unknown_operands_and_targets() {
         .collect::<Vec<_>>();
     assert_eq!(
         statuses,
-        ["mismatch", "unknown_operand_type", "unknown_target"]
+        ["convertible", "unknown_operand_type", "unknown_target"]
     );
     assert_eq!(
         u.findings
             .iter()
             .filter(|f| f.ibm_message == Some("RNF7078"))
             .count(),
-        1
+        0
     );
 }
 
@@ -589,4 +589,160 @@ chain ident longfile;";
     }
     assert_eq!(u.warnings.len(), 1);
     assert_eq!(u.warnings[0].at.line, 5);
+}
+
+#[test]
+fn parenthesized_numeric_keys_allow_conversion_unless_strict() {
+    let src = format!(
+        "{FILE}\n{}\n     Pwork             B\n     Dwork             PI\n     D @arg                                LIKE(p12) CONST\n       setll (@arg) stock;\n       reade(n) (@arg) stock;\n       setll @arg stock;\n       reade(n) @arg stock;\n     Pwork             E",
+        d("P12", "12P 0", "")
+    );
+    let u = scan(&src, 9);
+    assert_eq!(
+        u.findings
+            .iter()
+            .filter(|f| f.ibm_message == Some("RNF7078"))
+            .map(|f| f.at.line)
+            .collect::<Vec<_>>(),
+        [8, 9],
+        "{:?}",
+        u.key_trace
+    );
+    for ctl in [
+        "       ctl-opt expropts(*strictkeys);",
+        "     H EXPROPTS(*STRICTKEYS)",
+    ] {
+        assert_eq!(ids(&scan(&format!("{ctl}\n{src}"), 9)), ["RNF7078"; 4]);
+    }
+}
+
+#[test]
+fn external_define_across_files_and_renamed_local_receiver() {
+    let mut cat = Catalog::default();
+    cat.add_dds(
+        "BASE",
+        "     A          R BASEREC\n     A            SOURCE        12P 0",
+    )
+    .unwrap();
+    for name in ["ONE", "TWO", "THREE"] {
+        cat.add_dds(name,&format!("     A          R R{name}\n     A            ID             9P 0\n     A          K ID")).unwrap();
+    }
+    let mut src = format!(
+        "     FBASE      IF   E             DISK\n     FONE       IF   E           K DISK\n     FTWO       IF   E           K DISK\n{}\n{}\n{}",
+        c("*LIKE", "DEFINE", "SOURCE", "@DERIVED"),
+        c("KEYS", "KLIST", "", ""),
+        c("", "KFLD", "", "@DERIVED")
+    );
+    for i in 0..26 {
+        src.push_str(&format!(
+            "\n{}",
+            c(
+                "KEYS",
+                ["CHAIN", "READE", "SETLL"][i % 3],
+                ["ONE", "TWO"][i % 2],
+                ""
+            )
+        ));
+    }
+    src.push_str("\n       dcl-proc work;\n       dcl-f three keyed rename(rthree:localrec);\n       dcl-ds row likerec(localrec:*input);\n       chain @derived localrec row;\n       end-proc;");
+    let run = |text: &str| {
+        check(
+            "keys.rpgle",
+            text,
+            &|_: &str, _: &str| None,
+            &cat,
+            &Options::default(),
+        )
+    };
+    let u = run(&src);
+    assert_eq!(ids(&u).iter().filter(|id| **id == "RNF7073").count(), 26);
+    assert_eq!(ids(&u).last(), Some(&"RNF7078"));
+    assert_eq!(u.key_trace.klist_mismatch_uses, 26);
+    assert_eq!(u.key_trace.checks.len(), 27);
+    assert!(
+        u.key_trace
+            .checks
+            .iter()
+            .all(|c| c.like_source.as_deref() == Some("SOURCE"))
+    );
+    assert!(
+        u.key_trace
+            .checks
+            .iter()
+            .all(|c| c.actual.as_deref() == Some("PACKED(12:0)"))
+    );
+}
+
+#[test]
+fn parenthesized_character_keys_use_each_procedures_parameter_type() {
+    let mut cat = Catalog::default();
+    cat.add_dds(
+        "T",
+        "     A          R RT\n     A            K             12A\n     A          K K",
+    )
+    .unwrap();
+    let source = "**free
+dcl-f T keyed usage(*input);
+dcl-proc first;
+dcl-pi *n;
+valor char(8) const;
+end-pi;
+setll (valor) T;
+end-proc;
+dcl-proc second;
+dcl-pi *n;
+valor char(8) const;
+end-pi;
+reade(n) (valor) T;
+end-proc;";
+    let run = |s: &str| {
+        check(
+            "probe.rpgle",
+            s,
+            &|_: &str, _: &str| None,
+            &cat,
+            &Options::default(),
+        )
+    };
+    let good = run(source);
+    assert!(good.findings.is_empty(), "{:?}", good.findings);
+    assert_eq!(good.warnings.len(), 1);
+    assert_eq!(good.warnings[0].ibm_message, "RNF5277");
+    assert_eq!(
+        ids(&run(&source.replace("(valor)", "valor"))),
+        ["RNF7078"; 2]
+    );
+    assert_eq!(
+        ids(&run(&source.replace("char(8)", "packed(8:0)"))),
+        ["RNF7078"; 2]
+    );
+    let strict = source.replace("**free", "**free\nctl-opt expropts(*strictkeys);");
+    assert!(run(&strict).findings.is_empty());
+    assert_eq!(
+        ids(&run(&strict.replace("char(8)", "char(15)"))),
+        ["RNF7078"; 2]
+    );
+}
+
+#[test]
+fn expression_list_checks_each_named_operand_in_key_order() {
+    let mut cat = Catalog::default();
+    cat.add_dds("STOCK","     A          R REC\n     A            ID             9P 0\n     A            REGION        12A\n     A          K ID\n     A          K REGION").unwrap();
+    let src = "**free
+dcl-f stock keyed;
+dcl-s number packed(12:0);
+dcl-s area char(8);
+chain (number:area) stock;
+chain (area:number) stock;";
+    let u = check(
+        "multi.rpgle",
+        src,
+        &|_: &str, _: &str| None,
+        &cat,
+        &Options::default(),
+    );
+    assert_eq!(ids(&u), ["RNF7078"; 2]);
+    assert!(u.findings.iter().all(|f| f.at.line == 6));
+    assert_eq!(u.key_trace.checks[1].key, "AREA");
+    assert_eq!(u.key_trace.checks[1].status, "convertible");
 }

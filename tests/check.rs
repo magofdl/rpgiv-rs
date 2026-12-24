@@ -2118,3 +2118,27 @@ fn fixed_positioned_date_uses_inclusive_width_and_explicit_decimals() {
             && w.message.contains("8 digits"))
     );
 }
+
+#[test]
+fn klist_report_preserves_all_bad_fields_and_counts_first_per_use() {
+    let tmp = Temp::new("compound-uses");
+    tmp.write("catalog/STOCK.pf","     A          R RF\n     A            ID             9P 0\n     A            PRICE          7P 0\n     A          K ID\n     A          K PRICE");
+    tmp.write(
+        "src/demo.rpgle",
+        "     FSTOCK     IF   E           K DISK
+     DSEARCHID         S             12P 0
+     DCOST             S             10P 0
+     C     LISTA         KLIST
+     C                   KFLD                    SEARCHID
+     C                   KFLD                    COST
+       chain lista stock;
+       setll lista stock;
+       reade(n) lista stock;
+       chain lista stock;",
+    );
+    let r = cli(&tmp.path("src"), &["--catalog", &tmp.path("catalog")], 1);
+    assert_eq!(r["units"][0]["findings"].as_array().unwrap().len(), 8);
+    assert_eq!(r["static_check"]["klist_mismatch_sites"], 4);
+    assert_eq!(r["static_check"]["klist_mismatch_uses"], 4);
+    assert_eq!(r["static_check"]["klist_additional_mismatches"], 4);
+}

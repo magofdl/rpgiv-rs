@@ -71,6 +71,7 @@ pub(super) struct Calc {
 }
 #[derive(Default)]
 pub(super) struct Model {
+    pub strict_keys: bool,
     pub defs: Vec<Def>,
     pub calcs: Vec<Calc>,
     pub procedures: Vec<(usize, String, bool)>,
@@ -553,7 +554,10 @@ impl Builder<'_> {
                 let name = toks.get(1).map_or("", |t| t.text.as_str()).to_owned();
                 self.end_proc(Some(&name), first.at);
             }
-            "CTL-OPT" => self.abandon(),
+            "CTL-OPT" => {
+                self.m.strict_keys |= strict_keys(&toks[1..]);
+                self.abandon();
+            }
             _ if !self.open.is_empty() => {
                 if matches!(op, "DCL-SUBF" | "DCL-PARM") {
                     toks.remove(0);
@@ -748,6 +752,12 @@ const EXTENDED: [&str; 18] = [
     "ON-EXIT",
 ];
 
+fn strict_keys(toks: &[Tok]) -> bool {
+    keys(Type::Field, toks)
+        .iter()
+        .any(|k| k.name == "EXPROPTS" && k.args.iter().any(|a| a.is("*STRICTKEYS")))
+}
+
 pub(super) fn build(e: &Expanded) -> Model {
     let mut b = Builder {
         e,
@@ -850,6 +860,7 @@ pub(super) fn build(e: &Expanded) -> Model {
             b.extended_calc(toks);
         }
         match spec {
+            'H' => b.m.strict_keys |= strict_keys(&lex(card, 7, 80, at)),
             'F' | 'D' | 'P' => {
                 let whole = columns(card, 7, 80);
                 if let Some(part) = whole.strip_suffix("...") {

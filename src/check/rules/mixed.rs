@@ -232,6 +232,18 @@ fn describe(ty: &Ty) -> String {
         _ => format!("{ty:?}"),
     }
 }
+// Parenthesized expressions are converted to the target key type. The
+// stricter option still allows shorter values that fit without truncation.
+fn convertible(actual: &Ty, expected: &Ty, strict: bool) -> bool {
+    match (actual, expected) {
+        (Ty::Char(n), Ty::Char(m)) => !strict || n <= m,
+        (Ty::Decimal(n, s) | Ty::Packed(n, s), Ty::Decimal(m, t) | Ty::Packed(m, t)) => {
+            !strict || (s <= t && n - s <= m - t)
+        }
+        _ => false,
+    }
+}
+
 impl Rules<'_> {
     pub(super) fn input_name(&self, d: &Def, format: &str, field: &str) -> (String, Option<Tok>) {
         let normal = prefixed(d, field);
@@ -335,11 +347,24 @@ impl Rules<'_> {
             }
         }
     }
-    fn check_key(&mut self, scope: Scope, op: &Tok, key: &Tok, file: &Tok) {
+    fn check_key(
+        &mut self,
+        scope: Scope,
+        op: &Tok,
+        key: &Tok,
+        file: &Tok,
+        expressions: Option<&[Tok]>,
+    ) {
         let site = self.position(op);
-        let list = get(&self.mixed.lists, scope, &key.text).cloned();
+        let list = expressions
+            .is_none()
+            .then(|| get(&self.mixed.lists, scope, &key.text).cloned())
+            .flatten();
         let keys = get(&self.mixed.keys, scope, &file.text).cloned();
-        let items = list.as_deref().unwrap_or_else(|| std::slice::from_ref(key));
+        let items = expressions
+            .or(list.as_deref())
+            .unwrap_or_else(|| std::slice::from_ref(key));
+        let mut mismatch_seen = false;
         let context = if list.is_some() {
             format!(
                 "{} via {} at {}:{}",
@@ -359,14 +384,35 @@ impl Rules<'_> {
                 (_, None) => "unknown_key_type",
                 (None, _) => "unknown_operand_type",
                 (Some((ty, _)), Some(want)) if ty.same_value_type(want) => "match",
+                (Some((ty, _)), Some(want))
+                    if expressions.is_some() && convertible(ty, want, self.m.strict_keys) =>
+                {
+                    "convertible"
+                }
                 _ => "mismatch",
             };
+            let first_klist_mismatch = list.is_some() && status == "mismatch" && !mismatch_seen;
+            if first_klist_mismatch {
+                self.mixed.trace.klist_mismatch_uses += 1;
+                mismatch_seen = true;
+            } else if list.is_some() && status == "mismatch" {
+                self.mixed.trace.klist_additional_mismatches += 1;
+            }
             if self.mixed.trace.checks.len() < 4096 {
+                let like_source = self.lookup(scope, &t.text).and_then(|n| n.like.clone());
                 self.mixed.trace.checks.push(crate::check::KeyCheck {
+                    first_klist_mismatch,
+                    like_source,
+                    parenthesized: expressions.is_some(),
+                    strict_keys: self.m.strict_keys,
                     operation: op.text.clone(),
                     at: site.clone(),
                     target: file.text.clone(),
-                    key: key.text.clone(),
+                    key: if expressions.is_some() {
+                        t.text.clone()
+                    } else {
+                        key.text.clone()
+                    },
                     component: list.as_ref().map(|_| t.text.clone()),
                     ordinal: i + 1,
                     actual: actual.map(|(ty, _)| describe(ty)),
@@ -450,15 +496,33 @@ impl Rules<'_> {
                     "CHAIN" | "SETLL" | "SETGT" | "READE" | "READPE" | "DELETE"
                 )
             }) {
-                let (key, file) = match operands(&c.toks) {
-                    [left, key, right, file, ..] if left.is("(") && right.is(")") => (key, file),
-                    [key, file, ..] => (key, file),
+                match operands(&c.toks) {
+                    [left, rest @ ..] if left.is("(") && !fixed => {
+                        let Some(end) = rest.iter().position(|t| t.is(")")) else {
+                            continue;
+                        };
+                        let Some(file) = rest.get(end + 1).filter(|t| t.kind == Kind::Word) else {
+                            continue;
+                        };
+                        // Only a list of plain names has statically known types here.
+                        let names: Option<Vec<_>> = rest[..end]
+                            .split(|t| t.is(":"))
+                            .map(|part| match part {
+                                [t] if t.kind == Kind::Word => Some(t.clone()),
+                                _ => None,
+                            })
+                            .collect();
+                        if let Some(names) = names
+                            && let Some(key) = names.first()
+                        {
+                            self.check_key(scope, op, key, file, Some(&names));
+                        }
+                    }
+                    [key, file, ..] if key.kind == Kind::Word && file.kind == Kind::Word => {
+                        self.check_key(scope, op, key, file, None)
+                    }
                     _ => continue,
-                };
-                if key.kind != Kind::Word || file.kind != Kind::Word {
-                    continue;
                 }
-                self.check_key(scope, op, key, file);
             }
         }
     }

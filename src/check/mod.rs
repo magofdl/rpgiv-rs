@@ -123,11 +123,17 @@ pub struct Target {
 }
 #[derive(Debug, Default, Serialize)]
 pub struct KeyTrace {
+    pub klist_mismatch_uses: usize,
+    pub klist_additional_mismatches: usize,
     pub checks: Vec<KeyCheck>,
     pub omitted: usize,
 }
 #[derive(Debug, Serialize)]
 pub struct KeyCheck {
+    pub first_klist_mismatch: bool,
+    pub like_source: Option<String>,
+    pub parenthesized: bool,
+    pub strict_keys: bool,
     pub operation: String,
     pub at: Position,
     pub target: String,

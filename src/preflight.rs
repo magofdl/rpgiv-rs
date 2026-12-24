@@ -631,6 +631,8 @@ pub fn execute(args: &[String]) -> Result<u8, String> {
             "units": units.len(),
             "occurrences":{"primary":counts[0],"derived":counts[1],"repeated":counts[2]},
             "klist_mismatch_sites":uses.len(),
+            "klist_mismatch_uses":units.iter().map(|u|u.key_trace.klist_mismatch_uses).sum::<usize>(),
+            "klist_additional_mismatches":units.iter().map(|u|u.key_trace.klist_additional_mismatches).sum::<usize>(),
             "errors": {"definite": definite, "conditional": conditional, "locations": locations},
             "warnings": units.iter().map(|u| u.warnings.len()).sum::<usize>(),
             "incomplete": incomplete,
