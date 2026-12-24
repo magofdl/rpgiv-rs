@@ -2425,3 +2425,45 @@ end-proc;";
     );
     assert!(u.findings.is_empty(), "{:?}", u.findings);
 }
+
+#[test]
+fn catalog_expansion_exposes_only_shared_names_not_renamed_by_extfld() {
+    let run = |left: &[&str], right: &[&str], qualified: bool| {
+        let catalog = json!({"LEFTFILE":{"RL":left},"RIGHTFILE":{"RR":right}});
+        let qualifier = if qualified { "qualified" } else { "" };
+        let src = format!(
+            "**free
+ctl-opt nomain;
+dcl-ds A extname('LEFTFILE') template;
+  renamed extfld('OTHER');
+end-ds;
+dcl-ds B extname('RIGHTFILE') {qualifier} template end-ds;
+dcl-s localValue like(renamed);"
+        );
+        unit_with(&src, &[], &catalog.to_string(), &Options::default())
+    };
+    let left = ["ID", "OTHER"];
+    let reduced = run(&left, &["VALOR"], false);
+    assert!(reduced.findings.is_empty() && reduced.incomplete.is_empty());
+
+    let expanded = run(&left, &["VALOR", "ID"], false);
+    assert_eq!(found(&expanded), [("external-subfield-collision", 6)]);
+    let conflict = &expanded.findings[0];
+    assert_eq!(conflict.ibm_message, Some("RNF3804"));
+    assert_eq!(conflict.declared_at.as_ref().unwrap().line, 3);
+    assert!(conflict.message.starts_with("ID "));
+    assert!(run(&left, &["VALOR", "ID"], true).findings.is_empty());
+
+    // OTHER occurs in both descriptions but is visible as RENAMED in A.
+    let left = ["ID", "OTHER", "STATUS"];
+    let right = ["VALOR", "ID", "STATUS", "OTHER"];
+    let two = run(&left, &right, false);
+    assert_eq!(two.findings.len(), 2);
+    for (finding, name) in two.findings.iter().zip(["ID", "STATUS"]) {
+        assert_eq!(finding.ibm_message, Some("RNF3804"));
+        assert!(finding.message.starts_with(&format!("{name} ")));
+        assert_eq!(finding.declared_at.as_ref().unwrap().line, 3);
+        assert_eq!(finding.at.line, 6);
+    }
+    assert!(run(&left, &right, true).findings.is_empty());
+}
