@@ -2781,3 +2781,145 @@ fn qualified_like_counts_declarations_and_respects_local_shadowing() {
     let u = unit(src);
     assert!(u.findings.is_empty() && gaps(&u).contains(&"qualified-like"));
 }
+
+#[test]
+fn like_result_after_external_subfield_is_a_conditional_conflict() {
+    let mut cat = Catalog::default();
+    for file in ["A", "B"] {
+        cat.add_dds(
+            file,
+            "     A          R REC\n     A            IMPORTE        9P 2",
+        )
+        .unwrap();
+    }
+    let run = |body: &str, tail: &str| {
+        let copy = format!("**free\ndcl-ds fuente extname('A') {body}");
+        check(
+            "main.rpgle",
+            &format!(
+                "**free\ndcl-ds base extname('B') qualified template end-ds;\n/copy fields\n{tail}"
+            ),
+            &|_: &str, _: &str| {
+                Some(Copy {
+                    file: "fields".into(),
+                    text: copy.clone(),
+                })
+            },
+            &cat,
+            &Options::default(),
+        )
+    };
+    let reverse = check(
+        "reverse.rpgle",
+        "**free\ndcl-ds base extname('B') qualified template end-ds;\ndcl-s importe like(base.importe) template;\ndcl-ds fuente extname('A') template end-ds;",
+        &|_: &str, _: &str| None,
+        &cat,
+        &Options::default(),
+    );
+    assert!(reverse.findings.is_empty());
+    let result = "dcl-s importe like(base.importe) template;";
+    let u = run("template end-ds;", result);
+    assert_eq!(found(&u), [("external-like-collision", 4)]);
+    let f = &u.findings[0];
+    assert_eq!(f.ibm_message, Some("RNF3316"));
+    assert_eq!(f.certainty, Certainty::Conditional);
+    assert_eq!(f.at.column, 7);
+    let prior = f.declared_at.as_ref().unwrap();
+    assert_eq!(
+        (prior.file.as_str(), prior.line, prior.included_from[0].line),
+        ("fields", 2, 3)
+    );
+    for body in [
+        "qualified template end-ds;",
+        "prefix(x_) template end-ds;",
+        "template;\nold extfld('IMPORTE');\nend-ds;",
+    ] {
+        let u = run(body, result);
+        assert!(u.findings.is_empty() && u.incomplete.is_empty(), "{u:?}");
+    }
+    for tail in [
+        "dcl-s other like(importe);",
+        "dcl-s other like(base.importe);",
+        "dcl-proc worker;\ndcl-s importe like(base.importe);\nend-proc;",
+    ] {
+        let u = run("template end-ds;", tail);
+        assert!(u.findings.is_empty(), "{u:?}");
+    }
+    let u = run(
+        "prefix(x_) template end-ds;",
+        "dcl-s x_importe like(base.importe);",
+    );
+    assert_eq!(found(&u), [("external-like-collision", 4)]);
+    let u = run("template end-ds;", &format!("{result}\n{result}"));
+    assert_eq!(
+        found(&u),
+        [("external-like-collision", 4), ("duplicate-declaration", 5)]
+    );
+    assert_eq!(u.findings[1].certainty, Certainty::Definite);
+}
+
+#[test]
+fn identical_external_fields_collide_by_visible_name_not_position_or_file_input() {
+    let dds = |rec: &str, count: usize, unique: bool| {
+        let mut text = format!("     A          R {rec}\n");
+        for n in 1..=count {
+            let prefix = if unique && n == 5 { 'Z' } else { 'F' };
+            text.push_str(&format!("     A            {prefix}{n:05}         9P 2\n"));
+        }
+        text
+    };
+    let mut cat = Catalog::default();
+    cat.add_dds("FIRST", &dds("RONE", 56, false)).unwrap();
+    cat.add_dds("SECOND", &dds("RTWO", 7, true)).unwrap();
+    cat.add_dds("THIRD", &dds("RTHREE", 56, false)).unwrap();
+    let run = |body: &str| {
+        check(
+            "test.rpgle",
+            &format!("**free\ndcl-ds x extname('FIRST') template end-ds;\n{body}"),
+            &|_: &str, _: &str| None,
+            &cat,
+            &Options::default(),
+        )
+    };
+    let partial = run("dcl-ds y extname('SECOND') template end-ds;\ndcl-s v like(z00005);");
+    let names = |u: &Unit| {
+        u.findings
+            .iter()
+            .map(|f| {
+                assert_eq!(f.rule, "external-subfield-collision");
+                assert_eq!(f.ibm_message, Some("RNF3804"));
+                assert_eq!(f.certainty, Certainty::Conditional);
+                assert_eq!(f.message.matches("PACKED(9:2)").count(), 2, "{}", f.message);
+                assert_eq!(f.declared_at.as_ref().unwrap().line, 2);
+                f.message.split_whitespace().next().unwrap().to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names(&partial),
+        ["F00001", "F00002", "F00003", "F00004", "F00006", "F00007"]
+    );
+    let renamed = run(
+        "dcl-ds y extname('SECOND') template;\nnewname extfld('F00003');\nend-ds;\ndcl-s v like(newname);\ndcl-s w like(f00003);",
+    );
+    assert_eq!(
+        names(&renamed),
+        ["F00001", "F00002", "F00004", "F00006", "F00007"]
+    );
+    assert_eq!(
+        names(&run("dcl-ds y extname('THIRD') template end-ds;")),
+        (1..=56).map(|i| format!("F{i:05}")).collect::<Vec<_>>()
+    );
+    let qualified = run(
+        "dcl-ds y extname('SECOND') qualified template end-ds;\ndcl-s v like(y.f00001);\ndcl-s w like(f00001);",
+    );
+    assert!(qualified.findings.is_empty() && qualified.incomplete.is_empty());
+    let files = check(
+        "test.rpgle",
+        "**free\ndcl-f first;\ndcl-f third;\ndcl-s v like(f00001);",
+        &|_: &str, _: &str| None,
+        &cat,
+        &Options::default(),
+    );
+    assert!(files.findings.is_empty(), "{files:?}");
+}

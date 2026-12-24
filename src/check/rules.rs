@@ -21,6 +21,7 @@ struct Name {
     seen: Vec<(usize, usize)>,
 }
 type Names = Map<String, Name>;
+type ExternalOwners<'a> = Map<(Option<usize>, String), ((usize, usize), &'a Tok, String)>;
 
 /// Resolve globals first. A procedure can inherit a global result, but its
 /// declarations must never change the scope of a global LIKE operand.
@@ -175,7 +176,6 @@ pub(super) fn run(
     for def in &m.defs {
         r.declare(def);
     }
-    r.declaration_conflicts();
     // File fields are compared with template subfields, which may come from EXTNAME.
     r.prototype_collisions();
     r.structures();
@@ -903,7 +903,7 @@ impl<'a> Rules<'a> {
 
     // Data structures and references --------------------------------------------------
 
-    fn declaration_conflicts(&mut self) {
+    fn declaration_conflicts(&mut self, external: &ExternalOwners) {
         let mut explicit = Map::new();
         let mut likes = Map::new();
         for owner in &self.m.defs {
@@ -930,6 +930,32 @@ impl<'a> Rules<'a> {
                     explicit.entry(key).or_insert(&def.tok);
                 }
                 let Some(first) = prior_like.or(prior) else {
+                    // A matching result is a possible conflict. The imported
+                    // field is not itself evidence of a prior LIKE declaration.
+                    if is_like
+                        && standalone
+                        && let Some((_, first, origin)) =
+                            external.get(&(owner.scope, def.name.clone()))
+                    {
+                        let earlier = self.position(first);
+                        let current = self.position(&def.tok);
+                        if earlier
+                            .expansion_order()
+                            .cmp(current.expansion_order())
+                            .is_lt()
+                        {
+                            self.report(
+                                "external-like-collision",
+                                Some("RNF3316"),
+                                Certainty::Conditional,
+                                &def.tok,
+                                format!("The LIKE result {} shares a name with an earlier unqualified subfield of {origin}.",def.name),
+                                "Verify the first binding in the compiler listing. Check QUALIFIED, PREFIX and EXTFLD before renaming the result.".into(),
+                                None,
+                            );
+                            self.findings.last_mut().unwrap().declared_at = Some(earlier);
+                        }
+                    }
                     continue;
                 };
                 let (code, message) = if prior_like.is_some() {
@@ -1178,6 +1204,7 @@ impl<'a> Rules<'a> {
             }
             self.structures_by_decl.insert(def.tok.at, members);
         }
+        self.declaration_conflicts(&owners);
     }
     fn references(&mut self) {
         let m = self.m;
