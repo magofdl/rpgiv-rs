@@ -52,7 +52,16 @@ fn resolve_likes(names: &mut Names, globals: Option<&Names>) {
     }
 }
 
+#[derive(Default)]
+struct Members {
+    visible: Set<String>,
+    ignored: Set<String>,
+    complete: bool,
+    external: bool,
+}
+
 struct Rules<'a> {
+    structures_by_decl: Map<(usize, usize), Members>,
     mixed: mixed::Mixed,
     e: &'a Expanded,
     m: &'a Model,
@@ -79,6 +88,7 @@ pub(super) fn run(
     target: &super::Target,
 ) -> (Vec<Finding>, Vec<Gap>, super::KeyTrace) {
     let mut r = Rules {
+        structures_by_decl: Map::new(),
         mixed: mixed::Mixed::new(e, m),
         e,
         m,
@@ -994,8 +1004,24 @@ impl<'a> Rules<'a> {
         let mut owners = Map::new();
         for def in m.defs.iter().filter(|d| d.kind == Type::Ds) {
             if !(def.has("EXTNAME") || def.has("EXT") || def.external) {
+                if def.has("QUALIFIED") && !def.has("LIKEDS") && !def.has("LIKEREC") {
+                    self.structures_by_decl.insert(
+                        def.tok.at,
+                        Members {
+                            visible: def.members.iter().map(|m| m.name.clone()).collect(),
+                            complete: self.e.missing.is_empty(),
+                            ..Members::default()
+                        },
+                    );
+                }
                 continue;
             }
+            let mut members = Members {
+                external: true,
+                ..Members::default()
+            };
+            self.structures_by_decl
+                .insert(def.tok.at, Members::default());
             let Some((file, format)) = self.external(def, "EXTNAME") else {
                 continue;
             };
@@ -1053,6 +1079,7 @@ impl<'a> Rules<'a> {
                 ));
                 continue;
             }
+            members.complete = self.e.missing.is_empty();
             let mut renamed = Map::new();
             for member in &def.members {
                 let Some(arg) = member.key("EXTFLD").and_then(|k| k.args.first()) else {
@@ -1060,6 +1087,7 @@ impl<'a> Rules<'a> {
                 };
                 let external = arg.text.to_uppercase();
                 if !fields.iter().any(|f| alias(f).unwrap_or(f) == &external) {
+                    members.complete = false;
                     self.gaps.push(Gap::new(
                         "external-rename",
                         format!("Cannot resolve EXTFLD({external}) in {file}/{record}."),
@@ -1088,6 +1116,7 @@ impl<'a> Rules<'a> {
                 } else {
                     let name = prefixed(def, external, alternate.is_some());
                     if invalid_external_name(&name) {
+                        members.ignored.insert(name.clone());
                         let ds = &def.name;
                         let literal = external.replace("'", "''");
                         self.report(
@@ -1115,6 +1144,7 @@ impl<'a> Rules<'a> {
                     }
                     (name, &def.tok)
                 };
+                members.visible.insert(name.clone());
                 if qualified(def) {
                     continue;
                 }
@@ -1146,6 +1176,7 @@ impl<'a> Rules<'a> {
                     self.mixed.structure_field(def.scope, name, ty, tok);
                 }
             }
+            self.structures_by_decl.insert(def.tok.at, members);
         }
     }
     fn references(&mut self) {
@@ -1189,6 +1220,53 @@ impl<'a> Rules<'a> {
         self.global.get(base)
     }
 
+    fn qualified_like(&mut self, def: &Def, scope: Option<usize>, base: &Tok, field: &Tok) {
+        let Some(owner) = self.lookup(scope, &base.text) else {
+            return;
+        };
+        let [at] = owner.seen.as_slice() else { return };
+        let at = *at;
+        let Some(members) = self.structures_by_decl.get(&at) else {
+            return;
+        };
+        if members.visible.contains(&field.text) {
+            return;
+        }
+        let path = format!("{}.{}", base.text, field.text);
+        if !members.complete {
+            self.gaps.push(Gap::new(
+                "qualified-like",
+                format!("Cannot verify LIKE({path}) with an incomplete structure description."),
+                "Supply the missing copies, record format, fields and rename metadata.",
+                vec![path],
+                Some(self.position(field)),
+            ));
+            return;
+        }
+        let ignored = members.ignored.contains(&field.text);
+        let reason = if ignored {
+            "was ignored because its imported name is invalid"
+        } else {
+            "is absent from the supplied structure"
+        };
+        self.report("qualified-like",Some("RNF7030"),
+            if members.external {Certainty::Conditional} else {Certainty::Definite},field,
+            format!("LIKE({path}) cannot resolve its subfield. {} {reason}.",field.text),
+            "Check this structure's format, PREFIX and EXTFLD names before changing dependent declarations.".into(), Some(at));
+        if ignored {
+            self.findings.last_mut().unwrap().occurrence = Occurrence::Derived;
+        }
+        // Keep the qualified dependency intact for downstream SQL host checks.
+        let names = match scope {
+            Some(id) => self.local.get_mut(&id),
+            None => Some(&mut self.global),
+        };
+        if let Some(entry) = names.and_then(|n| n.get_mut(&def.name))
+            && entry.seen.as_slice() == [def.tok.at]
+        {
+            entry.like = Some(path);
+        }
+    }
     fn definition(&mut self, def: &Def, scope: Option<usize>, siblings: &[Def]) {
         for key in &def.keys {
             self.check_digits(&key.args);
@@ -1239,6 +1317,13 @@ impl<'a> Rules<'a> {
                     if !known {
                         // Only DDS fields can hide behind a missing description, never a DS name.
                         self.undefined(&key.name, &target.clone(), key.name == "LIKE");
+                    } else if key.name == "LIKE"
+                        && let [base, dot, field] = key.args.as_slice()
+                        && dot.is(".")
+                        && field.kind == Kind::Word
+                        && !siblings.iter().any(|d| d.name == base.text)
+                    {
+                        self.qualified_like(def, scope, base, field);
                     }
                 }
                 "LIKEREC" => {
@@ -1576,6 +1661,7 @@ impl<'a> Rules<'a> {
                     Some(at),
                 );
             } else if let Some(dependency) = &name.missing_like {
+                let qualified_root = dependency.contains('.');
                 self.report(
                     "sql-host-like",
                     Some("SQL0312"),
@@ -1585,6 +1671,9 @@ impl<'a> Rules<'a> {
                     "Supply the defining copy or external description and verify that the SQL precompiler sees the declaration.".into(),
                     name.seen.first().copied(),
                 );
+                if qualified_root {
+                    self.findings.last_mut().unwrap().occurrence = Occurrence::Derived;
+                }
             }
         }
         if !blocked {

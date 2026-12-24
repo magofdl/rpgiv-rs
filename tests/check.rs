@@ -2698,3 +2698,86 @@ fn missing_alias_metadata_and_national_names_are_uncertain() {
         assert!(u.findings.is_empty());
     }
 }
+
+#[test]
+fn qualified_like_resolves_only_the_selected_structure() {
+    let run = |fields: &str, before: &str, body: &str| {
+        unit_with(
+            &format!(
+                "**free\n{before}\ndcl-ds t extname('TESTPF') qualified template {body}\ndcl-s p like(t.p) template;"
+            ),
+            &[],
+            &format!(r#"{{"TESTPF":{{"REC":[{fields}]}}}}"#),
+            &Options::default(),
+        )
+    };
+    for before in ["", "dcl-ds other qualified;\np char(1);\nend-ds;"] {
+        let u = run("\"OTHER\"", before, "end-ds;");
+        assert_eq!(u.findings.len(), 1, "{before} {:?}", u.findings);
+        let f = &u.findings[0];
+        assert_eq!(f.ibm_message, Some("RNF7030"));
+        assert!(f.message.contains("T.P"));
+        assert_eq!(f.declared_at.as_ref().unwrap().line + 1, f.at.line);
+        assert_eq!(f.occurrence, rpgiv_rs::check::Occurrence::Primary);
+    }
+    for (fields, body) in [
+        ("\"P\"", "end-ds;"),
+        ("\"XP\"", "prefix('':1) end-ds;"),
+        ("\"A.B\"", ";\np extfld('A.B');\nend-ds;"),
+    ] {
+        let u = run(fields, "", body);
+        assert!(u.findings.is_empty() && u.incomplete.is_empty(), "{u:?}");
+    }
+    let u = run("", "", "end-ds;");
+    assert!(u.findings.is_empty() && gaps(&u).contains(&"qualified-like"));
+    let u = run("\"P\"", "", "prefix(X_) end-ds;");
+    assert_eq!(found(&u), [("qualified-like", 4)]);
+}
+
+#[test]
+fn qualified_like_ignored_member_and_sql_are_derived() {
+    let u = unit_with(
+        "**free\ndcl-ds t extname('TESTPF') qualified template end-ds;\ndcl-s a like(t._bad);\ndcl-s b like(a);\nexec sql values 1 into :b;",
+        &[],
+        r#"{"TESTPF":{"REC":["_BAD"]}}"#,
+        &Options::default(),
+    );
+    assert_eq!(
+        found(&u),
+        [
+            ("invalid-external-subfield", 2),
+            ("qualified-like", 3),
+            ("sql-host-like", 5)
+        ]
+    );
+    assert!(
+        u.findings[1..]
+            .iter()
+            .all(|f| f.occurrence == rpgiv_rs::check::Occurrence::Derived)
+    );
+    assert!(u.findings[2].message.contains("T._BAD"));
+}
+
+#[test]
+fn qualified_like_counts_declarations_and_respects_local_shadowing() {
+    let u = unit(
+        "**free\ndcl-s p char(2);\ndcl-ds t qualified template;\np char(2);\nend-ds;\ndcl-s valid like(t.p);\ndcl-proc test;\ndcl-ds t qualified template;\nother char(1);\nend-ds;\ndcl-s a like(t.p);\nend-proc;",
+    );
+    assert_eq!(found(&u), [("qualified-like", 11)]);
+    assert_eq!(u.findings[0].declared_at.as_ref().unwrap().line, 8);
+    let src = "**free\ndcl-ds t extname('TESTPF') qualified template end-ds;\ndcl-s p like(t.p) template;\ndcl-s q like(t.q) template;\ndcl-s r like(t.r) template;\ndcl-s s like(t.s) template;";
+    let u = unit_with(
+        src,
+        &[],
+        r#"{"TESTPF":{"REC":["OTHER"]}}"#,
+        &Options::default(),
+    );
+    assert_eq!(u.findings.len(), 4);
+    assert!(
+        u.findings
+            .iter()
+            .all(|f| f.ibm_message == Some("RNF7030") && f.certainty == Certainty::Conditional)
+    );
+    let u = unit(src);
+    assert!(u.findings.is_empty() && gaps(&u).contains(&"qualified-like"));
+}

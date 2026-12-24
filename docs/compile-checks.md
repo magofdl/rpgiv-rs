@@ -33,6 +33,12 @@ Two unqualified externally described data structures in the same scope can expos
 
 Use QUALIFIED, a distinct PREFIX or an explicit EXTFLD rename. An explicit rename takes precedence over PREFIX. See the [IBM ILE RPG Reference on external data structures](https://www.ibm.com/docs/it/ssw_ibm_i_76/pdf/sc092508.pdf#page=252). The checker handles simple external names and limits *KEY extraction to listed keys. Missing descriptions, unavailable key metadata and unresolved rename targets leave incomplete checks. EXTFIELD is not treated as an alias for EXTFLD. A reduced catalog can hide collisions when it omits fields. A clean local report cannot establish catalog completeness or predict subsequent compiler diagnostics.
 
+### Qualified LIKE dependencies
+
+For a simple `LIKE(T.P)`, the checker looks up the visible declaration of `T` and checks its own members after renaming. A global `P`, another structure's field and the field being declared cannot satisfy this lookup. This covers directly declared QUALIFIED structures and EXTNAME formats. Nested paths, inherited LIKEDS layouts and indexed expressions are outside this check.
+
+A missing description, empty field list or unresolved rename leaves the lookup incomplete. A nonempty list is treated as the supplied inventory. If it omits a member, the checker reports a conditional RNF7030 per affected declaration and points to the structure. A partial export can therefore produce a false positive. Verify the format before editing RPG. If an invalid imported name already explains the failure, the LIKE finding is marked derived. SQL host dependencies through simple LIKE chains retain the qualified root. Counts describe source declarations and dependencies, not the number of messages in a compiler listing.
+
 ## Check the effective RPG compiler settings
 
 Use the settings from the RPG compiler listing. These examples assume the same local source tree and different native environments.
