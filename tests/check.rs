@@ -2371,3 +2371,57 @@ end-proc;");
     let u = run("dcl-ds a extname('LEFTFILE') qualified template end-ds;\ndcl-s v like(code);");
     assert_eq!(found(&u), [("undefined-reference", 4)]);
 }
+
+#[test]
+fn duplicate_like_reports_the_first_binding_across_copies_before_external_conflicts() {
+    let catalog = r#"{"TX":{"RX":["CODE"]},"TY":{"RY":["CODE"]}}"#;
+    for second in [
+        "**free\ndcl-s value like(base);",
+        "     C     *LIKE         DEFINE    BASE          VALUE",
+        "**free\ndcl-ds row;\nvalue like(base);\nend-ds;",
+    ] {
+        let src = "**free\nctl-opt nomain;\n/include defs\n/copy aexternal";
+        let copies = [
+            (
+                "defs",
+                "**free\ndcl-s base char(3);\ndcl-s value like(base);\n/copy zrepeat",
+            ),
+            ("zrepeat", second),
+            (
+                "aexternal",
+                "**free\ndcl-ds a extname('TX') template end-ds;\ndcl-ds b extname('TY') template end-ds;",
+            ),
+        ];
+        let u = unit_with(src, &copies, catalog, &Options::default());
+        assert_eq!(
+            u.findings.iter().map(|f| f.ibm_message).collect::<Vec<_>>(),
+            [Some("RNF3316"), Some("RNF3804")],
+            "{second}"
+        );
+        let f = &u.findings[0];
+        assert_eq!(f.at.file, "zrepeat");
+        assert_eq!(f.at.included_from.len(), 2);
+        let first = f.declared_at.as_ref().unwrap();
+        assert_eq!((first.file.as_str(), first.line), ("defs", 3));
+    }
+}
+#[test]
+fn like_operands_qualified_members_and_file_fields_are_not_redefinitions() {
+    let src = "**free
+dcl-f items keyed;
+dcl-s value like(code);
+dcl-s other like(code);
+dcl-ds row qualified;
+value like(code);
+end-ds;
+dcl-proc work;
+dcl-s value like(code);
+end-proc;";
+    let u = unit_with(
+        src,
+        &[],
+        r#"{"ITEMS":{"R":["CODE","VALUE"]}}"#,
+        &Options::default(),
+    );
+    assert!(u.findings.is_empty(), "{:?}", u.findings);
+}

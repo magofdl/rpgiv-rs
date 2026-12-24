@@ -160,32 +160,10 @@ pub(super) fn run(
             declared_at: None,
         });
     }
-    let mut explicit = Map::new();
     for def in &m.defs {
         r.declare(def);
-        // Exclude calculation results, implicit DDS fields, parameters and anonymous DS.
-        if !matches!(def.kind, Type::Field | Type::Ds | Type::Constant)
-            || (def.fixed && def.tok.column != 7)
-            || def.name.is_empty()
-            || def.name.starts_with('*')
-        {
-            continue;
-        }
-        let first = explicit.entry((def.scope, &def.name)).or_insert(&def.tok);
-        if first.at != def.tok.at || first.column != def.tok.column {
-            r.report(
-                "duplicate-declaration",
-                None,
-                Certainty::Definite,
-                &def.tok,
-                format!("{} is declared twice in this scope.", def.name),
-                "Compare both inclusion paths. Remove the duplicate or guard the shared copy."
-                    .into(),
-                None,
-            );
-            r.findings.last_mut().unwrap().declared_at = Some(r.position(first));
-        }
     }
+    r.declaration_conflicts();
     // File fields are compared with template subfields, which may come from EXTNAME.
     r.prototype_collisions();
     r.structures();
@@ -887,6 +865,64 @@ impl<'a> Rules<'a> {
     }
 
     // Data structures and references --------------------------------------------------
+
+    fn declaration_conflicts(&mut self) {
+        let mut explicit = Map::new();
+        let mut likes = Map::new();
+        for owner in &self.m.defs {
+            let visible =
+                owner.kind == Type::Interface || owner.kind == Type::Ds && !qualified(owner);
+            let fields = std::iter::once(owner).chain(owner.members.iter().filter(|_| visible));
+            for (index, def) in fields.enumerate() {
+                if def.name.is_empty() || def.name.starts_with('*') {
+                    continue;
+                }
+                let key = (owner.scope, &def.name);
+                // A fixed *LIKE DEFINE is modeled as a field with LIKE.
+                // Only the result binds a name, never the operand.
+                let is_like = def.kind == Type::Field && def.has("LIKE");
+                let standalone = index == 0
+                    && matches!(def.kind, Type::Field | Type::Ds | Type::Constant)
+                    && (!def.fixed || def.tok.column == 7);
+                let prior_like = likes.get(&key).copied().filter(|_| is_like);
+                let prior = explicit.get(&key).copied().filter(|_| standalone);
+                if is_like {
+                    likes.entry(key).or_insert(&def.tok);
+                }
+                if standalone {
+                    explicit.entry(key).or_insert(&def.tok);
+                }
+                let Some(first) = prior_like.or(prior) else {
+                    continue;
+                };
+                let (code, message) = if prior_like.is_some() {
+                    (
+                        Some("RNF3316"),
+                        format!(
+                            "{} already has a LIKE or *LIKE DEFINE declaration in this scope.",
+                            def.name
+                        ),
+                    )
+                } else {
+                    (
+                        None,
+                        format!("{} is declared twice in this scope.", def.name),
+                    )
+                };
+                self.report(
+                    "duplicate-declaration",
+                    code,
+                    Certainty::Definite,
+                    &def.tok,
+                    message,
+                    "Compare both inclusion paths. Remove the duplicate or guard the shared copy."
+                        .into(),
+                    None,
+                );
+                self.findings.last_mut().unwrap().declared_at = Some(self.position(first));
+            }
+        }
+    }
 
     fn prototype_collisions(&mut self) {
         let mut first = Map::new();

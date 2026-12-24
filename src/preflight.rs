@@ -432,10 +432,16 @@ fn summary(units: &[Unit], report: &Value) {
             );
         }
         let mut groups: BTreeMap<&str, Vec<_>> = BTreeMap::new();
+        let mut order = vec![];
         for f in &unit.findings {
-            groups.entry(f.rule).or_default().push(f);
+            let group = groups.entry(f.rule).or_default();
+            if group.is_empty() {
+                order.push(f.rule);
+            }
+            group.push(f);
         }
-        for (rule, group) in groups {
+        for rule in order {
+            let group = &groups[rule];
             for f in group.iter().take(SHOWN) {
                 println!(
                     "  ERROR {}:{}:{} [{rule}{}{}] {}",

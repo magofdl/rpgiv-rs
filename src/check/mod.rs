@@ -35,12 +35,12 @@ pub struct Position {
     pub included_from: Vec<Site>,
 }
 impl Position {
-    fn expansion_order(&self) -> impl Iterator<Item = usize> + '_ {
+    fn expansion_order(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
         self.included_from
             .iter()
             .rev()
-            .map(|site| site.line)
-            .chain([self.line, self.column])
+            .map(|site| (site.line, 0))
+            .chain([(self.line, self.column)])
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -219,7 +219,11 @@ pub fn check_with_target(
             declared_at: None,
         });
     }
-    findings.sort_by(|a, b| (&a.at, a.rule).cmp(&(&b.at, b.rule)));
+    findings.sort_by(|a, b| {
+        a.at.expansion_order()
+            .cmp(b.at.expansion_order())
+            .then(a.rule.cmp(b.rule))
+    });
     incomplete.extend(expanded.gaps());
     // Report missing inputs before dependent checks such as unresolved LIKE.
     incomplete.sort_by_cached_key(|gap| {
