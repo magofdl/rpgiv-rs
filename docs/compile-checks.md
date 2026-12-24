@@ -39,7 +39,9 @@ Use QUALIFIED, a distinct PREFIX or an explicit EXTFLD rename. An explicit renam
 
 For a simple `LIKE(T.P)`, the checker looks up the visible declaration of `T` and checks its own members after renaming. A global `P`, another structure's field and the field being declared cannot satisfy this lookup. This covers directly declared QUALIFIED structures and EXTNAME formats. Nested paths, inherited LIKEDS layouts and indexed expressions are outside this check.
 
-A missing description, empty field list or unresolved rename leaves the lookup incomplete. A nonempty list is treated as the supplied inventory. If it omits a member, the checker reports a conditional RNF7030 per affected declaration and points to the structure. A partial export can therefore produce a false positive. Verify the format before editing RPG. If an invalid imported name already explains the failure, the LIKE finding is marked derived. SQL host dependencies through simple LIKE chains retain the qualified root. Counts describe source declarations and dependencies, not the number of messages in a compiler listing.
+A missing description, empty field list or unresolved rename leaves the lookup incomplete. A nonempty list is treated as the supplied inventory. If it omits a member, the checker reports a conditional RNF7030 per affected declaration and points to the structure. A partial export can therefore produce a false positive. Verify the format before editing RPG. If an invalid imported name already explains the failure, the LIKE finding is marked derived. SQL host dependencies through simple LIKE chains retain the qualified root.
+
+When comparing reports, group RNF7030 messages by compilation unit and source statement. In one IBM i 7.5 listing, four declarations referencing missing qualified subfields produced twelve RNF7030 messages, three per declaration. For that pattern, `rpgiv check` reports one `qualified-like` finding per affected declaration in each unit, giving four locations to investigate. The native message count can vary. Compare the locations and missing names before comparing totals.
 
 ## Check the effective RPG compiler settings
 

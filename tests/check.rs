@@ -2772,7 +2772,15 @@ fn qualified_like_counts_declarations_and_respects_local_shadowing() {
         r#"{"TESTPF":{"REC":["OTHER"]}}"#,
         &Options::default(),
     );
-    assert_eq!(u.findings.len(), 4);
+    assert_eq!(
+        found(&u),
+        [
+            ("qualified-like", 3),
+            ("qualified-like", 4),
+            ("qualified-like", 5),
+            ("qualified-like", 6),
+        ]
+    );
     assert!(
         u.findings
             .iter()
@@ -2840,6 +2848,7 @@ fn like_result_after_external_subfield_is_a_conditional_conflict() {
     for tail in [
         "dcl-s other like(importe);",
         "dcl-s other like(base.importe);",
+        "dcl-ds view qualified;\nimporte like(base.importe);\nend-ds;",
         "dcl-proc worker;\ndcl-s importe like(base.importe);\nend-proc;",
     ] {
         let u = run("template end-ds;", tail);
