@@ -110,7 +110,9 @@ Supply the corresponding physical or logical DDS descriptions with `--catalog`. 
 | RNF7030 | Check KFLD and O field names, including the base name of ARR(1). |
 | RNF6033 and RNF7408 | Flag potentially incompatible declarations sharing a name after an external I rename. |
 
-A fixed `*LIKE DEFINE` makes the result name visible even before the card occurs. A free CHAIN in a procedure can use a global alias or key list. The checker follows simple LIKE chains after collecting declarations. See the [synthetic controls](../tests/mixed_checks.rs).
+Unqualified EXTNAME structures contribute scalar field types, including simple PREFIX and EXTFLD renames. Local or qualified files contribute access keys without exposing implicit fields. A fixed `*LIKE DEFINE` makes the result name visible even before the card occurs. A free CHAIN in a procedure can use a global alias or key list. The checker follows simple LIKE chains after collecting declarations. See the [synthetic controls](../tests/mixed_checks.rs).
+
+For repeated KLIST uses, RNF7073 points to the KFLD and identifies the operation site in the message. For conflicting I renames, the checker groups RNF6033 by shared name and reports RNF7408 separately at each incompatible input mapping with a link to its declaration. This grouping is a local diagnostic convention. A secondary message does not necessarily imply a separate source defect.
 
 Unknown widths are skipped. The checker does not validate array bounds, general expressions, join files, complex DDS references, or all input and output specifications. Findings for layout comparisons are conditional and do not reproduce native message counts. Check the compiler listing for the actual target. See IBM's [input overrides](https://www.ibm.com/docs/en/i/7.4.0?topic=files-using-input-specifications-modify-external-description), [output field names](https://www.ibm.com/docs/en/i/7.4.0?topic=files-using-output-specifications) and [TIME formats](https://www.ibm.com/docs/en/i/7.5.0?topic=codes-time-retrieve-time-date).
 

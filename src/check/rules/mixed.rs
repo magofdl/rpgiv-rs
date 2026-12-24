@@ -22,6 +22,7 @@ pub(super) struct Mixed {
     lists: Scoped<Vec<Tok>>,
     keys: Scoped<Vec<Option<Ty>>>,
     renamed: Set<String>,
+    reported_definitions: Set<String>,
     aliases: Map<(String, String), Tok>,
     outputs: Vec<Tok>,
     fixed: Set<(usize, usize)>,
@@ -154,6 +155,11 @@ impl Mixed {
     pub(super) fn is_list(&self, scope: Scope, name: &str) -> bool {
         get(&self.lists, scope, name).is_some()
     }
+    pub(super) fn structure_field(&mut self, scope: Scope, name: String, ty: &Ty, tok: &Tok) {
+        self.fields
+            .entry((scope, name))
+            .or_insert_with(|| (ty.clone(), tok.clone()));
+    }
     pub(super) fn file_keys(&mut self, d: &Def, format: &str, layout: &Layout) {
         let keys: Vec<_> = layout
             .keys
@@ -210,18 +216,27 @@ impl Rules<'_> {
                     describe(other)
                 );
                 let prior = prior.clone();
-                for (code, tok, related) in [("RNF6033", &prior, &t), ("RNF7408", &t, &prior)] {
+                // One shared definition can invalidate several input specifications.
+                if self.mixed.reported_definitions.insert(name.clone()) {
                     self.report(
                         "input-rename-conflict",
-                        Some(code),
+                        Some("RNF6033"),
                         Certainty::Conditional,
-                        tok,
-                        msg.clone(),
-                        "Check the I specification and both field definitions against the listing."
-                            .into(),
-                        Some(related.at),
+                        &prior,
+                        format!("The definition of {name} conflicts with an external input. {msg}"),
+                        "Compare the shared field with all of its external descriptions.".into(),
+                        Some(t.at),
                     );
                 }
+                self.report(
+                    "input-field-length",
+                    Some("RNF7408"),
+                    Certainty::Conditional,
+                    &t,
+                    format!("Input field conflicts with the shared definition. {msg}"),
+                    "Check this input mapping against the related declaration.".into(),
+                    Some(prior.at),
+                );
             }
         } else {
             self.mixed
@@ -345,8 +360,15 @@ impl Rules<'_> {
                         .zip(keys)
                         .filter_map(|(t, k)| Some((t.clone(), k.clone()?)))
                         .collect();
-                    for (t, ty) in pairs {
-                        self.compare(scope, &t, &ty, "RNF7073", &file.text);
+                    if !pairs.is_empty() {
+                        let site = self.position(op);
+                        let context = format!(
+                            "{} via {} at {}:{}",
+                            file.text, key.text, site.file, site.line
+                        );
+                        for (t, ty) in pairs {
+                            self.compare(scope, &t, &ty, "RNF7073", &context);
+                        }
                     }
                 } else if let Some(Some(ty)) = keys.first() {
                     self.compare(scope, key, &ty.clone(), "RNF7078", &file.text);

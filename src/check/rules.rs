@@ -540,12 +540,15 @@ impl<'a> Rules<'a> {
                 if listed("IGNORE") == Some(true) || listed("INCLUDE") == Some(false) {
                     continue;
                 }
-                // Local files require DS I/O and generate no implicit fields.
-                if def.scope.is_some() || template || def.has("QUALIFIED") {
+                if template {
                     continue;
                 }
                 let layout = self.catalog.layout(&file, &format, 0);
                 self.mixed.file_keys(def, &internal, &layout);
+                // Local and qualified files still have keys, but no implicit fields.
+                if def.scope.is_some() || def.has("QUALIFIED") {
+                    continue;
+                }
                 for field in fields {
                     let visible =
                         self.external_alias(def, &internal, &field, layout.fields.get(&field));
@@ -840,7 +843,7 @@ impl<'a> Rules<'a> {
                 Some(name) => formats.iter().find(|(f, _)| f == name),
                 None => formats.first(),
             };
-            let Some((_, fields)) = found else {
+            let Some((record, fields)) = found else {
                 self.report(
                     "record-format",
                     None,
@@ -858,16 +861,27 @@ impl<'a> Rules<'a> {
             if qualified(def) {
                 continue;
             }
-            // EXTFLD renames a field, so its external name is not declared.
-            let renamed: Set<String> = def
+            let layout = self.catalog.layout(&file, record, 0);
+            let renamed: Map<_, _> = def
                 .members
                 .iter()
-                .filter_map(|f| f.key("EXTFLD")?.args.first())
-                .map(|t| t.text.to_uppercase())
+                .filter_map(|f| {
+                    let name = f.key("EXTFLD")?.args.first()?.text.to_uppercase();
+                    Some((name, f))
+                })
                 .collect();
-            for field in fields.iter().filter(|f| !renamed.contains(*f)) {
-                let name = prefixed(def, field);
-                self.add(def.scope, &name, def.has("TEMPLATE"), def.tok.at);
+            for field in fields {
+                // Explicit subfields have already been declared. Only inherit the type.
+                let (name, tok) = if let Some(member) = renamed.get(field) {
+                    (member.name.clone(), &member.tok)
+                } else {
+                    let name = prefixed(def, field);
+                    self.add(def.scope, &name, def.has("TEMPLATE"), def.tok.at);
+                    (name, &def.tok)
+                };
+                if let Some(ty) = layout.fields.get(field) {
+                    self.mixed.structure_field(def.scope, name, ty, tok);
+                }
             }
         }
     }

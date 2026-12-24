@@ -215,3 +215,108 @@ fn mixed_unit_resolves_eighteen_key_fields_one_direct_key_and_five_outputs() {
     assert_eq!(ids(&bad).iter().filter(|m| **m == "RNF7073").count(), 18);
     assert_eq!(ids(&bad).iter().filter(|m| **m == "RNF7078").count(), 1);
 }
+
+fn external_keys(src: &str, width: usize) -> Unit {
+    let mut cat = Catalog::default();
+    cat.add_dds(
+        "CLIENTE",
+        "     A          R INPUTREC\n     A            CODIGO        12P 0",
+    )
+    .unwrap();
+    cat.add_dds("PEDIDOS",&format!("     A          R ORDREC\n     A            ID         {width:5}P 0\n     A          K ID")).unwrap();
+    check(
+        "demo.rpgle",
+        src,
+        &|_: &str, _: &str| None,
+        &cat,
+        &Options::default(),
+    )
+}
+const ORDERS: &str = "     FPEDIDOS   IF   E           K DISK";
+const INPUT: &str = "     D CLIENTE       E DS                  EXTNAME(CLIENTE) INZ";
+#[test]
+fn fixed_external_ds_supplies_simple_key_types_in_mixed_code() {
+    let src = format!(
+        "{ORDERS}\n{INPUT}\n       setll codigo pedidos;
+       reade(n) codigo pedidos;
+       reade(n) codigo pedidos;
+       setll codigo pedidos;
+       reade(n) codigo pedidos;
+{}",
+        c("CODIGO", "CHAIN(N)", "PEDIDOS", "")
+    );
+    let bad = external_keys(&src, 9);
+    assert_eq!(ids(&bad), ["RNF7078"; 6]);
+    assert_eq!(
+        bad.findings.iter().map(|f| f.at.line).collect::<Vec<_>>(),
+        [3, 4, 5, 6, 7, 8]
+    );
+    assert!(ids(&external_keys(&src, 12)).is_empty());
+    assert!(
+        ids(&external_keys(&src.replace(" INZ", " QUALIFIED INZ"), 9))
+            .iter()
+            .all(|id| *id != "RNF7078")
+    );
+}
+#[test]
+fn global_define_with_local_file_checks_keys_without_exposing_file_fields() {
+    let src = format!(
+        "{INPUT}\n{}\n       dcl-proc work;
+       dcl-f pedidos keyed;
+       dcl-ds row likerec(ordrec:*input);
+       chain alias pedidos row;
+       end-proc;",
+        c("*LIKE", "DEFINE", "CODIGO", "ALIAS")
+    );
+    assert_eq!(ids(&external_keys(&src, 9)), ["RNF7078"]);
+    assert!(ids(&external_keys(&src, 12)).is_empty());
+    assert_eq!(
+        ids(&external_keys(&src.replace("chain alias", "chain id"), 12)),
+        ["RNF7030"]
+    );
+}
+#[test]
+fn external_alias_supplies_klist_type_for_each_use() {
+    let src = format!(
+        "{ORDERS}\n{INPUT}\n{}\n{}\n{}\n       chain lista pedidos;\n       setll lista pedidos;",
+        c("LISTA", "KLIST", "", ""),
+        c("", "KFLD", "", "ALIAS"),
+        c("*LIKE", "DEFINE", "CODIGO", "ALIAS")
+    );
+    assert_eq!(ids(&external_keys(&src, 9)), ["RNF7073"; 2]);
+    assert!(ids(&external_keys(&src, 12)).is_empty());
+}
+
+#[test]
+fn one_shared_definition_can_conflict_with_several_input_sites() {
+    let src = format!(
+        "{FILE}\n{}\n     IRF\n     I              {:<28}SHARED\n     I              {:<28}SHARED",
+        d("SHARED", "4P 0", ""),
+        "CLAVE",
+        "ARG"
+    );
+    let u = scan(&src, 12);
+    assert_eq!(ids(&u), ["RNF6033", "RNF7408", "RNF7408"]);
+    assert_eq!(u.findings[0].at.line, 2);
+    for (i, f) in u.findings.iter().skip(1).enumerate() {
+        assert_eq!(f.at.line, 4 + i);
+        assert_eq!(f.declared_at.as_ref().unwrap().line, 2);
+    }
+}
+#[test]
+fn external_field_rename_and_prefix_preserve_key_attributes() {
+    for (definition, key) in [
+        (
+            "dcl-ds base extname('CLIENTE') prefix('X');\nend-ds;",
+            "xcodigo",
+        ),
+        (
+            "dcl-ds base extname('CLIENTE');\nrenamed extfld('CODIGO');\nend-ds;",
+            "renamed",
+        ),
+    ] {
+        let src = format!("**free\ndcl-f pedidos keyed;\n{definition}\nchain {key} pedidos;");
+        assert_eq!(ids(&external_keys(&src, 9)), ["RNF7078"]);
+        assert!(ids(&external_keys(&src, 12)).is_empty());
+    }
+}
