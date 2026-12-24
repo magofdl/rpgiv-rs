@@ -1365,12 +1365,33 @@ impl<'a> Rules<'a> {
         } else {
             "is absent from the supplied structure"
         };
-        self.report("qualified-like",Some("RNF7030"),
-            if members.external {Certainty::Conditional} else {Certainty::Definite},field,
-            format!("LIKE({path}) cannot resolve its subfield. {} {reason}.",field.text),
-            "Check this structure's format, PREFIX and EXTFLD names before changing dependent declarations.".into(), Some(at));
+        let based = def.kind == Type::Field
+            && def.has("BASED")
+            && self
+                .lookup(scope, &def.name)
+                .is_some_and(|n| n.seen.as_slice() == [def.tok.at]);
+        let action = "Check this structure's format, PREFIX and EXTFLD names before changing dependent declarations.";
+        self.report(
+            "qualified-like",
+            Some("RNF7030"),
+            if members.external {
+                Certainty::Conditional
+            } else {
+                Certainty::Definite
+            },
+            if based { base } else { field },
+            format!(
+                "LIKE({path}) cannot resolve its subfield. {} {reason}.",
+                field.text
+            ),
+            action.into(),
+            Some(at),
+        );
         if ignored {
             self.findings.last_mut().unwrap().occurrence = Occurrence::Derived;
+        }
+        if based {
+            self.broken_view(def, base, &path, action);
         }
         // Keep the qualified dependency intact for downstream SQL host checks.
         let names = match scope {
@@ -1509,14 +1530,18 @@ impl<'a> Rules<'a> {
             action.into(),
             None,
         );
+        self.broken_view(def, base, &base.text, action);
+    }
+
+    fn broken_view(&mut self, def: &Def, base: &Tok, path: &str, action: &str) {
         self.report(
             "based-like",
             Some("RNF7030"),
             Certainty::Conditional,
             &def.tok,
             format!(
-                "The based field {} has no resolved type because LIKE({}) failed.",
-                def.name, base.text
+                "The based field {} has no resolved type because LIKE({path}) failed.",
+                def.name
             ),
             action.into(),
             None,

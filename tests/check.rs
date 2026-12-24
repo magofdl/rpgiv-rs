@@ -3686,3 +3686,83 @@ fn based_like_copy_trace_and_repeated_if_operand_count_one_cascade() {
     assert_eq!(issues[2]["declared_at"]["included_from"][0]["line"], 3);
     assert_eq!(issues[2]["declared_at"]["file"], "views.rpgleinc");
 }
+
+#[test]
+fn based_like_native_qtemp_positions_and_visibility() {
+    use rpgiv_rs::check::{
+        ObjectType,
+        Occurrence::{Derived, Primary},
+        Target, check_with_object_type,
+    };
+    let run = |qualified: bool, look_width: Option<usize>, use_width: Option<usize>| {
+        let mut cat = Catalog::default();
+        for (file, width) in [("ZTLOOK", look_width), ("ZTUSE", use_width)] {
+            let mut dds = format!("     A          R {file}\n     A            STATUSX        1A");
+            if let Some(n) = width {
+                dds.push_str(&format!("\n     A            VALUEX     {n:>5}A"));
+            }
+            cat.add_dds(&format!("QTEMP/{file}"), &dds).unwrap();
+        }
+        let extra = if qualified {
+            "dcl-ds TypeData extname('QTEMP/ZTUSE') qualified template end-ds;\n"
+        } else {
+            ""
+        };
+        let operand = if qualified {
+            "TypeData.VALUEX"
+        } else {
+            "VALUEX"
+        };
+        let src = format!(
+            "**free
+ctl-opt nomain;
+dcl-ds Reference extname('QTEMP/ZTLOOK') template end-ds;
+{extra}dcl-s ps pointer;
+dcl-s pv pointer;
+dcl-s AliasS like(STATUSX) based(ps);
+dcl-s AliasV like({operand}) based(pv);
+dcl-proc review export;
+dcl-pi *n;
+end-pi;
+  if aliasS = 'J' or aliasV = 'J';
+    return;
+  endif;
+end-proc;"
+        );
+        check_with_object_type(
+            "views.rpgle",
+            &src,
+            &|_: &str, _: &str| None,
+            &cat,
+            &Options::default(),
+            &Target {
+                ccsid: Some(284),
+                ..Target::default()
+            },
+            Some(ObjectType::Module),
+        )
+    };
+    for qualified in [false, true] {
+        let u = run(qualified, None, (!qualified).then_some(1));
+        let line = if qualified { 8 } else { 7 };
+        assert!(u.incomplete.is_empty());
+        assert_eq!(
+            u.findings
+                .iter()
+                .map(|f| (f.ibm_message, f.at.line, f.at.column, f.occurrence))
+                .collect::<Vec<_>>(),
+            [
+                (Some("RNF7030"), line, 19, Primary),
+                (Some("RNF7030"), line, 7, Derived),
+                (Some("RNF7503"), line + 4, 22, Derived)
+            ]
+        );
+        assert_eq!(u.findings[1].declared_at.as_ref(), Some(&u.findings[0].at));
+        assert_eq!(u.findings[2].declared_at.as_ref(), Some(&u.findings[1].at));
+        assert!(u.findings[2].message.contains("ALIASV"));
+        for width in [1, 7] {
+            let u = run(qualified, (!qualified).then_some(width), Some(width));
+            assert!(u.findings.is_empty() && u.incomplete.is_empty(), "{u:?}");
+        }
+    }
+}

@@ -43,7 +43,7 @@ Use QUALIFIED, a distinct PREFIX or an explicit EXTFLD rename. An explicit renam
 
 For `dcl-s view like(code) based(ptr);` with no visible `code`, the checker reports a primary RNF7030 on `code` and a derived RNF7030 on `view`. An `IF` that uses this view can produce a derived RNF7503. Repeated uses of the same view within that condition count once. In JSON, follow `declared_at` from the IF to the view and then to the unresolved operand. Fix the missing base first.
 
-Catalog entries alone do not declare fields. If a QUALIFIED template named `shape` supplies the field, use `like(shape.code)`. A missing copy or external description leaves name resolution incomplete. Conversely, a catalog that incorrectly exposes the field can hide the problem. This prediction is limited to a direct, simple LIKE on a standalone BASED field and its IF consumers. Other unresolved references retain their existing diagnostics.
+Catalog entries alone do not declare fields. If a QUALIFIED template named `shape` supplies the field, use `like(shape.code)`. A missing copy or external description leaves name resolution incomplete. Conversely, a catalog that incorrectly exposes the field can hide the problem. For a standalone BASED field using `like(shape.code)`, the same chain applies when the supplied format lacks `code`. The primary position points to the beginning of `shape.code`. The derived positions identify the view and its use in the IF, even when another valid view appears first in the condition. The report lists the cause first and preserves each identifier’s starting column. Supplying the field in an unrelated format does not resolve the dependency. Other unresolved references retain their existing diagnostics.
 
 ### Qualified LIKE dependencies
 
