@@ -5,7 +5,8 @@ use super::*;
 pub(super) enum Family {
     Numeric, // scale unknown
     Whole,
-    ScaledOrFloat,
+    Scaled,
+    Floating,
     Character,
     Time,
     Date,
@@ -15,7 +16,7 @@ use Family::*;
 impl Family {
     fn base(self) -> Self {
         match self {
-            Whole | ScaledOrFloat => Numeric,
+            Whole | Scaled | Floating => Numeric,
             other => other,
         }
     }
@@ -31,13 +32,13 @@ pub(super) fn scalar_type(d: &Def) -> Option<Family> {
     d.positioned.as_ref().and_then(family).or_else(|| {
         d.keys.iter().find_map(|k| match k.name.as_str() {
             "INT" | "UNS" => Some(Whole),
-            "FLOAT" => Some(ScaledOrFloat),
+            "FLOAT" => Some(Floating),
             "PACKED" | "ZONED" => Some(match k.args.as_slice() {
                 [_] => Whole,
                 [_, colon, n] if colon.is(":") && n.kind == Kind::Number => {
                     match n.text.parse::<u32>() {
                         Ok(0) => Whole,
-                        Ok(_) => ScaledOrFloat,
+                        Ok(_) => Scaled,
                         Err(_) => Numeric,
                     }
                 }
@@ -63,7 +64,7 @@ pub(super) fn family(ty: &crate::Kind) -> Option<Family> {
     use crate::Kind as T;
     match ty {
         T::Packed(_, 0) | T::Decimal(_, 0) | T::Int | T::Int3 => Some(Whole),
-        T::Packed(..) | T::Decimal(..) => Some(ScaledOrFloat),
+        T::Packed(..) | T::Decimal(..) => Some(Scaled),
         T::Char(_) | T::VarChar(_) => Some(Character),
         _ => None,
     }
@@ -73,7 +74,7 @@ fn expression(tokens: &[Tok]) -> Option<Family> {
         [t] if t.kind == Kind::Number => Some(if t.text.bytes().all(|c| c.is_ascii_digit()) {
             Whole
         } else if t.text.contains('.') {
-            ScaledOrFloat
+            Scaled
         } else {
             Numeric
         }),
@@ -187,12 +188,20 @@ impl Rules<'_> {
             vec![label],Some(self.position(first))));
     }
     pub(super) fn div_operand(&mut self, scope: Option<usize>, arg: &[Tok], index: usize) {
-        match self.operand_family(scope,arg) {
-            Some(Whole)=>(),
-            Some(Numeric)|None=>self.unknown_operand("div-operand",arg,"%DIV (requires zero decimal positions)"),
-            Some(_)=>self.report("div-operand",None,Certainty::Conditional,&arg[0],
+        match self.operand_family(scope, arg) {
+            Some(Whole) => (),
+            Some(Numeric) | None => self.unknown_operand(
+                "div-operand", arg, "%DIV (requires zero decimal positions)",
+            ),
+            Some(ty) => self.report(
+                "div-operand",
+                (ty == Scaled).then_some("RNF0551"),
+                Certainty::Conditional,
+                &arg[0],
                 format!("Operand {} of %DIV requires a non-floating numeric value with zero decimal positions.",index+1),
-                "Verify the operand type and scale before choosing integer division.".into(),None)
+                "Verify the operand type and scale before choosing integer division.".into(),
+                None,
+            ),
         }
     }
     pub(super) fn subst_operand(&mut self, scope: Option<usize>, arg: &[Tok]) {

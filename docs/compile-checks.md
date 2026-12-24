@@ -89,9 +89,11 @@ The checker analyzes arguments in RPG calculations separately, including nested 
 
 * `subst-operand` predicts RNF0361 conditionally when the first [IBM %SUBST](https://www.ibm.com/docs/en/i/7.4.0?topic=functions-subst-get-substring) operand is numeric. This includes a substring on the left of an assignment.
 * `argument-type` compares a simple scalar argument or indexed array element against an explicit numeric or character CONST parameter without OPTIONS. A numeric element passed to VARCHAR CONST is a potential mismatch. The check does not validate sizes, all parameter options or general expressions.
-* `div-operand` checks both [IBM %DIV](https://www.ibm.com/docs/it/ssw_ibm_i_76/pdf/sc092508.pdf#page=703) operands for a numeric type with zero decimal positions. Floating-point operands are excluded.
+* `div-operand` checks both [IBM %DIV](https://www.ibm.com/docs/it/ssw_ibm_i_76/pdf/sc092508.pdf#page=703) operands for a numeric type with zero decimal positions. Scaled decimal operands trigger a conditional RNF0551. Floating-point operands are also invalid, but the checker does not predict a message number for them.
 
-For these checks, supply typed DDS. Unresolved argument types or missing division scale leave incomplete checks. The prototype and division findings have no predicted IBM message number pending isolated native confirmation.
+For these checks, supply typed DDS. Unresolved argument types or missing division scale leave incomplete checks. The reported IBM i listing identified RNF0361 and RNF0551 at severity 20. In the nested call above, a CHAR element satisfies the VARCHAR CONST type check. The RNF0551 finding belongs to the scaled operand of %DIV. The independent prototype check does not predict a message number.
+
+`check` inspects calculations in unreachable branches too. `run` checks executed operations only. It rejects numeric %SUBST destinations and direct scaled PACKED or ZONED operands of %DIV even if the current value is integral (for example, 7.00). General expression results can lose scale during evaluation. Use the static check with the correct field descriptions before running a scenario.
 
 ## Check the effective RPG compiler settings
 

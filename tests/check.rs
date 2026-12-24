@@ -3566,3 +3566,45 @@ fn div_checks_scale_independently_of_const_parameter() {
     assert!(gaps(&u).contains(&"div-operand"));
     assert_eq!(found(&u), [("div-operand", 7)]);
 }
+
+#[test]
+fn native_subst_and_div_in_unreachable_branch_follow_declared_types() {
+    let run = |decl: &str, cat: &Catalog| {
+        check(
+            "probe.rpgle",
+            &format!(
+                "**free\ndcl-s txt char(4);\n{decl}\n%subst(a:1:4) = txt;\nif 1=0;\nb = %div(b:1);\nendif;"
+            ),
+            &|_: &str, _: &str| None,
+            cat,
+            &Options::default(),
+        )
+    };
+    for (ty, code) in [("packed", "P"), ("zoned", "S")] {
+        let local = run(
+            &format!("dcl-s a packed(4:0);\ndcl-s b {ty}(7:2);"),
+            &Catalog::default(),
+        );
+        let mut cat = Catalog::default();
+        cat.add_dds("VALUES1",&format!("     A          R REC\n     A            A              4P 0\n     A            B              7{code} 2")).unwrap();
+        let external = run("dcl-ds data extname('VALUES1') end-ds;", &cat);
+        for (u, line) in [(local, 5), (external, 4)] {
+            assert!(u.incomplete.is_empty());
+            assert_eq!(
+                found(&u),
+                [("subst-operand", line), ("div-operand", line + 2)]
+            );
+            assert_eq!(u.findings[0].ibm_message, Some("RNF0361"));
+            assert_eq!(u.findings[1].ibm_message, Some("RNF0551"));
+        }
+    }
+    let mut cat = Catalog::default();
+    cat.add_dds("VALUES1","     A          R REC\n     A            A              4A\n     A            B              7S 0").unwrap();
+    let valid = run("dcl-ds data extname('VALUES1') end-ds;", &cat);
+    assert!(valid.findings.is_empty() && valid.incomplete.is_empty());
+    let u = unit(
+        "**free\ndcl-pr conv packed(31:0);\nx varchar(50) const;\nm int(10) const;\na packed(31:0) const;\nend-pr;\ndcl-s code char(6) dim(2);\ndcl-s total packed(7:2);\nif 1=1;\nreturn;\nelse;\ntotal = conv(code(1):%len(total):%div(total:1));\nendif;",
+    );
+    assert_eq!(found(&u), [("div-operand", 12)]);
+    assert_eq!(u.findings[0].ibm_message, Some("RNF0551"));
+}

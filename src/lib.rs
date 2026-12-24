@@ -523,6 +523,21 @@ impl Machine<'_> {
         self.expr_depth -= 1;
         result
     }
+    // Value normalization loses trailing zeros. Inspect the declared type
+    // without re-evaluating an array index or a procedure argument.
+    fn div_operand(&mut self, expr: &Expr) -> Res<Value> {
+        let ty = match expr {
+            Expr::Var(k) => Some(&self.slot(k)?.0),
+            Expr::Apply(k, _) => self.slot(&format!("{k}(1)")).ok().map(|field| &field.0),
+            _ => None,
+        };
+        if matches!(ty, Some(Kind::Packed(_, s) | Kind::Decimal(_, s)) if *s > 0)
+            || matches!(expr, Expr::Dec(_, _, s) if *s > 0)
+        {
+            return Err("RNF0551: %DIV requires operands with zero decimal positions".into());
+        }
+        self.eval(expr)
+    }
     fn evaluate(&mut self, e: &Expr) -> Res<Value> {
         match e {
             Expr::Size(k) => decimal(&self.size(k)?.to_string()),
@@ -632,6 +647,9 @@ impl Machine<'_> {
                 Ok(Value::Flag(self.test(l)? && self.test(r)?))
             }
             Expr::Binary(op, l, r) if op == "OR" => Ok(Value::Flag(self.test(l)? || self.test(r)?)),
+            Expr::Binary(op, l, r) if op == "%DIV" => {
+                binary(op, self.div_operand(l)?, self.div_operand(r)?)
+            }
             Expr::Binary(op, l, r) => binary(op, self.eval(l)?, self.eval(r)?),
         }
     }
@@ -748,6 +766,12 @@ impl Machine<'_> {
                 }
             }
             Substring(k, parts) => {
+                if matches!(
+                    self.slot(k)?.0,
+                    Kind::Packed(..) | Kind::Decimal(..) | Kind::Int | Kind::Int3
+                ) {
+                    return Err("RNF0361: %SUBST cannot write to a numeric field".into());
+                }
                 let [start, len, rhs] = parts.as_ref();
                 let pos = functions::positive(self.eval(start)?)? - 1;
                 let count = functions::positive(self.eval(len)?)?;
