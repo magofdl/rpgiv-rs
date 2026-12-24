@@ -211,6 +211,9 @@ fn literal_width(d: &Def) -> Option<usize> {
     if d.kind != Type::Field {
         return None;
     }
+    if let Some(crate::Kind::Decimal(n, 0) | crate::Kind::Packed(n, 0)) = d.positioned {
+        return Some(n as usize);
+    }
     let key = d.key("ZONED").or_else(|| d.key("PACKED"))?;
     match key.args.as_slice() {
         [n] if n.kind == Kind::Number => n.text.parse().ok(),

@@ -53,6 +53,7 @@ pub(super) struct Def {
     pub fixed: bool,
     /// Externally described by its fixed-form column.
     pub external: bool,
+    pub positioned: Option<crate::Kind>,
 }
 impl Def {
     pub fn key(&self, name: &str) -> Option<&Key> {
@@ -588,6 +589,7 @@ impl Builder<'_> {
             scope: self.scope(),
             fixed: false,
             external: false,
+            positioned: None,
         }
     }
     // Only inspect the assembled extended factor 2, after all continuation cards.
@@ -939,6 +941,24 @@ pub(super) fn build(e: &Expanded) -> Model {
     b.finish_blocks();
     b.m
 }
+// A positioned DS member uses inclusive byte positions. Blank decimals
+// denote character storage, while an explicit zero denotes numeric storage.
+fn positioned_member(card: &[char]) -> Option<crate::Kind> {
+    let from = columns(card, 26, 32)
+        .parse::<u32>()
+        .ok()
+        .filter(|n| *n > 0)?;
+    let to = columns(card, 33, 39).parse::<u32>().ok()?;
+    let bytes = to.checked_sub(from)? + 1;
+    let scale = columns(card, 41, 42);
+    let code = columns(card, 40, 40);
+    let (width, ty) = match code.as_str() {
+        "" if !scale.is_empty() => (bytes, "S"),
+        "P" => (bytes * 2 - 1, "P"),
+        other => (bytes, other),
+    };
+    super::catalog::scalar(&width.to_string(), ty, &scale)
+}
 fn fixed_definition(b: &mut Builder, spec: char, card: &[char], at: (usize, usize), long: String) {
     let name = if long.is_empty() {
         columns(card, 7, if spec == 'F' { 16 } else { 21 })
@@ -1000,6 +1020,11 @@ fn fixed_definition(b: &mut Builder, spec: char, card: &[char], at: (usize, usiz
         scope: b.scope(),
         fixed: true,
         external: columns(card, 22, 22) == "E",
+        positioned: if kind.is_none() && b.open.last().is_some_and(|d| d.kind == Type::Ds) {
+            positioned_member(card)
+        } else {
+            None
+        },
     };
     let group = kind.is_some_and(|k| !closer(k).is_empty());
     if kind.is_none() {

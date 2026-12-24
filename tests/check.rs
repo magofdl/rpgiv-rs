@@ -2075,3 +2075,46 @@ fn date_width_warning_is_nonblocking_for_fixed_and_free_test() {
         assert!(unit(&src.replace("*YMD", "*ISO")).warnings.is_empty());
     }
 }
+
+#[test]
+fn fixed_positioned_date_uses_inclusive_width_and_explicit_decimals() {
+    let member = |name: &str, from: usize, to: usize, ty: &str, scale: &str| {
+        format!("     D  {name:<17}{from:7}{to:7}{ty:1}{scale:>2}")
+    };
+    let date = member("LABDATE", 1, 8, "", "0");
+    assert_eq!(
+        (&date[25..32], &date[32..39], &date[40..42]),
+        ("      1", "      8", " 0")
+    );
+    let mut lines = vec![
+        "     D                 DS".to_owned(),
+        date,
+        member("LABCHAR", 1, 8, "", ""),
+        member("SHORT", 3, 8, "", "0"),
+        member("LATER", 11, 18, "S", "0"),
+        member("FRACTION", 1, 8, "", "2"),
+        member("REVERSED", 9, 8, "", "0"),
+    ];
+    for field in [
+        "LABDATE", "LABCHAR", "SHORT", "LABDATE", "FRACTION", "REVERSED", "LABDATE", "LATER",
+    ] {
+        lines.push(format!(
+            "     c     *YMD          test(de)                {field}"
+        ));
+    }
+    lines.push("       *inlr = *on;".into());
+    let u = unit(&lines.join("\n"));
+    assert!(u.findings.is_empty());
+    assert_eq!(
+        u.warnings
+            .iter()
+            .map(|w| (w.at.line, w.declared_at.line))
+            .collect::<Vec<_>>(),
+        [(8, 2), (11, 2), (14, 2), (15, 5)]
+    );
+    assert!(
+        u.warnings.iter().all(|w| w.ibm_message == "RNF5287"
+            && w.severity == 10
+            && w.message.contains("8 digits"))
+    );
+}

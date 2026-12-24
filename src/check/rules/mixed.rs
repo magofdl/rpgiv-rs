@@ -49,6 +49,9 @@ fn word(card: &[char], at: (usize, usize), column: usize, end: usize) -> Option<
     })
 }
 fn declared(d: &Def, lines: &Map<(usize, usize), &str>) -> Option<Ty> {
+    if d.positioned.is_some() {
+        return d.positioned.clone();
+    }
     if d.fixed {
         let line = format!("{:<80}", lines.get(&d.tok.at)?).to_ascii_uppercase();
         if !line.is_ascii() {
