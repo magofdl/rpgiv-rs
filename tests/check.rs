@@ -2747,6 +2747,7 @@ fn qualified_like_ignored_member_and_sql_are_derived() {
         [
             ("invalid-external-subfield", 2),
             ("qualified-like", 3),
+            ("dependent-like", 4),
             ("sql-host-like", 5)
         ]
     );
@@ -2755,7 +2756,7 @@ fn qualified_like_ignored_member_and_sql_are_derived() {
             .iter()
             .all(|f| f.occurrence == rpgiv_rs::check::Occurrence::Derived)
     );
-    assert!(u.findings[2].message.contains("T._BAD"));
+    assert!(u.findings[2..].iter().all(|f| f.message.contains("T._BAD")));
 }
 
 #[test]
@@ -2931,4 +2932,157 @@ fn identical_external_fields_collide_by_visible_name_not_position_or_file_input(
         &Options::default(),
     );
     assert!(files.findings.is_empty(), "{files:?}");
+}
+
+#[test]
+fn qtemp_qualified_extname_matches_native_diagnostic_locations_at_284() {
+    use rpgiv_rs::check::{Target, check_with_target};
+    let src = "**free
+ctl-opt nomain;
+dcl-ds PatternA extname('QTEMP/ZTTONE') template end-ds;
+dcl-ds PatternB extname('QTEMP/ZTTTWO') template end-ds;
+dcl-ds PatternC extname('QTEMP/ZTTTWO') qualified template end-ds;
+dcl-s FXNUM like(PatternC.FXNUM) template;
+dcl-s TestBad like(PatternC.FXTWO) template;
+dcl-proc Probe export;
+  return;
+end-proc;";
+    let run = |cat: &Catalog, source: &str| {
+        check_with_target(
+            "probe.rpgle",
+            source,
+            &|_: &str, _: &str| None,
+            cat,
+            &Options::default(),
+            &Target {
+                ccsid: Some(284),
+                ..Target::default()
+            },
+        )
+    };
+    let mut cat = Catalog::default();
+    for prefix in ["", "QTEMP/"] {
+        cat.add_dds(&format!("{prefix}ZTTONE"),"     A          R ZTTONE\n     A            FXONE          7A\n     A            FXTWO          6P 2").unwrap();
+        cat.add_dds(&format!("{prefix}ZTTTWO"),"     A          R ZTTTWO\n     A            FXONE          7A\n     A            FXNUM          3A").unwrap();
+        let u = run(&cat, src);
+        assert!(u.incomplete.is_empty(), "{:?}", u.incomplete);
+        // EVFEVENT repeated RNF7030 three times for the single broken LIKE.
+        assert_eq!(
+            u.findings
+                .iter()
+                .map(|f| (f.at.line, f.ibm_message))
+                .collect::<Vec<_>>(),
+            [
+                (4, Some("RNF3804")),
+                (6, Some("RNF3316")),
+                (7, Some("RNF7030"))
+            ]
+        );
+        assert_eq!(u.findings[0].message.matches("CHAR(7)").count(), 2);
+        assert!(u.findings[1].message.contains("FXNUM"));
+        assert!(u.findings[2].message.contains("PATTERNC.FXTWO"));
+    }
+    cat.add_json(r#"{"OTHER/ZTTTWO":{"REC":["FXTWO"]}}"#)
+        .unwrap();
+    let u = run(&cat, &src.replace("QTEMP/ZTTTWO", "OTHER/ZTTTWO"));
+    assert_eq!(
+        found(&u),
+        [("external-subfield-collision", 4), ("qualified-like", 6)]
+    );
+    assert!(u.findings[0].message.contains("FXTWO"));
+    let u = run(&cat, &src.replace("QTEMP/ZTTTWO", "MISSING/ZTTTWO"));
+    assert!(gaps(&u).contains(&"external-description"));
+    assert!(u.findings.is_empty());
+}
+
+#[test]
+fn qtemp_six_groups_count_locations_and_dependent_views() {
+    use rpgiv_rs::check::{Occurrence, Target, check_with_target};
+    use std::fmt::Write;
+    let mut cat = Catalog::default();
+    let mut table = |name: &str, fields: &[String]| {
+        let mut dds = format!("     A          R R{name}\n");
+        for field in fields {
+            writeln!(dds, "     A            {field:<10}     7A").unwrap();
+        }
+        cat.add_dds(&format!("QTEMP/{name}"), &dds).unwrap();
+    };
+    let mut all = vec![];
+    let mut before = String::new();
+    let mut after = String::new();
+    for (i, n) in [1, 10, 6, 5, 1, 56].into_iter().enumerate() {
+        let fields: Vec<_> = (1..=n).map(|j| format!("G{i}{j:04}")).collect();
+        table(&format!("SET{i}"), &fields);
+        let ds = format!("dcl-ds group{i} extname('QTEMP/SET{i}')");
+        writeln!(before, "{ds} template end-ds;").unwrap();
+        if i == 5 {
+            writeln!(after, "{ds} qualified template end-ds;").unwrap();
+        } else {
+            writeln!(after, "{ds} template;").unwrap();
+            for f in &fields {
+                writeln!(after, "new{f} extfld('{f}');").unwrap();
+            }
+            after.push_str("end-ds;\n");
+        }
+        all.extend(fields);
+    }
+    table("COMMON", &all);
+    table("LEFTS", &["ITEM".into()]);
+    table(
+        "RIGHTS",
+        &(1..=4).map(|i| format!("VAL{i}")).collect::<Vec<_>>(),
+    );
+    for fixed in [false, true] {
+        for views in [false, true] {
+            let mut src = String::from(
+                "**free\nctl-opt nomain;\ndcl-ds original extname('QTEMP/COMMON') template end-ds;\n",
+            );
+            src.push_str(if fixed { &after } else { &before });
+            src.push_str("dcl-ds lhs extname('QTEMP/LEFTS') qualified template end-ds;\ndcl-ds rhs extname('QTEMP/RIGHTS') qualified template end-ds;\ndcl-s ptr pointer;\n");
+            src.push_str("dcl-ds raw extname('QTEMP/LEFTS') template end-ds;\n");
+            if fixed {
+                src.push_str("dcl-s viewItem like(lhs.item) based(ptr);\n");
+            } else {
+                src.push_str("dcl-s item like(lhs.item) template;\n");
+            }
+            let provider = if fixed { "rhs" } else { "lhs" };
+            for i in 1..=4 {
+                writeln!(src, "dcl-s alias{i} like({provider}.val{i}) template;").unwrap();
+                if views {
+                    writeln!(src, "dcl-s ref{i} like(alias{i}) based(ptr);").unwrap();
+                }
+            }
+            src.push_str("dcl-proc probe export;\nreturn;\nend-proc;");
+            let u = check_with_target(
+                "groups.rpgle",
+                &src,
+                &|_: &str, _: &str| None,
+                &cat,
+                &Options::default(),
+                &Target {
+                    ccsid: Some(284),
+                    ..Target::default()
+                },
+            );
+            assert!(u.incomplete.is_empty(), "{:?}", u.incomplete);
+            if fixed {
+                assert!(u.findings.is_empty(), "{:?}", u.findings.first());
+                continue;
+            }
+            let count = |rule| u.findings.iter().filter(|f| f.rule == rule).count();
+            assert_eq!(count("external-subfield-collision"), 79);
+            assert_eq!(count("external-like-collision"), 1);
+            assert_eq!(count("qualified-like"), 4);
+            assert_eq!(count("dependent-like"), if views { 4 } else { 0 });
+            assert_eq!(u.findings.len(), if views { 88 } else { 84 });
+            assert!(
+                u.findings
+                    .iter()
+                    .filter(|f| f.rule == "dependent-like")
+                    .all(|f| f.occurrence == Occurrence::Derived
+                        && f.ibm_message == Some("RNF7030")
+                        && f.message.contains("LHS.VAL"))
+            );
+        }
+    }
 }

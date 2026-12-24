@@ -187,6 +187,7 @@ pub(super) fn run(
     for names in r.local.values_mut() {
         resolve_likes(names, Some(&r.global));
     }
+    r.dependent_likes();
     for calc in &m.calcs {
         if calc.sql {
             r.sql_naming(&calc.toks, target.naming);
@@ -542,7 +543,11 @@ impl<'a> Rules<'a> {
                 None,
             );
         }
-        let file = name.rsplit('/').next().unwrap_or(&name).trim_matches('"');
+        let file = name
+            .split('/')
+            .map(|part| part.trim_matches('"'))
+            .collect::<Vec<_>>()
+            .join("/");
         Some((file.to_uppercase(), format.map(|f| f.to_uppercase())))
     }
     fn describe(&mut self, file: &str, tok: &Tok) -> Option<Vec<(String, Vec<String>)>> {
@@ -1247,6 +1252,42 @@ impl<'a> Rules<'a> {
         self.global.get(base)
     }
 
+    // Count downstream declarations once, after LIKE chains have been resolved
+    // in their defining scopes. Never synthesize extra messages at the root.
+    fn dependent_likes(&mut self) {
+        for def in &self.m.defs {
+            if def.kind != Type::Field {
+                continue;
+            }
+            let Some([base]) = def.key("LIKE").map(|k| k.args.as_slice()) else {
+                continue;
+            };
+            let Some(symbol) = self.lookup(def.scope, &def.name) else {
+                continue;
+            };
+            if symbol.seen.as_slice() != [def.tok.at] || symbol.like.as_ref() != Some(&base.text) {
+                continue;
+            }
+            let Some(root) = symbol.missing_like.as_deref().filter(|s| s.contains('.')) else {
+                continue;
+            };
+            let prior = self
+                .lookup(def.scope, &base.text)
+                .and_then(|n| n.seen.first())
+                .copied();
+            self.report(
+                "dependent-like",
+                Some("RNF7030"),
+                Certainty::Conditional,
+                base,
+                format!("LIKE({}) depends on unresolved LIKE({root}).", base.text),
+                "Correct the qualified reference before changing this dependent declaration."
+                    .into(),
+                prior,
+            );
+            self.findings.last_mut().unwrap().occurrence = Occurrence::Derived;
+        }
+    }
     fn qualified_like(&mut self, def: &Def, scope: Option<usize>, base: &Tok, field: &Tok) {
         let Some(owner) = self.lookup(scope, &base.text) else {
             return;

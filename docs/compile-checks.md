@@ -23,6 +23,10 @@ The first missing member or external description appears before dependent incomp
 
 The local `duplicate-declaration` rule compares explicit standalone variables, constants and named data structures within one scope. Inspect `declared_at` for the first declaration and the finding position for the repeat. The rule excludes implicit file fields, calculation results, prototype parameters and anonymous structures. Independent units can share a copy. Conditional compilation guards can prevent repeated declarations within a unit. When two visible declarations bind the same name with LIKE or fixed `*LIKE DEFINE`, the checker reports RNF3316 once at the repeat. This also covers unqualified subfields. Reusing the same LIKE operand for different results is allowed. A name supplied only by a file does not count as a prior LIKE. Other duplicate declarations have no predicted message number. Findings follow expansion order and the CLI groups findings by rule and IBM message in order of first occurrence. It shows up to five examples per group per unit and counts omitted examples. Use `--json` for the complete list of findings. An earlier diagnostic does not prove that it caused the later ones.
 
+### Library-qualified catalog entries
+
+For `EXTNAME('QTEMP/ITEMS')`, use a JSON entry such as `{"QTEMP/ITEMS":{"REC":["CODE"]}}` or pass `"QTEMP/ITEMS"` to `Catalog::add_dds`. The checker prefers the exact library and object. A flat `ITEMS` entry still works if the catalog has no library-specific entries for that object. Once any library supplies its own entry, a missing requested library leaves an incomplete check. Unqualified references use flat entries. The checker does not simulate an IBM i library list.
+
 ### External data structure names
 
 A standalone LIKE result can reuse the visible name of an earlier unqualified EXTNAME subfield. The checker flags this as `external-like-collision` at the result identifier and links to the earlier structure or its explicit rename. RNF3316 is a conditional prediction in this case. Check the first binding in the native listing. The imported subfield alone does not prove a previous LIKE declaration. A different result referencing the same operand is allowed.
@@ -41,7 +45,17 @@ For a simple `LIKE(T.P)`, the checker looks up the visible declaration of `T` an
 
 A missing description, empty field list or unresolved rename leaves the lookup incomplete. A nonempty list is treated as the supplied inventory. If it omits a member, the checker reports a conditional RNF7030 per affected declaration and points to the structure. A partial export can therefore produce a false positive. Verify the format before editing RPG. If an invalid imported name already explains the failure, the LIKE finding is marked derived. SQL host dependencies through simple LIKE chains retain the qualified root.
 
-When comparing reports, group RNF7030 messages by compilation unit and source statement. In one IBM i 7.5 listing, four declarations referencing missing qualified subfields produced twelve RNF7030 messages, three per declaration. For that pattern, `rpgiv check` reports one `qualified-like` finding per affected declaration in each unit, giving four locations to investigate. The native message count can vary. Compare the locations and missing names before comparing totals.
+Compare RNF7030 by compilation unit and source location. A broken qualified LIKE yields one `qualified-like` finding. A separate standalone LIKE declaration that depends on that broken reference can produce a derived `dependent-like` finding. Fix the root first.
+
+Synthetic IBM i 7.5 compiler observations at TGTCCSID(284) illustrate why raw totals vary.
+
+| Scenario | Native RNF7030 messages | Local root locations | Local dependent locations |
+| --- | ---: | ---: | ---: |
+| One missing qualified field | 3 | 1 | 0 |
+| Four missing fields present in another template | 8 | 4 | 0 |
+| Same four with a dependent view per alias | 12 | 4 | 4 |
+
+The six-group regression also checks 79 RNF3804 collisions on identical CHAR(7) fields and one RNF3316 candidate. The corrected variant renames 23 subfields with EXTFLD, qualifies the final group, removes the conflicting scalar and uses the correct qualified providers. The reported native compile reached maximum severity 00. The local regression checks for a clean static report using synthetic DDS equivalents. It does not compile RPG or predict an exact native message count.
 
 ## Check the effective RPG compiler settings
 

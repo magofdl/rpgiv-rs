@@ -1,12 +1,13 @@
 //! External names and optional DDS scalar layouts for static checks.
 use crate::Res;
-use std::collections::BTreeMap as Map;
+use std::collections::{BTreeMap as Map, BTreeSet};
 
 /// Record formats in file order, each with its field names.
 type Formats = Vec<(String, Vec<String>)>;
 #[derive(Default)]
 pub struct Catalog {
     files: Map<String, Source>,
+    qualified_objects: BTreeSet<String>,
 }
 enum Source {
     Listed(Formats),
@@ -36,15 +37,29 @@ impl Catalog {
         if self.files.contains_key(&file) {
             return Err(format!("duplicate catalog entry {file}"));
         }
+        if let Some((_, object)) = file.rsplit_once('/') {
+            self.qualified_objects.insert(object.to_owned());
+        }
         self.files.insert(file, source);
         Ok(())
+    }
+    // Legacy flat inventories apply only until a library-specific entry
+    // exists for this object. Never substitute another library's metadata.
+    fn source(&self, file: &str) -> Option<&Source> {
+        self.files.get(file).or_else(|| {
+            let (_, object) = file.rsplit_once('/')?;
+            if self.qualified_objects.contains(object) {
+                return None;
+            }
+            self.files.get(object)
+        })
     }
     /// Err explains why the description is unavailable.
     pub(super) fn formats(&self, file: &str) -> Res<Formats> {
         self.lookup(file, 0)
     }
     fn lookup(&self, file: &str, depth: u8) -> Res<Formats> {
-        match self.files.get(file) {
+        match self.source(file) {
             None => Err("no description supplied".into()),
             Some(_) if depth > 8 => Err("circular PFILE or FORMAT reference".into()),
             Some(Source::Listed(f)) => Ok(f.clone()),
@@ -81,8 +96,7 @@ impl Catalog {
                 {
                     let args = keywords[at + key.len()..].split(')').next().unwrap_or("");
                     let first = args.split_whitespace().next().unwrap_or("");
-                    let file = first.rsplit('/').next().unwrap_or("");
-                    *slot = Some(file.to_owned());
+                    *slot = Some(first.to_owned());
                 }
             }
         }
@@ -121,7 +135,7 @@ impl Catalog {
         if depth > 8 {
             return out;
         }
-        let Some(Source::Dds(text)) = self.files.get(file) else {
+        let Some(Source::Dds(text)) = self.source(file) else {
             return out;
         };
         out.aliases_known = true;
@@ -150,7 +164,7 @@ impl Catalog {
                     && let Some((arg, _)) = rest.split_once(')')
                     && !arg.contains(' ')
                 {
-                    parent = Some(arg.rsplit('/').next().unwrap_or_default().to_string());
+                    parent = Some(arg.to_owned());
                 }
             }
             let keywords = card[44..80].trim();
