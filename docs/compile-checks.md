@@ -64,8 +64,20 @@ The six-group regression also checks 79 RNF3804 collisions on identical CHAR(7) 
 Run `rpgiv check src --objtype module --rpgppopt lvl2 --tgtccsid 284` for a module build. Use `--objtype pgm` for a one-step program build. The flag also accepts quoted `'*MODULE'` and `'*PGM'`. A module control specification containing DFTACTGRP produces RNF1324. Omitting the flag preserves the previous behavior and skips this target-specific rule. Rust callers can use `check_with_object_type` with `Some(ObjectType::Module)` or `Some(ObjectType::Program)`. See [IBM DFTACTGRP](https://www.ibm.com/docs/en/i/7.5.0?topic=keywords-dftactgrpyes-no).
 
 * RNF7591 checks a calculation using `ctx.ready` when `ready` is a known member of an unqualified structure. Use `ready` directly or review all accesses before adding QUALIFIED.
-* RNF7416 checks numeric values assigned to TIME, DATE or TIMESTAMP by simple assignment or EVAL. Synthetic IBM i controls at CCSID 284 rejected `%dec(%time():*hms)` for all three temporal receivers. A PACKED(6:0) receiver accepted the decimal value and a TIME receiver accepted `%time()`. See [IBM EVAL](https://www.ibm.com/docs/en/i/7.5.0?topic=codes-eval-evaluate-expression) and [IBM %TIME](https://www.ibm.com/docs/en/i/7.5.0?topic=functions-time-convert-time).
-* Character and numeric assignments without a verified conversion leave an incomplete `eval-conversion` check. No specific native message is predicted. Supply typed DDS for external fields. A name-only catalog cannot establish assignment compatibility.
+* RNF3453 flags an indexed basing pointer such as `BASED(pp(1))`. Use a scalar pointer such as `BASED(pFirst)` and assign the desired address before accessing the field. The checker reports the primary location once. It does not synthesize secondary RNF0312 or RNF0633 messages. The rule covers a single simple index. See [IBM BASED](https://www.ibm.com/docs/it/ssw_ibm_i_76/pdf/sc092508.pdf#page=476).
+* RNF7416 flags selected incompatible scalar assignments with or without an explicit EVAL. Supply typed DDS for external fields. A name-only catalog cannot establish assignment compatibility. See [IBM EVAL](https://www.ibm.com/docs/en/i/7.5.0?topic=codes-eval-evaluate-expression) and [IBM %TIME](https://www.ibm.com/docs/en/i/7.5.0?topic=functions-time-convert-time).
+
+The following pairs are conditional predictions based on synthetic IBM i controls at CCSID 284. An unlisted pair still needs verification.
+
+| Receiver | Source families flagged by the checker |
+| --- | --- |
+| Numeric | Character, time, date, timestamp |
+| Character | Numeric, time |
+| Time | Numeric, character, date, timestamp |
+| Date | Numeric |
+| Timestamp | Numeric, date |
+
+For example, assign `%time()` to TIME and `%dec(%time():*hms)` to PACKED(6:0). Swapping the receivers triggers a finding in both directions. The checker distinguishes the typed time literal `T'12.34.56'` from the character string `'12.34.56'`.
 
 These checks inspect simple scalar names, one level of qualification, short LIKE chains (up to 32 resolution steps), numeric literals and selected conversion results. They do not validate conversion arguments, array expressions, arbitrary arithmetic or runtime values. The checker can recognize temporal declarations even where the interpreter cannot execute them.
 

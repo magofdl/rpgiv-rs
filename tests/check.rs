@@ -3130,8 +3130,15 @@ fn module_control_keyword_depends_on_explicit_object_type() {
 fn eval_checks_known_character_numeric_families_only() {
     let src = "**free\ndcl-s txt char(8);\ndcl-s amt packed(7:2);\ndcl-s copy like(amt);\ndcl-s seq int(10);\neval txt = amt;\ncopy = txt;\nseq = '12';\ntxt = 42;\ntxt = %char(copy);\ncopy = %dec(txt:7:2);\nseq = 2;\ntxt = 'OK';\nif txt = 'A';\nendif;";
     let u = unit(src);
-    assert!(u.findings.is_empty());
-    assert_eq!(gaps(&u), ["eval-conversion"; 4]);
+    assert_eq!(
+        found(&u),
+        [
+            ("eval-type", 6),
+            ("eval-type", 7),
+            ("eval-type", 8),
+            ("eval-type", 9)
+        ]
+    );
     let src = "**free\ndcl-ds data extname('ITEMS') qualified template end-ds;\ndcl-s amount like(data.qty);\ndcl-s txt char(8);\namount = txt;";
     let u = unit(src);
     assert!(u.findings.is_empty() && gaps(&u).contains(&"external-description"));
@@ -3148,7 +3155,7 @@ fn eval_checks_known_character_numeric_families_only() {
         &cat,
         &Options::default(),
     );
-    assert_eq!(gaps(&u), ["eval-conversion"]);
+    assert_eq!(found(&u), [("eval-type", 5)]);
 }
 
 #[test]
@@ -3244,5 +3251,123 @@ fn qualified_like_locations_do_not_depend_on_structure_sort_order() {
         );
         assert!(u.findings.iter().all(|f| f.ibm_message == Some("RNF7030")
             && f.occurrence == rpgiv_rs::check::Occurrence::Primary));
+    }
+}
+
+#[test]
+fn time_to_decimal_requires_explicit_conversion() {
+    let mut cat = Catalog::default();
+    cat.add_dds(
+        "SLOTS",
+        &format!(
+            "     A          R SLOT\n{:<34}T\n     A            DIGITS         6P 0",
+            "     A            STARTAT"
+        ),
+    )
+    .unwrap();
+    let run = |statement: &str| {
+        check(
+            "slots.rpgle",
+            &format!(
+                "**free\ndcl-ds slot extname('SLOTS') qualified end-ds;\ndcl-s clock time;\ndcl-s n packed(6:0);\ndcl-s copy like(slot.digits);\n{statement}"
+            ),
+            &|_: &str, _: &str| None,
+            &cat,
+            &Options::default(),
+        )
+    };
+    for statement in [
+        "n = %time();",
+        "eval slot.digits = %time();",
+        "copy = slot.startat;",
+        "n = clock;",
+    ] {
+        let u = run(statement);
+        assert_eq!(found(&u), [("eval-type", 6)], "{statement}");
+        assert_eq!(u.findings[0].ibm_message, Some("RNF7416"));
+    }
+    for statement in [
+        "slot.startat = %time();",
+        "slot.digits = %dec(%time():*hms);",
+        "n = %dec(clock:*hms);",
+        "copy = slot.digits;",
+    ] {
+        let u = run(statement);
+        assert!(
+            u.findings.is_empty() && u.incomplete.is_empty(),
+            "{statement}"
+        );
+    }
+    let u = run("slot.startat = %dec(%time():*hms);");
+    assert_eq!(found(&u), [("eval-type", 6)]);
+    assert_eq!(u.findings[0].ibm_message, Some("RNF7416"));
+}
+
+#[test]
+fn inverse_eval_native_matrix_at_284() {
+    use rpgiv_rs::check::{ObjectType, Target, check_with_object_type};
+    for (ty, expr, bad) in [
+        ("packed(6:0)", "%time()", true),
+        ("packed(8:0)", "%date()", true),
+        ("packed(20:0)", "%timestamp()", true),
+        ("char(8)", "%time()", true),
+        ("char(6)", "%dec(%time():*hms)", true),
+        ("packed(6:0)", "'123456'", true),
+        ("time", "'12.34.56'", true),
+        ("time", "%date()", true),
+        ("time", "%timestamp()", true),
+        ("timestamp", "%date()", true),
+        ("date", "%date()", false),
+        ("time", "t'12.34.56'", false),
+        ("date", "D'2026-01-01'", false),
+        ("packed(6:0)", "T'12.34.56'", true),
+        ("timestamp", "%timestamp()", false),
+    ] {
+        for op in ["", "eval "] {
+            let src = format!(
+                "**free\nctl-opt nomain;\ndcl-proc work export;\ndcl-s result {ty};\n{op}result = {expr};\nend-proc;"
+            );
+            let u = check_with_object_type(
+                "probe.rpgle",
+                &src,
+                &|_: &str, _: &str| None,
+                &Catalog::default(),
+                &Options::default(),
+                &Target {
+                    ccsid: Some(284),
+                    ..Target::default()
+                },
+                Some(ObjectType::Module),
+            );
+            assert!(u.incomplete.is_empty());
+            if bad {
+                assert_eq!(found(&u), [("eval-type", 5)], "{ty} {expr}");
+                assert_eq!(u.findings[0].ibm_message, Some("RNF7416"));
+            } else {
+                assert!(u.findings.is_empty(), "{ty} {expr}");
+            }
+        }
+    }
+}
+
+#[test]
+fn based_pointer_array_element_reports_one_primary_finding() {
+    let src = "**free\nctl-opt nomain;\ndcl-ds box align import;\npp pointer dim(17);\nend-ds;\ndcl-s marks char(8) based(pp(1));";
+    let u = unit(src);
+    assert_eq!(found(&u), [("based-index", 6)]);
+    assert_eq!(u.findings[0].ibm_message, Some("RNF3453"));
+    assert_eq!(
+        u.findings[0].occurrence,
+        rpgiv_rs::check::Occurrence::Primary
+    );
+    for keyword in ["import", "export"] {
+        let copy = format!("**free\ndcl-s pFirst pointer {keyword};");
+        let u = unit_with(
+            "**free\n/copy ptrs\ndcl-s marks char(8) based(pFirst);",
+            &[("ptrs", &copy)],
+            "{}",
+            &Options::default(),
+        );
+        assert!(u.findings.is_empty() && u.incomplete.is_empty(), "{u:?}");
     }
 }

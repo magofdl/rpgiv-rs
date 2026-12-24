@@ -1377,6 +1377,23 @@ impl<'a> Rules<'a> {
     }
     fn definition(&mut self, def: &Def, scope: Option<usize>, siblings: &[Def]) {
         for key in &def.keys {
+            if key.name == "BASED"
+                && let [pointer, open, _, close] = key.args.as_slice()
+                && pointer.kind == Kind::Word
+                && !pointer.text.starts_with('%')
+                && open.is("(")
+                && close.is(")")
+            {
+                self.report(
+                    "based-index",
+                    Some("RNF3453"),
+                    Certainty::Conditional,
+                    pointer,
+                    format!("BASED uses an indexed reference to {}.", pointer.text),
+                    "Name a scalar basing pointer and assign the selected pointer to it before use.".into(),
+                    self.lookup(scope,&pointer.text).and_then(|n|n.seen.first().copied()),
+                );
+            }
             self.check_digits(&key.args);
             self.decpos_fields(&key.args, scope, siblings);
             if matches!(key.name.as_str(), "PACKED" | "ZONED")

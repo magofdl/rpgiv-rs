@@ -8,6 +8,7 @@ pub(super) enum Kind {
     Word,
     /// Literal content without quotes, in its original case.
     Text,
+    Temporal(char),
     Number,
     Symbol,
     SqlLabelColon,
@@ -21,7 +22,7 @@ pub(super) struct Tok {
 }
 impl Tok {
     pub fn is(&self, s: &str) -> bool {
-        self.kind != Kind::Text && self.text == s
+        !matches!(self.kind, Kind::Text | Kind::Temporal(_)) && self.text == s
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -242,7 +243,11 @@ impl Lexer {
             let special = c == '*' && next.is_some_and(char::is_alphabetic) && {
                 // `a *b` is a multiplication only when the operands touch or `*` stands alone.
                 let operand = self.out.last().is_some_and(|t| {
-                    t.is(")") || matches!(t.kind, Kind::Word | Kind::Number | Kind::Text)
+                    t.is(")")
+                        || matches!(
+                            t.kind,
+                            Kind::Word | Kind::Number | Kind::Text | Kind::Temporal(_)
+                        )
                 });
                 !operand || i > 0 && text[i - 1].is_whitespace()
             };
@@ -266,7 +271,10 @@ impl Lexer {
                 }
                 // X'00', D'2026-01-01' and similar typed literals.
                 if tok.text.len() == 1 && text.get(i) == Some(&'\'') {
-                    tok.kind = Kind::Text;
+                    tok.kind = match c.to_ascii_uppercase() {
+                        prefix @ ('T' | 'D' | 'Z') if !self.in_sql() => Kind::Temporal(prefix),
+                        _ => Kind::Text,
+                    };
                     tok.text = "'".into();
                     i = self.literal(text, i + 1, &mut tok)?;
                     continue;

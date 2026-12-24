@@ -46,6 +46,9 @@ fn expression(tokens: &[Tok]) -> Option<Family> {
     match tokens {
         [t] if t.kind == Kind::Number => Some(Numeric),
         [t] if t.kind == Kind::Text => Some(Character),
+        [t] if t.kind == Kind::Temporal('T') => Some(Time),
+        [t] if t.kind == Kind::Temporal('D') => Some(Date),
+        [t] if t.kind == Kind::Temporal('Z') => Some(Timestamp),
         [fun, open, rest @ ..] if open.is("(") && fun.kind == Kind::Word => {
             let mut depth = 1;
             for (i, t) in rest.iter().enumerate() {
@@ -158,13 +161,26 @@ impl Rules<'_> {
             ) else {
                 continue;
             };
-            if matches!((to, from), (Time | Date | Timestamp, Numeric)) {
-                self.report("eval-type",Some("RNF7416"),Certainty::Conditional,&rhs[0],
-                    format!("A numeric expression cannot be assigned directly to a {to:?} field."),
-                    "Use a matching temporal value or keep the numeric representation in a numeric field.".into(),None);
-            } else if matches!((to, from), (Character, Numeric) | (Numeric, Character)) {
-                self.gaps.push(Gap::new("eval-conversion",format!("Unverified assignment from {from:?} to {to:?}."),
-                    "Check the native listing and confirm whether an explicit conversion is needed.",vec![lhs.last().unwrap().text.clone()],Some(self.position(&rhs[0]))));
+            // Only predict pairs covered by native controls. In particular,
+            // do not assume every temporal conversion is symmetric.
+            if matches!(
+                (to, from),
+                (Time | Date | Timestamp, Numeric)
+                    | (Numeric, Time | Date | Timestamp | Character)
+                    | (Character, Numeric | Time)
+                    | (Time, Character | Date | Timestamp)
+                    | (Timestamp, Date)
+            ) {
+                self.report(
+                    "eval-type",
+                    Some("RNF7416"),
+                    Certainty::Conditional,
+                    &rhs[0],
+                    format!("Cannot directly assign a {from:?} expression to a {to:?} field."),
+                    "Use a matching type or an explicit conversion with the intended format."
+                        .into(),
+                    None,
+                );
             }
         }
     }
