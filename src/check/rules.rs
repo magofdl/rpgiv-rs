@@ -2,6 +2,7 @@
 //!
 //! IBM rules come from ILE RPG Reference SC09-2508 (keywords TEMPLATE, LIKEFILE, USROPN,
 //! EXTNAME, LIKEREC) and Embedded SQL Programming (RPGPPOPT, host structure arrays).
+mod mixed;
 use super::expand::{Directive, Expanded};
 use super::model::{Calc, Def, Kind, Model, Tok, Type, assigned};
 use super::{Catalog, Certainty, Finding, Gap, Options, Position, Preprocessor};
@@ -51,6 +52,7 @@ fn resolve_likes(names: &mut Names, globals: Option<&Names>) {
 }
 
 struct Rules<'a> {
+    mixed: mixed::Mixed,
     e: &'a Expanded,
     m: &'a Model,
     catalog: &'a Catalog,
@@ -75,6 +77,7 @@ pub(super) fn run(
     target: &super::Target,
 ) -> (Vec<Finding>, Vec<Gap>) {
     let mut r = Rules {
+        mixed: mixed::Mixed::new(e, m),
         e,
         m,
         catalog,
@@ -152,6 +155,7 @@ pub(super) fn run(
     r.files();
     r.file_arguments();
     r.references();
+    r.mixed_checks();
     resolve_likes(&mut r.global, None);
     for names in r.local.values_mut() {
         resolve_likes(names, Some(&r.global));
@@ -525,7 +529,10 @@ impl<'a> Rules<'a> {
                     .iter()
                     .find(|(old, _)| *old == format)
                     .map_or(format.clone(), |(_, new)| (*new).into());
-                self.formats.entry(def.scope).or_default().insert(internal);
+                self.formats
+                    .entry(def.scope)
+                    .or_default()
+                    .insert(internal.clone());
                 let listed = |k: &str| {
                     def.key(k)
                         .map(|k| k.args.iter().any(|t| t.is(format.as_str())))
@@ -537,8 +544,12 @@ impl<'a> Rules<'a> {
                 if def.scope.is_some() || template || def.has("QUALIFIED") {
                     continue;
                 }
+                let layout = self.catalog.layout(&file, &format, 0);
+                self.mixed.file_keys(def, &internal, &layout);
                 for field in fields {
-                    self.file_field(def, &file, &prefixed(def, &field));
+                    let visible =
+                        self.external_alias(def, &internal, &field, layout.fields.get(&field));
+                    self.file_field(def, &file, &visible);
                 }
             }
         }
@@ -1119,7 +1130,9 @@ impl<'a> Rules<'a> {
         let args = operands(&calc.toks);
         match args {
             [key, file, ..] if key.kind == Kind::Word && file.kind == Kind::Word => {
-                self.field_operand(key, calc.scope, op)
+                if !self.mixed.is_list(calc.scope, &key.text) {
+                    self.field_operand(key, calc.scope, op)
+                }
             }
             [open, rest @ ..] if open.is("(") => {
                 let Some(end) = rest.iter().position(|t| t.is(")")) else {
@@ -1512,7 +1525,7 @@ impl<'a> Rules<'a> {
         if let Some(at) = &self.m.io_specs {
             self.gaps.push(Gap::new(
                 "io-specifications",
-                "Input and output specifications are not analyzed.".into(),
+                "Input and output specifications are only partially analyzed.".into(),
                 "Review their field names manually.",
                 vec![],
                 Some(at.clone()),

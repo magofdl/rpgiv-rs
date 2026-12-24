@@ -97,6 +97,23 @@ A pipeline should stop on 1, 2 and 4. Treat 3 as a list of inputs to supply or p
 
 `definite` means the supplied source proves the error. `conditional` means a missing copy or description could change the answer. Both count as errors.
 
+## Check mixed fixed and free RPG against DDS
+
+Supply the corresponding physical or logical DDS descriptions with `--catalog`. For example, run `rpgiv check sources --catalog descriptions --rpgppopt lvl2 --naming sys --tgtccsid 37`. A names-only JSON catalog cannot establish lengths or key order. The checker reads scalar A, P and S widths and decimal positions and uses the K records in declaration order. A simple PFILE or FORMAT reference can inherit fields from a matching record format. Supply the logical key order explicitly.
+
+| Code | Check |
+| --- | --- |
+| RNF7073 | Compare each known KFLD with its corresponding DDS key when the KLIST is used. |
+| RNF7078 | Compare a simple named key with the first DDS key. |
+| RNF7021 | Compare the search field of a fixed LOOKUP with a DIM array element. |
+| RNF7056 | Check a numeric TIME result for 6, 12 or 14 digits and zero decimal positions. |
+| RNF7030 | Check KFLD and O field names, including the base name of ARR(1). |
+| RNF6033 and RNF7408 | Flag potentially incompatible declarations sharing a name after an external I rename. |
+
+A fixed `*LIKE DEFINE` makes the result name visible even before the card occurs. A free CHAIN in a procedure can use a global alias or key list. The checker follows simple LIKE chains after collecting declarations. See the [synthetic controls](../tests/mixed_checks.rs).
+
+Unknown widths are skipped. The checker does not validate array bounds, general expressions, join files, complex DDS references, or all input and output specifications. Findings for layout comparisons are conditional and do not reproduce native message counts. Check the compiler listing for the actual target. See IBM's [input overrides](https://www.ibm.com/docs/en/i/7.4.0?topic=files-using-input-specifications-modify-external-description), [output field names](https://www.ibm.com/docs/en/i/7.4.0?topic=files-using-output-specifications) and [TIME formats](https://www.ibm.com/docs/en/i/7.5.0?topic=codes-time-retrieve-time-date).
+
 ## Compare selected binding providers
 
 Use `rpgiv check sources --unit helper.rpgle --bind-inventory selected.json --json` to check one proposed link. Choose only the modules that belong in that link. Each selected source contributes its own exports automatically. List additional **selected** providers in `selected.json`. Do not list every candidate in a binding directory or repeat a source module as a provider.
@@ -198,7 +215,7 @@ A local file exposes its record formats to `LIKEREC` within the procedure. Its f
 
 For a parameter defined with `LIKEFILE(parent)`, compare the RPG parent used by the caller with the one used in the prototype. Referencing the same DDS object and copying attributes such as QUALIFIED and BLOCK does not establish a common parent. In the synthetic IBM i 7.5 comparison, `dcl-f tfile likefile(myT) extfile('TFILE');` compiled both with and without EXTFILE. Putting RENAME or PREFIX on the derived file produced RNF2577. The checker compares simple named file arguments in parenthesized calls, following one explicit LIKEFILE link. It does not validate forwarded parameters or full signatures. See the [ILE RPG Reference, LIKEFILE](https://www.ibm.com/docs/it/ssw_ibm_i_76/pdf/sc092508.pdf#page=508).
 
-The scale check covers the direct form `packed(precision:%decpos(x))` and its zoned counterpart. A synthetic IBM i 7.5 comparison reported RNF3320 for a local zoned subfield referencing a global numeric field. A local template declared with `like(x)` still produced RNF3320 when `x` was global. A concrete local numeric operand, a confirmed literal scale or a global `dcl-c scaleX %decpos(x);` used as `zoned(63:scaleX)` cleared the diagnostic. The check follows one previously declared local template and leaves ordinary expressions alone. The checker does not calculate the resulting scale, validate key types or predict secondary compiler messages.
+The scale check covers the direct form `packed(precision:%decpos(x))` and its zoned counterpart. A synthetic IBM i 7.5 comparison reported RNF3320 for a local zoned subfield referencing a global numeric field. A local template declared with `like(x)` still produced RNF3320 when `x` was global. A concrete local numeric operand, a confirmed literal scale or a global `dcl-c scaleX %decpos(x);` used as `zoned(63:scaleX)` cleared the diagnostic. The check follows one previously declared local template and leaves ordinary expressions alone. This scale rule does not calculate the resulting scale or predict secondary compiler messages.
 
 ### Trace SQL host types
 
@@ -215,8 +232,8 @@ Supply the defining copy or catalog and check again. Resolving the name clears t
 
 ## Limits
 
-- The scanner covers `**FREE`, column-limited free form, and F, D, P and C specifications. I and O specifications are only reported as not analyzed.
-- It does not check types, expressions, prototypes, parameter lists, most keywords, SQL syntax or binding.
+- The scanner covers `**FREE`, column-limited free form, and F, D, P and C specifications. Selected I renames and O field references are checked. The I/O gap stays open for all other semantics.
+- It does not fully validate types, expressions, prototypes, parameter lists, most keywords, SQL syntax or binding.
 - Selected synthetic programs were checked against IBM i 7.5. Other message numbers come from documentation and listings. The scanner cannot establish a successful native build. The compiler may report another number or several messages for one cause. Do not match reports by counting messages.
 - `external-name-case` assumes objects with ordinary uppercase names. Put an extended name in double quotes inside the literal.
 

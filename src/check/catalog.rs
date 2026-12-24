@@ -1,4 +1,4 @@
-//! Names of external files, record formats and fields. Types are not needed by the checks.
+//! External names and optional DDS scalar layouts for static checks.
 use crate::Res;
 use std::collections::BTreeMap as Map;
 
@@ -104,5 +104,85 @@ impl Catalog {
             }
         }
         Ok(out)
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Layout {
+    pub fields: Map<String, crate::Kind>,
+    pub keys: Vec<String>,
+}
+impl Catalog {
+    // Keep the tolerant name catalog usable even when only a subset has a known type.
+    pub(super) fn layout(&self, file: &str, format: &str, depth: u8) -> Layout {
+        let mut out = Layout::default();
+        if depth > 8 {
+            return out;
+        }
+        let Some(Source::Dds(text)) = self.files.get(file) else {
+            return out;
+        };
+        let mut active = false;
+        let mut parent = None;
+        for line in text.lines() {
+            let card = format!("{line:<80}").to_ascii_uppercase();
+            if !card.is_char_boundary(80)
+                || !card[..80].is_ascii()
+                || !matches!(&card[5..7], "A " | "  ")
+            {
+                continue;
+            }
+            let name = card[18..28].trim();
+            if &card[16..17] == "R" {
+                active = name == format;
+            }
+            if !active {
+                continue;
+            }
+            for keyword in ["PFILE(", "FORMAT("] {
+                if let Some((_, rest)) = card[44..].split_once(keyword)
+                    && let Some((arg, _)) = rest.split_once(')')
+                    && !arg.contains(' ')
+                {
+                    parent = Some(arg.rsplit('/').next().unwrap_or_default().to_string());
+                }
+            }
+            if name.is_empty() {
+                continue;
+            }
+            match &card[16..17] {
+                "K" => out.keys.push(name.to_owned()),
+                " " => {
+                    if let Some(kind) = scalar(&card[29..34], &card[34..35], &card[35..37]) {
+                        out.fields.insert(name.to_owned(), kind);
+                    }
+                }
+                _ => (),
+            }
+        }
+        if let Some(base) = parent {
+            let inherited = self.layout(&base, format, depth + 1);
+            for (name, kind) in inherited.fields {
+                out.fields.entry(name).or_insert(kind);
+            }
+        }
+        out
+    }
+}
+
+pub(super) fn scalar(width: &str, code: &str, scale: &str) -> Option<crate::Kind> {
+    let n = width.trim().parse::<u32>().ok().filter(|n| *n > 0)?;
+    let dec = scale.trim();
+    match code.trim() {
+        "A" | "" if dec.is_empty() => Some(crate::Kind::Char(n as usize)),
+        "S" | "P" | "" => {
+            let s = dec.parse::<u32>().ok().filter(|s| *s <= n)?;
+            Some(if code.trim() == "S" {
+                crate::Kind::Decimal(n, s)
+            } else {
+                crate::Kind::Packed(n, s)
+            })
+        }
+        _ => None,
     }
 }

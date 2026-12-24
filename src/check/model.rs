@@ -861,7 +861,23 @@ pub(super) fn build(e: &Expanded) -> Model {
                 // OPEN and CLOSE name their file in factor 2 and have no factor 1.
                 toks.extend(lex(card, 36, 49, at));
                 let result = lex(card, 50, 63, at);
-                if !columns(card, 64, 68).is_empty() && !result.is_empty() {
+                // DEFINE *LIKE introduces a name even without a result length.
+                // Register it before checking any KFLD or free-form procedure.
+                if let [operation, like, base] = toks.as_slice()
+                    && operation.is("DEFINE")
+                    && like.is("*LIKE")
+                    && let [alias] = result.as_slice()
+                    && base.kind == Kind::Word
+                    && alias.kind == Kind::Word
+                {
+                    let mut def = b.def(Type::Field, result.clone(), alias);
+                    def.fixed = true;
+                    def.keys.push(Key {
+                        name: "LIKE".into(),
+                        args: vec![base.clone()],
+                    });
+                    b.m.defs.push(def);
+                } else if !columns(card, 64, 68).is_empty() && !result.is_empty() {
                     let mut def = b.def(Type::Field, result.clone(), &result[0]);
                     def.keys.clear();
                     def.fixed = true;

@@ -1,0 +1,357 @@
+//! Conservative checks for fixed cards interleaved with free calculations.
+use super::*;
+use crate::{
+    Kind as Ty,
+    check::{
+        catalog::{Layout, scalar},
+        expand::Card,
+    },
+};
+
+type Scope = Option<usize>;
+type Scoped<T> = Map<(Scope, String), T>;
+fn get<'a, T>(map: &'a Scoped<T>, scope: Scope, name: &str) -> Option<&'a T> {
+    map.get(&(scope, name.into()))
+        .or_else(|| map.get(&(None, name.into())))
+}
+
+#[derive(Default)]
+pub(super) struct Mixed {
+    fields: Scoped<(Ty, Tok)>,
+    arrays: Set<(Scope, String)>,
+    lists: Scoped<Vec<Tok>>,
+    keys: Scoped<Vec<Option<Ty>>>,
+    renamed: Set<String>,
+    aliases: Map<(String, String), Tok>,
+    outputs: Vec<Tok>,
+    fixed: Set<(usize, usize)>,
+}
+
+fn word(card: &[char], at: (usize, usize), column: usize, end: usize) -> Option<Tok> {
+    let text = card
+        .iter()
+        .take(end)
+        .skip(column - 1)
+        .collect::<String>()
+        .trim()
+        .to_uppercase();
+    if text.is_empty() || text.starts_with(['*', '\'']) || text.contains(' ') {
+        return None;
+    }
+    Some(Tok {
+        kind: Kind::Word,
+        text,
+        at,
+        column,
+    })
+}
+fn declared(d: &Def, lines: &Map<(usize, usize), &str>) -> Option<Ty> {
+    if d.fixed {
+        let line = format!("{:<80}", lines.get(&d.tok.at)?).to_ascii_uppercase();
+        if !line.is_ascii() {
+            return None;
+        }
+        return match &line[5..6] {
+            "D" if line[25..32].trim().is_empty() => {
+                scalar(&line[32..39], &line[39..40], &line[40..42])
+            }
+            "C" => scalar(&line[63..68], "", &line[68..70]),
+            _ => None,
+        };
+    }
+    for (key, code) in [("CHAR", "A"), ("PACKED", "P"), ("ZONED", "S")] {
+        if let Some(k) = d.key(key) {
+            let (n, s) = match k.args.as_slice() {
+                [n] => (n, if code == "A" { "" } else { "0" }),
+                [n, colon, s] if colon.is(":") => (n, s.text.as_str()),
+                _ => return None,
+            };
+            return scalar(&n.text, code, s);
+        }
+    }
+    None
+}
+
+impl Mixed {
+    pub(super) fn new(e: &Expanded, m: &Model) -> Self {
+        let mut out = Self::default();
+        let mut lines = Map::new();
+        let mut format = String::new();
+        for l in &e.lines {
+            match l.card {
+                Card::Spec('C' | 'D') => {
+                    lines.insert(l.at, l.text.as_str());
+                    if l.card == Card::Spec('C') {
+                        out.fixed.insert(l.at);
+                    }
+                }
+                Card::Spec('I' | 'O') => {
+                    let card: Vec<_> = l.text.chars().take(80).collect();
+                    if l.card == Card::Spec('I') {
+                        if let Some(t) = word(&card, l.at, 7, 16) {
+                            format = t.text;
+                        } else if let (Some(old), Some(new)) =
+                            (word(&card, l.at, 21, 30), word(&card, l.at, 49, 62))
+                        {
+                            out.aliases.insert((format.clone(), old.text), new);
+                        }
+                    } else if word(&card, l.at, 7, 16).is_none()
+                        && let Some(t) = word(&card, l.at, 30, 43)
+                    {
+                        let mut field = t;
+                        if let Some((base, index)) = field.text.split_once('(')
+                            && !base.is_empty()
+                            && index.ends_with(')')
+                        {
+                            field.text = base.to_owned();
+                        }
+                        out.outputs.push(field);
+                    }
+                }
+                _ => (),
+            }
+        }
+        for d in &m.defs {
+            let mut add = |f: &Def| {
+                if f.kind == Type::Field
+                    && let Some(ty) = declared(f, &lines)
+                {
+                    let k = (f.scope, f.name.clone());
+                    if f.has("DIM") {
+                        out.arrays.insert(k.clone());
+                    }
+                    out.fields.insert(k, (ty, f.tok.clone()));
+                }
+            };
+            add(d);
+            if d.kind == Type::Interface || d.kind == Type::Ds && !qualified(d) {
+                for member in &d.members {
+                    add(member);
+                }
+            }
+        }
+        let mut current = None;
+        for c in &m.calcs {
+            match c.toks.as_slice() {
+                [op, name] if op.is("KLIST") => {
+                    let id = (c.scope, name.text.clone());
+                    out.lists.insert(id.clone(), vec![]);
+                    current = Some(id);
+                }
+                [op, field] if op.is("KFLD") => {
+                    if let Some(id) = &current
+                        && id.0 == c.scope
+                        && let Some(list) = out.lists.get_mut(id)
+                    {
+                        list.push(field.clone());
+                    }
+                }
+                _ => current = None,
+            }
+        }
+        out
+    }
+    pub(super) fn is_list(&self, scope: Scope, name: &str) -> bool {
+        get(&self.lists, scope, name).is_some()
+    }
+    pub(super) fn file_keys(&mut self, d: &Def, format: &str, layout: &Layout) {
+        let keys: Vec<_> = layout
+            .keys
+            .iter()
+            .map(|k| layout.fields.get(k).cloned())
+            .collect();
+        for name in [&d.name, format] {
+            let entry = self.keys.entry((d.scope, name.to_string()));
+            entry
+                .and_modify(|old| {
+                    if *old != keys {
+                        old.clear()
+                    }
+                })
+                .or_insert_with(|| keys.clone());
+        }
+    }
+}
+fn describe(ty: &Ty) -> String {
+    match ty {
+        Ty::Char(n) => format!("CHAR({n})"),
+        Ty::Decimal(n, s) => format!("ZONED({n}:{s})"),
+        Ty::Packed(n, s) => format!("PACKED({n}:{s})"),
+        _ => format!("{ty:?}"),
+    }
+}
+impl Rules<'_> {
+    pub(super) fn external_alias(
+        &mut self,
+        d: &Def,
+        format: &str,
+        field: &str,
+        ty: Option<&Ty>,
+    ) -> String {
+        let normal = prefixed(d, field);
+        let alias = self
+            .mixed
+            .aliases
+            .get(&(format.into(), field.into()))
+            .or_else(|| self.mixed.aliases.get(&(format.into(), normal.clone())))
+            .cloned();
+        let name = alias.as_ref().map_or(normal, |a| a.text.clone());
+        let Some(ty) = ty else { return name };
+        let id = (None, name.clone());
+        if alias.is_some() {
+            self.mixed.renamed.insert(name.clone());
+        }
+        if let Some((other, prior)) = self.mixed.fields.get(&id) {
+            if !other.same_value_type(ty) && self.mixed.renamed.contains(&name) {
+                let t = alias.unwrap_or_else(|| d.tok.clone());
+                let msg = format!(
+                    "{format}.{field} is {} but {name} is {}.",
+                    describe(ty),
+                    describe(other)
+                );
+                let prior = prior.clone();
+                for (code, tok, related) in [("RNF6033", &prior, &t), ("RNF7408", &t, &prior)] {
+                    self.report(
+                        "input-rename-conflict",
+                        Some(code),
+                        Certainty::Conditional,
+                        tok,
+                        msg.clone(),
+                        "Check the I specification and both field definitions against the listing."
+                            .into(),
+                        Some(related.at),
+                    );
+                }
+            }
+        } else {
+            self.mixed
+                .fields
+                .insert(id, (ty.clone(), alias.unwrap_or_else(|| d.tok.clone())));
+        }
+        name
+    }
+    fn compare(&mut self, scope: Scope, t: &Tok, expected: &Ty, code: &'static str, context: &str) {
+        if let Some((actual, def)) = get(&self.mixed.fields, scope, &t.text)
+            && !actual.same_value_type(expected)
+        {
+            self.report("operand-layout",Some(code),Certainty::Conditional,t,
+                format!("{context} expects {} but {} is {}.",describe(expected),t.text,describe(actual)),
+                "Verify the field type, length and decimal positions against the current definitions.".into(),Some(def.at));
+        }
+    }
+    // Follow dependencies from typed roots, without recursion or a declaration-order requirement.
+    fn inherit_types(&mut self) {
+        let mut dependents: Scoped<Vec<(Scope, Tok)>> = Map::new();
+        for d in &self.m.defs {
+            if d.kind != Type::Field {
+                continue;
+            }
+            let Some(base) = self.lookup(d.scope, &d.name).and_then(|n| n.like.as_ref()) else {
+                continue;
+            };
+            let scope = d.scope.filter(|id| {
+                self.local
+                    .get(id)
+                    .is_some_and(|names| names.contains_key(base))
+            });
+            dependents
+                .entry((scope, base.clone()))
+                .or_default()
+                .push((d.scope, d.tok.clone()));
+        }
+        let mut ready: Vec<_> = dependents
+            .keys()
+            .filter(|k| self.mixed.fields.contains_key(*k))
+            .cloned()
+            .collect();
+        while let Some(key) = ready.pop() {
+            let Some(children) = dependents.remove(&key) else {
+                continue;
+            };
+            let ty = self.mixed.fields[&key].0.clone();
+            for (scope, t) in children {
+                let id = (scope, t.text.clone());
+                if let std::collections::btree_map::Entry::Vacant(slot) =
+                    self.mixed.fields.entry(id.clone())
+                {
+                    slot.insert((ty.clone(), t));
+                    ready.push(id);
+                }
+            }
+        }
+    }
+    pub(super) fn mixed_checks(&mut self) {
+        self.inherit_types();
+        for t in self.mixed.outputs.clone() {
+            self.field_operand(&t, None, "O specification");
+        }
+        for c in self.m.calcs.iter().filter(|c| !c.sql) {
+            let Some(op) = c.toks.first() else { continue };
+            let fixed = self.mixed.fixed.contains(&op.at);
+            let scope = c.scope;
+            if fixed && op.is("KFLD") {
+                if let Some(t) = c.toks.iter().find(|t| t.column >= 50) {
+                    self.field_operand(t, scope, "KFLD");
+                }
+            } else if fixed && op.is("TIME") {
+                if let Some(t) = c.toks.iter().find(|t| t.column >= 50)
+                    && let Some((ty @ (Ty::Packed(n, s) | Ty::Decimal(n, s)), def)) =
+                        get(&self.mixed.fields, scope, &t.text)
+                    && (*s != 0 || !matches!(n, 6 | 12 | 14))
+                {
+                    self.report(
+                        "time-result",
+                        Some("RNF7056"),
+                        Certainty::Definite,
+                        t,
+                        format!("TIME result {} is {}.", t.text, describe(ty)),
+                        "Use a numeric result with 6, 12 or 14 digits and no decimal places."
+                            .into(),
+                        Some(def.at),
+                    );
+                }
+            } else if fixed && op.is("LOOKUP") {
+                if let [_, arg, array, ..] = c.toks.as_slice()
+                    && arg.column < 26
+                    && array.column >= 36
+                    && let Some((ty, _)) = get(&self.mixed.fields, scope, &array.text)
+                    && self.mixed.arrays.contains(&(
+                        if self.mixed.fields.contains_key(&(scope, array.text.clone())) {
+                            scope
+                        } else {
+                            None
+                        },
+                        array.text.clone(),
+                    ))
+                {
+                    let ty = ty.clone();
+                    self.compare(scope, arg, &ty, "RNF7021", &array.text);
+                }
+            } else if operation(&c.toks)
+                .is_some_and(|op| matches!(op, "CHAIN" | "SETLL" | "SETGT" | "READE" | "READPE"))
+            {
+                let [key, file, ..] = operands(&c.toks) else {
+                    continue;
+                };
+                if key.kind != Kind::Word || file.kind != Kind::Word {
+                    continue;
+                }
+                let Some(keys) = get(&self.mixed.keys, scope, &file.text) else {
+                    continue;
+                };
+                if let Some(list) = get(&self.mixed.lists, scope, &key.text) {
+                    let pairs: Vec<_> = list
+                        .iter()
+                        .zip(keys)
+                        .filter_map(|(t, k)| Some((t.clone(), k.clone()?)))
+                        .collect();
+                    for (t, ty) in pairs {
+                        self.compare(scope, &t, &ty, "RNF7073", &file.text);
+                    }
+                } else if let Some(Some(ty)) = keys.first() {
+                    self.compare(scope, key, &ty.clone(), "RNF7078", &file.text);
+                }
+            }
+        }
+    }
+}

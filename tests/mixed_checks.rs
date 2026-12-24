@@ -1,0 +1,217 @@
+use rpgiv_rs::check::{Catalog, Options, Unit, check};
+const FILE: &str = "     FSTOCK     IF   E           K DISK";
+fn scan(src: &str, width: usize) -> Unit {
+    let mut cat = Catalog::default();
+    cat.add_dds("STOCK",&format!("     A          R RF\n     A            CLAVE          9P 0\n     A            ARG        {width:5}P 0\n     A          K CLAVE")).unwrap();
+    check(
+        "demo.rpgle",
+        src,
+        &|_: &str, _: &str| None,
+        &cat,
+        &Options::default(),
+    )
+}
+fn ids(u: &Unit) -> Vec<&str> {
+    u.findings
+        .iter()
+        .map(|f| f.ibm_message.unwrap_or(f.rule))
+        .collect()
+}
+fn c(a: &str, op: &str, b: &str, r: &str) -> String {
+    format!("     C     {a:<14}{op:<10}{b:<14}{r}")
+}
+fn d(name: &str, ty: &str, keys: &str) -> String {
+    let w = if ty.ends_with('A') { 15 } else { 17 };
+    format!(
+        "     D{name:<15}  S {ty:>w$}{:pad$}{keys}",
+        "",
+        pad = 18 - w
+    )
+}
+#[test]
+fn mixed_key_list_and_single() {
+    for call in [
+        c("LISTA", "CHAIN", "STOCK", ""),
+        "      /free\n       chain lista stock;\n      /end-free".into(),
+    ] {
+        let src = format!(
+            "{FILE}\n{}\n{}\n{call}",
+            c("LISTA", "KLIST", "", ""),
+            c("", "KFLD", "", "ARG")
+        );
+        assert_eq!(ids(&scan(&src, 12)), ["RNF7073"]);
+        assert!(ids(&scan(&src, 9)).is_empty());
+        assert_eq!(ids(&scan(&src.replace("ARG", "MISSING"), 9)), ["RNF7030"]);
+    }
+    for call in [
+        c("ARG", "CHAIN", "RF", ""),
+        "       chain arg stock;".into(),
+    ] {
+        let src = format!("{FILE}\n{call}");
+        assert_eq!(ids(&scan(&src, 12)), ["RNF7078"]);
+        assert!(ids(&scan(&src, 9)).is_empty());
+    }
+}
+#[test]
+fn fixed_lookup_and_time() {
+    for (left, right, valid) in [("12A", "4A", "4A"), ("4S 0", "9P 0", "9P 0")] {
+        let source = |t| {
+            format!(
+                "{}\n{}\n{:<74}01",
+                d("ELEM", t, ""),
+                d("ARR", right, "DIM(5)"),
+                c("ELEM", "LOOKUP", "ARR", "")
+            )
+        };
+        assert_eq!(ids(&scan(&source(left), 9)), ["RNF7021"]);
+        assert!(ids(&scan(&source(valid), 9)).is_empty());
+    }
+    for t in ["6P 0", "12P 0", "14P 0", "9P 0"] {
+        let src = format!("{}\n{}", d("RECIBO", t, ""), c("", "TIME", "", "RECIBO"));
+        assert_eq!(
+            ids(&scan(&src, 9)),
+            if t == "9P 0" { vec!["RNF7056"] } else { vec![] }
+        );
+    }
+}
+#[test]
+fn input_rename_and_output_field() {
+    let source = |out| {
+        format!(
+            "{FILE}\n{}\n     IRF\n     I              {:<28}ALIAS\n     ORF        E\n     O                       {out}",
+            d("ALIAS", "9P 0", ""),
+            "ARG"
+        )
+    };
+    let u = scan(&source("ALIAS"), 12);
+    assert_eq!(ids(&u), ["RNF6033", "RNF7408"]);
+    assert!(u.incomplete.iter().any(|g| g.check == "io-specifications"));
+    assert!(ids(&scan(&source("ALIAS"), 9)).is_empty());
+    assert_eq!(ids(&scan(&source("UNKNOWN"), 9)), ["RNF7030"]);
+}
+
+#[test]
+fn compound_keys_follow_logical_key_order_and_fixed_result_lengths() {
+    let mut cat = Catalog::default();
+    cat.add_dds("BASE","     A          R RF\n     A            SHORT          2P 0\n     A            LONG          12P 0").unwrap();
+    cat.add_dds(
+        "STOCK",
+        &format!(
+            "{:<44}PFILE(BASE)\n     A          K LONG\n     A          K SHORT",
+            "     A          R RF"
+        ),
+    )
+    .unwrap();
+    let source = |a, b| {
+        format!(
+            "{FILE}\n{}\n{}\n{}\n       chain liste stock;",
+            c("LISTE", "KLIST", "", ""),
+            c("", "KFLD", "", a),
+            c("", "KFLD", "", b)
+        )
+    };
+    let run = |src: &str| {
+        check(
+            "test.rpgle",
+            src,
+            &|_: &str, _: &str| None,
+            &cat,
+            &Options::default(),
+        )
+    };
+    let bad = run(&source("SHORT", "LONG"));
+    assert_eq!(ids(&bad), ["RNF7073", "RNF7073"]);
+    assert!(ids(&run(&source("LONG", "SHORT"))).is_empty());
+    let declared = |w| {
+        format!(
+            "{FILE}\n{:<63}{w:5} 0\n       chain localkey stock;",
+            c("", "Z-ADD", "1", "LOCALKEY")
+        )
+    };
+    assert_eq!(ids(&run(&declared(9))), ["RNF7078"]);
+    assert!(ids(&run(&declared(12))).is_empty());
+}
+
+#[test]
+fn free_key_after_fixed_declaration_and_catalog_without_types() {
+    let src = format!(
+        "{FILE}\n{}\n       chain localkey stock;",
+        d("LOCALKEY", "12P 0", "")
+    );
+    assert_eq!(ids(&scan(&src, 9)), ["RNF7078"]);
+    let mut cat = Catalog::default();
+    cat.add_json(r#"{"STOCK":{"RF":["CLAVE"]}}"#).unwrap();
+    let u = check(
+        "test.rpgle",
+        &src,
+        &|_: &str, _: &str| None,
+        &cat,
+        &Options::default(),
+    );
+    assert!(u.findings.is_empty());
+}
+
+#[test]
+fn global_define_resolves_before_and_after_kfld_across_procedures() {
+    let list = format!(
+        "{}\n{}",
+        c("LISTA", "KLIST", "", ""),
+        c("", "KFLD", "", "ALIAS")
+    );
+    let define = c("*LIKE", "DEFINE", "ARG", "ALIAS");
+    for cards in [format!("{define}\n{list}"), format!("{list}\n{define}")] {
+        for (key, code) in [("lista", "RNF7073"), ("alias", "RNF7078")] {
+            let src = format!(
+                "{FILE}\n{cards}\n       dcl-proc work;\n       chain {key} stock;\n       end-proc;"
+            );
+            assert!(
+                ids(&scan(&src, 9)).is_empty(),
+                "{:#?}",
+                scan(&src, 9).findings
+            );
+            assert_eq!(ids(&scan(&src, 12)), [code]);
+        }
+    }
+}
+
+#[test]
+fn output_array_uses_the_declared_base_name() {
+    let mut src = format!("{}\n     OREPORT    E", d("ARR", "4A", "DIM(4)"));
+    for i in 1..=4 {
+        src.push_str(&format!("\n     O                       ARR({i})"));
+    }
+    assert!(ids(&scan(&src, 9)).is_empty());
+    src.push_str("\n     O                       ABSENT(1)");
+    assert_eq!(ids(&scan(&src, 9)), ["RNF7030"]);
+}
+
+#[test]
+fn mixed_unit_resolves_eighteen_key_fields_one_direct_key_and_five_outputs() {
+    let mut src = format!("{FILE}\n{}", d("ARR", "4A", "DIM(5)"));
+    for i in 1..=18 {
+        let key = format!("A{i}");
+        let define = c("*LIKE", "DEFINE", "ARG", &key);
+        if i % 2 == 0 {
+            src.push_str(&format!("\n{define}"));
+        }
+        src.push_str(&format!(
+            "\n{}\n{}\n{}",
+            c(&format!("LIST{i}"), "KLIST", "", ""),
+            c("", "KFLD", "", &key),
+            c(&format!("LIST{i}"), "CHAIN", "STOCK", "")
+        ));
+        if i % 2 != 0 {
+            src.push_str(&format!("\n{define}"));
+        }
+    }
+    src.push_str("\n     OREPORT    E");
+    for i in 1..=5 {
+        src.push_str(&format!("\n     O                       ARR({i})"));
+    }
+    src.push_str("\n       dcl-proc readOne;\n       chain a1 stock;\n       end-proc;");
+    let good = scan(&src, 9);
+    assert!(good.findings.is_empty(), "{:?}", good.findings);
+    let bad = scan(&src, 12);
+    assert_eq!(ids(&bad).iter().filter(|m| **m == "RNF7073").count(), 18);
+    assert_eq!(ids(&bad).iter().filter(|m| **m == "RNF7078").count(), 1);
+}
