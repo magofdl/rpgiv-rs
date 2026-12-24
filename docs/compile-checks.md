@@ -39,6 +39,12 @@ Two unqualified externally described data structures in the same scope can expos
 
 Use QUALIFIED, a distinct PREFIX or an explicit EXTFLD rename. An explicit rename takes precedence over PREFIX. See the [IBM ILE RPG Reference on external data structures](https://www.ibm.com/docs/it/ssw_ibm_i_76/pdf/sc092508.pdf#page=252). The checker handles simple external names and limits *KEY extraction to listed keys. Missing descriptions, unavailable key metadata and unresolved rename targets leave incomplete checks. EXTFIELD is not treated as an alias for EXTFLD. A reduced catalog can hide collisions when it omits fields. A clean local report cannot establish catalog completeness or predict subsequent compiler diagnostics.
 
+### Missing LIKE base on a based field
+
+For `dcl-s view like(code) based(ptr);` with no visible `code`, the checker reports a primary RNF7030 on `code` and a derived RNF7030 on `view`. An `IF` that uses this view can produce a derived RNF7503. Repeated uses of the same view within that condition count once. In JSON, follow `declared_at` from the IF to the view and then to the unresolved operand. Fix the missing base first.
+
+Catalog entries alone do not declare fields. If a QUALIFIED template named `shape` supplies the field, use `like(shape.code)`. A missing copy or external description leaves name resolution incomplete. Conversely, a catalog that incorrectly exposes the field can hide the problem. This prediction is limited to a direct, simple LIKE on a standalone BASED field and its IF consumers. Other unresolved references retain their existing diagnostics.
+
 ### Qualified LIKE dependencies
 
 For a simple `LIKE(T.P)`, the checker looks up the visible declaration of `T` and checks its own members after renaming. A global `P`, another structure's field and the field being declared cannot satisfy this lookup. This covers directly declared QUALIFIED structures and EXTNAME formats. Nested paths, inherited LIKEDS layouts and indexed expressions are outside this check.

@@ -3608,3 +3608,81 @@ fn native_subst_and_div_in_unreachable_branch_follow_declared_types() {
     assert_eq!(found(&u), [("div-operand", 12)]);
     assert_eq!(u.findings[0].ibm_message, Some("RNF0551"));
 }
+
+#[test]
+fn based_like_missing_base_and_if_are_one_root_and_two_consequences() {
+    use rpgiv_rs::check::Occurrence::{Derived, Primary};
+    let src = "**free\nctl-opt nomain;\ndcl-s p pointer;\ndcl-s aliasX like(campoX) based(p);\ndcl-proc revisar export;\nif aliasX = 'L';\nreturn;\nendif;\nend-proc;";
+    let catalog = r#"{"PARTS":{"REC":["CAMPOX"]}}"#;
+    for cat in ["{}", catalog] {
+        let u = unit_with(src, &[], cat, &Options::default());
+        assert_eq!(
+            found(&u),
+            [
+                ("undefined-reference", 4),
+                ("based-like", 4),
+                ("based-like-if", 6)
+            ]
+        );
+        assert_eq!(
+            u.findings
+                .iter()
+                .map(|f| (f.ibm_message, f.occurrence))
+                .collect::<Vec<_>>(),
+            [
+                (Some("RNF7030"), Primary),
+                (Some("RNF7030"), Derived),
+                (Some("RNF7503"), Derived)
+            ]
+        );
+        assert_eq!(u.findings[0].at.column, 19);
+        assert_eq!(u.findings[1].at.column, 7);
+        assert_eq!(u.findings[1].declared_at.as_ref(), Some(&u.findings[0].at));
+        assert_eq!(u.findings[2].declared_at.as_ref(), Some(&u.findings[1].at));
+        assert!(u.incomplete.is_empty());
+    }
+    let with_ds = src.replace(
+        "dcl-s p pointer;",
+        "dcl-ds shape extname('PARTS') qualified template end-ds;\ndcl-s p pointer;",
+    );
+    let run = |text: &str| unit_with(text, &[], catalog, &Options::default());
+    assert_eq!(run(&with_ds).findings.len(), 3);
+    for fixed in [
+        with_ds.replace("like(campoX)", "like(shape.campoX)"),
+        with_ds.replace("qualified template", "template"),
+    ] {
+        let u = run(&fixed);
+        assert!(u.findings.is_empty() && u.incomplete.is_empty(), "{u:?}");
+    }
+    let shadow = run(&src.replace("if aliasX", "dcl-s aliasX char(1);\nif aliasX"));
+    assert_eq!(
+        found(&shadow),
+        [("undefined-reference", 4), ("based-like", 4)]
+    );
+    for missing in ["/copy types", "dcl-f unknown usage(*input);"] {
+        let u = run(&src.replace("dcl-s p pointer;", &format!("{missing}\ndcl-s p pointer;")));
+        assert!(u.findings.is_empty() && gaps(&u).contains(&"undefined-names"));
+    }
+    let plain = run(&src.replace(" based(p)", ""));
+    assert_eq!(found(&plain), [("undefined-reference", 4)]);
+    assert_eq!(plain.findings[0].ibm_message, None);
+}
+
+#[test]
+fn based_like_copy_trace_and_repeated_if_operand_count_one_cascade() {
+    let tmp = Temp::new("based-copy");
+    tmp.write("src/probe.rpgle","**free\nctl-opt nomain;\n/copy views\ndcl-proc probe export;\nif flag='A' or flag='B';\nreturn;\nendif;\nend-proc;");
+    tmp.write(
+        "src/views.rpgleinc",
+        "**free\ndcl-s ptr pointer;\ndcl-s flag like(code) based(ptr);",
+    );
+    let report = cli(&tmp.path("src"), &[], 1);
+    assert_eq!(
+        report["static_check"]["occurrences"],
+        json!({"primary":1,"derived":2,"repeated":0})
+    );
+    let issues = &report["units"][0]["findings"];
+    assert_eq!(issues[2]["line"], 5);
+    assert_eq!(issues[2]["declared_at"]["included_from"][0]["line"], 3);
+    assert_eq!(issues[2]["declared_at"]["file"], "views.rpgleinc");
+}

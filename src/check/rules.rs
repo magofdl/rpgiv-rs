@@ -69,6 +69,8 @@ struct Members {
 
 struct Rules<'a> {
     structures_by_decl: Map<(usize, usize), Members>,
+    // Only views whose base is demonstrably absent, keyed by expanded declaration.
+    broken_views: Map<(usize, usize), Position>,
     mixed: mixed::Mixed,
     e: &'a Expanded,
     m: &'a Model,
@@ -97,6 +99,7 @@ pub(super) fn run(
 ) -> (Vec<Finding>, Vec<Gap>, super::KeyTrace) {
     let mut r = Rules {
         structures_by_decl: Map::new(),
+        broken_views: Map::new(),
         mixed: mixed::Mixed::new(e, m),
         e,
         m,
@@ -1446,7 +1449,21 @@ impl<'a> Rules<'a> {
                         || siblings.iter().any(|d| d.name == target.text);
                     if !known {
                         // Only DDS fields can hide behind a missing description, never a DS name.
-                        self.undefined(&key.name, &target.clone(), key.name == "LIKE");
+                        if key.name == "LIKE"
+                            && key.args.len() == 1
+                            && def.kind == Type::Field
+                            && def.has("BASED")
+                            && siblings.is_empty()
+                            && self.e.missing.is_empty()
+                            && self.absent.is_empty()
+                            && self
+                                .lookup(scope, &def.name)
+                                .is_some_and(|n| n.seen.as_slice() == [def.tok.at])
+                        {
+                            self.missing_view_base(def, target);
+                        } else {
+                            self.undefined(&key.name, target, key.name == "LIKE");
+                        }
                     } else if key.name == "LIKE"
                         && let [base, dot, field] = key.args.as_slice()
                         && dot.is(".")
@@ -1476,6 +1493,75 @@ impl<'a> Rules<'a> {
                 | "ALT" | "STATIC" | "ALIGN" => (),
                 _ => self.template_uses(&key.args, scope, true),
             }
+        }
+    }
+    fn missing_view_base(&mut self, def: &Def, base: &Tok) {
+        let action = "Declare the base or qualify it with the structure that supplies the field.";
+        self.report(
+            "undefined-reference",
+            Some("RNF7030"),
+            Certainty::Definite,
+            base,
+            format!(
+                "LIKE({}) has no visible declaration in this scope.",
+                base.text
+            ),
+            action.into(),
+            None,
+        );
+        self.report(
+            "based-like",
+            Some("RNF7030"),
+            Certainty::Conditional,
+            &def.tok,
+            format!(
+                "The based field {} has no resolved type because LIKE({}) failed.",
+                def.name, base.text
+            ),
+            action.into(),
+            None,
+        );
+        let origin = self.position(base);
+        let view = self.findings.last_mut().unwrap();
+        view.occurrence = Occurrence::Derived;
+        view.declared_at = Some(origin);
+        self.broken_views.insert(def.tok.at, view.at.clone());
+    }
+
+    fn based_if(&mut self, calc: &Calc) {
+        if self.broken_views.is_empty() || operation(&calc.toks) != Some("IF") {
+            return;
+        }
+        let mut seen = Set::new();
+        for (tok, _) in uses(operands(&calc.toks)) {
+            let Some(name) = self.lookup(calc.scope, &tok.text) else {
+                continue;
+            };
+            let [at] = name.seen.as_slice() else { continue };
+            let Some(view) = self.broken_views.get(at).cloned() else {
+                continue;
+            };
+            let Some(root) = name.missing_like.as_deref() else {
+                continue;
+            };
+            if !seen.insert(*at) {
+                continue;
+            }
+            self.report(
+                "based-like-if",
+                Some("RNF7503"),
+                Certainty::Conditional,
+                tok,
+                format!(
+                    "IF uses {} whose based declaration depends on unresolved LIKE({root}).",
+                    tok.text
+                ),
+                "Resolve the based field's LIKE operand before revisiting the condition.".into(),
+                None,
+            );
+            let finding = self.findings.last_mut().unwrap();
+            finding.occurrence = Occurrence::Derived;
+            finding.declared_at = Some(view);
         }
     }
     fn undefined(&mut self, keyword: &str, tok: &Tok, external: bool) {
@@ -1662,6 +1748,7 @@ impl<'a> Rules<'a> {
         }
     }
     fn calculation(&mut self, calc: &Calc) {
+        self.based_if(calc);
         self.array_indices(calc);
         self.check_digits(&calc.toks);
         self.decpos_fields(&calc.toks, calc.scope, &[]);

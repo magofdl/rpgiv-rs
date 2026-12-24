@@ -457,7 +457,7 @@ fn summary(units: &[Unit], report: &Value) {
             let rule = group[0].rule;
             for f in group.iter().take(SHOWN) {
                 println!(
-                    "  ERROR {}:{}:{} [{rule}{}{}] {}",
+                    "  ERROR {}:{}:{} [{rule}{}{}{}] {}",
                     f.at.file,
                     f.at.line,
                     f.at.column,
@@ -465,6 +465,11 @@ fn summary(units: &[Unit], report: &Value) {
                     match f.certainty {
                         Certainty::Definite => "",
                         Certainty::Conditional => ", conditional",
+                    },
+                    if f.occurrence == Occurrence::Derived {
+                        ", derived"
+                    } else {
+                        ""
                     },
                     f.message
                 );

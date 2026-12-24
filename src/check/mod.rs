@@ -238,9 +238,20 @@ pub fn check_with_object_type(
             declared_at: None,
         });
     }
+    // The result name precedes LIKE in source. Show the missing base first
+    // while preserving the exact column of each identifier in the report.
+    fn order_at(f: &Finding) -> &Position {
+        if f.rule == "based-like" {
+            f.declared_at.as_ref().unwrap_or(&f.at)
+        } else {
+            &f.at
+        }
+    }
     findings.sort_by(|a, b| {
-        a.at.expansion_order()
-            .cmp(b.at.expansion_order())
+        order_at(a)
+            .expansion_order()
+            .cmp(order_at(b).expansion_order())
+            .then((a.rule == "based-like").cmp(&(b.rule == "based-like")))
             .then(a.rule.cmp(b.rule))
     });
     incomplete.extend(expanded.gaps());
