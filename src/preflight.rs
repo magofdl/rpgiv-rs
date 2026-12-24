@@ -1,7 +1,7 @@
 //! `rpgiv check`: examine every unit of a directory, then optionally launch the local trial.
 use rpgiv_rs::check::{
-    Availability, BindInventory, Catalog, Certainty, Copy, Naming, Opening, Options, Preprocessor,
-    ProgramAvailability, Target, Unit, assess_binding, check_with_target,
+    Availability, BindInventory, Catalog, Certainty, Copy, Naming, Occurrence, Opening, Options,
+    Preprocessor, ProgramAvailability, Target, Unit, assess_binding, check_with_target,
 };
 use serde_json::{Value, json};
 use std::{
@@ -529,6 +529,19 @@ fn summary(units: &[Unit], report: &Value) {
             }
         }
     }
+    let counts = &report["static_check"]["occurrences"];
+    if counts["derived"] != 0
+        || counts["repeated"] != 0
+        || report["static_check"]["klist_mismatch_sites"] != 0
+    {
+        println!(
+            "Findings: {} primary, {} derived, {} repeated. KLIST mismatch sites: {}.",
+            counts["primary"],
+            counts["derived"],
+            counts["repeated"],
+            report["static_check"]["klist_mismatch_sites"]
+        );
+    }
     let binding = &report["binding"];
     println!(
         "Binding inventory: {}",
@@ -598,12 +611,26 @@ pub fn execute(args: &[String]) -> Result<u8, String> {
         (_, 1..) => "incomplete",
         _ => "clean",
     };
+    let mut counts = [0usize; 3];
+    let mut uses = BTreeSet::new();
+    for f in units.iter().flat_map(|unit| &unit.findings) {
+        counts[match f.occurrence {
+            Occurrence::Primary => 0,
+            Occurrence::Derived => 1,
+            Occurrence::Repeated => 2,
+        }] += 1;
+        if let Some(at) = &f.used_at {
+            uses.insert(at);
+        }
+    }
     let mut report = json!({
         "schema": 1,
         "tool": format!("rpgiv {}", env!("CARGO_PKG_VERSION")),
         "static_check": {
             "status": status,
             "units": units.len(),
+            "occurrences":{"primary":counts[0],"derived":counts[1],"repeated":counts[2]},
+            "klist_mismatch_sites":uses.len(),
             "errors": {"definite": definite, "conditional": conditional, "locations": locations},
             "warnings": units.iter().map(|u| u.warnings.len()).sum::<usize>(),
             "incomplete": incomplete,

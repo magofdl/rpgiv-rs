@@ -112,7 +112,15 @@ Supply the corresponding physical or logical DDS descriptions with `--catalog`. 
 
 Unqualified EXTNAME structures contribute scalar field types, including simple PREFIX and EXTFLD renames. Local or qualified files contribute access keys without exposing implicit fields. A fixed `*LIKE DEFINE` makes the result name visible even before the card occurs. A free CHAIN in a procedure can use a global alias or key list. The checker follows simple LIKE chains after collecting declarations. See the [synthetic controls](../tests/mixed_checks.rs).
 
-For repeated KLIST uses, RNF7073 points to the KFLD and identifies the operation site in the message. For conflicting I renames, the checker groups RNF6033 by shared name and reports RNF7408 separately at each incompatible input mapping with a link to its declaration. This grouping is a local diagnostic convention. A secondary message does not necessarily imply a separate source defect.
+Explicit I renames take precedence over implicit file inputs when choosing a shared field type. Explicit scalar declarations retain their types. A global alias created with `*LIKE DEFINE` keeps the type of its base when used with a local file and a renamed format. Local record receivers do not replace global key fields. Key checks include keyed DELETE and simple LIKE members of unqualified structures. A [KFLD null indicator](https://www.ibm.com/docs/en/i/7.5.0?topic=codes-kfld-define-parts-key) in factor 2 does not change the order of the result fields.
+
+Use `static_check.occurrences` to separate the following local diagnostic categories. Their sum equals the number of findings, including conditional ones. These are review aids, not native severity counts.
+
+- `primary` includes the first RNF6033 per conflicting shared name, the first RNF7073 for a KFLD in a given scope and target, and findings without a known relationship.
+- `derived` marks each RNF7408 input mismatch linked to the shared field declaration. Check the related definition before changing individual inputs.
+- `repeated` marks later RNF7073 uses of the same KFLD in that scope against that target. Each finding retains the KFLD position and records the operation in `used_at`. Compare `static_check.klist_mismatch_sites` with distinct operation positions in a listing. Several bad components at one operation count as one use site.
+
+Classification is per unit. The checker does not infer a unique root cause for unrelated messages or count identical native listing events automatically.
 
 Unknown widths are skipped. The checker does not validate array bounds, general expressions, join files, complex DDS references, or all input and output specifications. Findings for layout comparisons are conditional and do not reproduce native message counts. Check the compiler listing for the actual target. See IBM's [input overrides](https://www.ibm.com/docs/en/i/7.4.0?topic=files-using-input-specifications-modify-external-description), [output field names](https://www.ibm.com/docs/en/i/7.4.0?topic=files-using-output-specifications) and [TIME formats](https://www.ibm.com/docs/en/i/7.5.0?topic=codes-time-retrieve-time-date).
 

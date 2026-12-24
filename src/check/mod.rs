@@ -42,8 +42,19 @@ pub enum Certainty {
     /// A missing input or an undocumented compiler decision could change the result.
     Conditional,
 }
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Occurrence {
+    #[default]
+    Primary,
+    Derived,
+    Repeated,
+}
 #[derive(Clone, Debug, Serialize)]
 pub struct Finding {
+    pub occurrence: Occurrence,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub used_at: Option<Position>,
     pub rule: &'static str,
     /// Message IBM i is expected to issue, when public documentation or listings identify it.
     pub ibm_message: Option<&'static str>,
@@ -152,6 +163,8 @@ pub fn check_with_target(
     let (mut findings, mut incomplete) = rules::run(&expanded, &model, catalog, options, target);
     for (message, at) in &expanded.problems {
         findings.push(Finding {
+            occurrence: Occurrence::Primary,
+            used_at: None,
             rule: "directive",
             ibm_message: None,
             certainty: Certainty::Definite,

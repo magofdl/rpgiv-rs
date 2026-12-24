@@ -320,3 +320,93 @@ fn external_field_rename_and_prefix_preserve_key_attributes() {
         assert!(ids(&external_keys(&src, 12)).is_empty());
     }
 }
+
+#[test]
+fn nullable_key_indicator_preserves_list_order() {
+    let mut cat = Catalog::default();
+    cat.add_dds("STOCK","     A          R RF\n     A            FIRST          9P 0       ALWNULL\n     A            SECOND         4P 0\n     A          K FIRST\n     A          K SECOND").unwrap();
+    let run = |w1, w2| {
+        let src = format!(
+            "     H                                     ALWNULL(*USRCTL)\n{FILE}\n{}\n{}\n{}\n{}\n{}\n       chain seq stock;",
+            d("A1", w1, ""),
+            d("A2", w2, ""),
+            c("SEQ", "KLIST", "", ""),
+            c("", "KFLD", "*IN01", "A1"),
+            c("", "KFLD", "", "A2")
+        );
+        check(
+            "demo.rpgle",
+            &src,
+            &|_: &str, _: &str| None,
+            &cat,
+            &Options::default(),
+        )
+    };
+    assert_eq!(ids(&run("4P 0", "9P 0")), ["RNF7073", "RNF7073"]);
+    assert_eq!(run("9P 0", "4P 0").findings.len(), 0);
+    assert_eq!(run("9P 0", "7P 0").findings[0].at.line, 7);
+}
+
+#[test]
+fn key_types_follow_unqualified_like_members_and_delete() {
+    let src = "**free\ndcl-f stock keyed usage(*input:*delete);\ndcl-ds work;\nitem like(arg);\nend-ds;\nchain item stock;\ndelete item stock;";
+    assert_eq!(ids(&scan(src, 12)), ["RNF7078", "RNF7078"]);
+    assert!(scan(src, 9).findings.is_empty());
+}
+#[test]
+fn unrenamed_external_input_length_conflict() {
+    let src = format!("{FILE}\n{}", d("ARG", "9P 0", ""));
+    let bad = scan(&src, 12);
+    assert!(ids(&bad).contains(&"RNF7408"));
+    assert!(scan(&src, 9).findings.is_empty());
+}
+
+#[test]
+fn renamed_global_controls_both_direct_and_inherited_local_searches() {
+    let run = |width, first: bool| {
+        let mut cat = Catalog::default();
+        cat.add_dds(
+            "MASTER",
+            &format!("     A          R MASTERREC\n     A            EXTID      {width:5}P 0"),
+        )
+        .unwrap();
+        for (name, fmt) in [
+            ("OTHER", "OTHERREC"),
+            ("INDEX", "INDEXREC"),
+            ("FICHERO", "FORMATO1"),
+        ] {
+            cat.add_dds(name,&format!("     A          R {fmt}\n     A            GLOBALID       9P 0\n     A          K GLOBALID")).unwrap();
+        }
+        let master = "     FMASTER    IF   E             DISK";
+        let other = "     FOTHER     IF   E           K DISK";
+        let (a, b) = if first {
+            (master, other)
+        } else {
+            (other, master)
+        };
+        let src=format!("{a}\n{b}\n     FINDEX     IF   E           K DISK\n     IMASTERREC\n     I              {:<28}GLOBALID\n{}\n{}\n       dcl-proc work;
+       dcl-f fichero keyed rename(formato1:formato2);
+       dcl-ds ds likerec(formato2:*input);
+       chain aliasid formato2 ds;
+       end-proc;","EXTID",c("*LIKE","DEFINE","GLOBALID","ALIASID"),c("GLOBALID","CHAIN","INDEX",""));
+        check(
+            "demo.rpgle",
+            &src,
+            &|_: &str, _: &str| None,
+            &cat,
+            &Options::default(),
+        )
+    };
+    for first in [true, false] {
+        let bad = run(12, first);
+        let lines = bad
+            .findings
+            .iter()
+            .filter(|f| f.ibm_message == Some("RNF7078"))
+            .map(|f| f.at.line)
+            .collect::<Vec<_>>();
+        assert_eq!(lines, [7, 11], "{:#?}", bad.findings);
+        assert_eq!(ids(&bad).iter().filter(|m| **m == "RNF7408").count(), 2);
+        assert!(run(9, first).findings.is_empty());
+    }
+}

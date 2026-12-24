@@ -5,7 +5,7 @@
 mod mixed;
 use super::expand::{Directive, Expanded};
 use super::model::{Calc, Def, Kind, Model, Tok, Type, assigned};
-use super::{Catalog, Certainty, Finding, Gap, Options, Position, Preprocessor};
+use super::{Catalog, Certainty, Finding, Gap, Occurrence, Options, Position, Preprocessor};
 use std::collections::{BTreeMap as Map, BTreeSet as Set};
 
 #[derive(Default)]
@@ -137,6 +137,8 @@ pub(super) fn run(
     }
     for (message, at) in &m.problems {
         r.findings.push(Finding {
+            occurrence: Occurrence::Primary,
+            used_at: None,
             rule: "structure",
             ibm_message: None,
             certainty: Certainty::Definite,
@@ -312,6 +314,8 @@ impl<'a> Rules<'a> {
     ) {
         let at = self.position(tok);
         self.findings.push(Finding {
+            occurrence: Occurrence::Primary,
+            used_at: None,
             rule,
             ibm_message,
             certainty,
@@ -466,6 +470,7 @@ impl<'a> Rules<'a> {
     // Files ---------------------------------------------------------------------------
 
     fn files(&mut self) {
+        let mut implicit = Vec::new();
         let m = self.m;
         for def in m.defs.iter().filter(|d| d.kind == Type::File) {
             let template = def.has("TEMPLATE");
@@ -550,11 +555,21 @@ impl<'a> Rules<'a> {
                     continue;
                 }
                 for field in fields {
-                    let visible =
-                        self.external_alias(def, &internal, &field, layout.fields.get(&field));
+                    let (visible, alias) = self.input_name(def, &internal, &field);
                     self.file_field(def, &file, &visible);
+                    if let Some(ty) = layout.fields.get(&field) {
+                        if let Some(t) = alias {
+                            self.input_type(&internal, &field, visible, ty, t);
+                        } else {
+                            implicit.push((def, internal.clone(), field, visible, ty.clone()));
+                        }
+                    }
                 }
             }
+        }
+        // Explicit I renames establish the visible field before implicit file inputs.
+        for (def, format, field, name, ty) in implicit {
+            self.input_type(&format, &field, name, &ty, def.tok.clone());
         }
     }
     fn file_field(&mut self, def: &Def, file: &str, field: &str) {
@@ -1501,6 +1516,8 @@ impl<'a> Rules<'a> {
         for (path, at) in &self.e.relative_paths {
             if target.matching_incdir == Some(false) {
                 self.findings.push(Finding {
+                    occurrence: Occurrence::Primary,
+                    used_at: None,
                     rule: "compile-incdir",
                     ibm_message: Some("RNF0273"),
                     certainty: Certainty::Conditional,

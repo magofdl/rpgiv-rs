@@ -21,11 +21,12 @@ pub(super) struct Mixed {
     arrays: Set<(Scope, String)>,
     lists: Scoped<Vec<Tok>>,
     keys: Scoped<Vec<Option<Ty>>>,
-    renamed: Set<String>,
+    compared: Set<(Position, Scope, String)>,
     reported_definitions: Set<String>,
     aliases: Map<(String, String), Tok>,
     outputs: Vec<Tok>,
     fixed: Set<(usize, usize)>,
+    input_sites: Set<(usize, usize)>,
 }
 
 fn word(card: &[char], at: (usize, usize), column: usize, end: usize) -> Option<Tok> {
@@ -80,6 +81,11 @@ impl Mixed {
         let mut format = String::new();
         for l in &e.lines {
             match l.card {
+                Card::Spec('F')
+                    if matches!(l.text.chars().nth(16), Some('I' | 'U' | 'i' | 'u')) =>
+                {
+                    out.input_sites.insert(l.at);
+                }
                 Card::Spec('C' | 'D') => {
                     lines.insert(l.at, l.text.as_str());
                     if l.card == Card::Spec('C') {
@@ -94,6 +100,7 @@ impl Mixed {
                         } else if let (Some(old), Some(new)) =
                             (word(&card, l.at, 21, 30), word(&card, l.at, 49, 62))
                         {
+                            out.input_sites.insert(l.at);
                             out.aliases.insert((format.clone(), old.text), new);
                         }
                     } else if word(&card, l.at, 7, 16).is_none()
@@ -113,6 +120,15 @@ impl Mixed {
             }
         }
         for d in &m.defs {
+            if d.kind == Type::File
+                && !d.fixed
+                && !d.has("PRINTER")
+                && !d.has("WORKSTN")
+                && d.key("USAGE")
+                    .is_none_or(|k| k.args.iter().any(|a| a.is("*INPUT") || a.is("*UPDATE")))
+            {
+                out.input_sites.insert(d.tok.at);
+            }
             let mut add = |f: &Def| {
                 if f.kind == Type::Field
                     && let Some(ty) = declared(f, &lines)
@@ -139,8 +155,10 @@ impl Mixed {
                     out.lists.insert(id.clone(), vec![]);
                     current = Some(id);
                 }
-                [op, field] if op.is("KFLD") => {
-                    if let Some(id) = &current
+                [op, ..] if op.is("KFLD") && out.fixed.contains(&op.at) => {
+                    // Factor 2 can hold a null indicator. Only the result names the key.
+                    if let Some(field) = c.toks.iter().find(|t| t.column >= 50)
+                        && let Some(id) = &current
                         && id.0 == c.scope
                         && let Some(list) = out.lists.get_mut(id)
                     {
@@ -187,13 +205,7 @@ fn describe(ty: &Ty) -> String {
     }
 }
 impl Rules<'_> {
-    pub(super) fn external_alias(
-        &mut self,
-        d: &Def,
-        format: &str,
-        field: &str,
-        ty: Option<&Ty>,
-    ) -> String {
+    pub(super) fn input_name(&self, d: &Def, format: &str, field: &str) -> (String, Option<Tok>) {
         let normal = prefixed(d, field);
         let alias = self
             .mixed
@@ -202,14 +214,12 @@ impl Rules<'_> {
             .or_else(|| self.mixed.aliases.get(&(format.into(), normal.clone())))
             .cloned();
         let name = alias.as_ref().map_or(normal, |a| a.text.clone());
-        let Some(ty) = ty else { return name };
+        (name, alias)
+    }
+    pub(super) fn input_type(&mut self, format: &str, field: &str, name: String, ty: &Ty, t: Tok) {
         let id = (None, name.clone());
-        if alias.is_some() {
-            self.mixed.renamed.insert(name.clone());
-        }
         if let Some((other, prior)) = self.mixed.fields.get(&id) {
-            if !other.same_value_type(ty) && self.mixed.renamed.contains(&name) {
-                let t = alias.unwrap_or_else(|| d.tok.clone());
+            if !other.same_value_type(ty) && self.mixed.input_sites.contains(&t.at) {
                 let msg = format!(
                     "{format}.{field} is {} but {name} is {}.",
                     describe(ty),
@@ -237,13 +247,11 @@ impl Rules<'_> {
                     "Check this input mapping against the related declaration.".into(),
                     Some(prior.at),
                 );
+                self.findings.last_mut().unwrap().occurrence = Occurrence::Derived;
             }
         } else {
-            self.mixed
-                .fields
-                .insert(id, (ty.clone(), alias.unwrap_or_else(|| d.tok.clone())));
+            self.mixed.fields.insert(id, (ty.clone(), t));
         }
-        name
     }
     fn compare(&mut self, scope: Scope, t: &Tok, expected: &Ty, code: &'static str, context: &str) {
         if let Some((actual, def)) = get(&self.mixed.fields, scope, &t.text)
@@ -257,7 +265,11 @@ impl Rules<'_> {
     // Follow dependencies from typed roots, without recursion or a declaration-order requirement.
     fn inherit_types(&mut self) {
         let mut dependents: Scoped<Vec<(Scope, Tok)>> = Map::new();
-        for d in &self.m.defs {
+        let visible = self.m.defs.iter().flat_map(|d| {
+            let members = d.kind == Type::Interface || d.kind == Type::Ds && !qualified(d);
+            std::iter::once(d).chain(d.members.iter().filter(move |_| members))
+        });
+        for d in visible {
             if d.kind != Type::Field {
                 continue;
             }
@@ -342,9 +354,12 @@ impl Rules<'_> {
                     let ty = ty.clone();
                     self.compare(scope, arg, &ty, "RNF7021", &array.text);
                 }
-            } else if operation(&c.toks)
-                .is_some_and(|op| matches!(op, "CHAIN" | "SETLL" | "SETGT" | "READE" | "READPE"))
-            {
+            } else if operation(&c.toks).is_some_and(|op| {
+                matches!(
+                    op,
+                    "CHAIN" | "SETLL" | "SETGT" | "READE" | "READPE" | "DELETE"
+                )
+            }) {
                 let [key, file, ..] = operands(&c.toks) else {
                     continue;
                 };
@@ -367,7 +382,18 @@ impl Rules<'_> {
                             file.text, key.text, site.file, site.line
                         );
                         for (t, ty) in pairs {
+                            let before = self.findings.len();
                             self.compare(scope, &t, &ty, "RNF7073", &context);
+                            if let Some(f) = self.findings.get_mut(before) {
+                                f.used_at = Some(site.clone());
+                                if !self.mixed.compared.insert((
+                                    f.at.clone(),
+                                    scope,
+                                    file.text.clone(),
+                                )) {
+                                    f.occurrence = Occurrence::Repeated;
+                                }
+                            }
                         }
                     }
                 } else if let Some(Some(ty)) = keys.first() {

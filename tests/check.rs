@@ -1928,3 +1928,41 @@ end-proc;",
     assert_eq!(s["MAINTASK"]["status"], "unique");
     assert!(s["privateTask"].is_null());
 }
+
+#[test]
+fn mixed_report_separates_definition_conflicts_and_repeated_key_uses() {
+    let tmp = Temp::new("key-uses");
+    let dir = tmp.path("src");
+    tmp.write("catalog/STOCK.pf","     A          R RF\n     A            ID             9P 0\n     A            PRICE          7P 0\n     A          K ID");
+    tmp.write(
+        "src/demo.rpgle",
+        "     FSTOCK     IF   E           K DISK
+     DPRICE            S             10P 0
+     DSEARCHID         S             12P 0
+     C     LISTA         KLIST
+     C                   KFLD                    SEARCHID
+       chain lista stock;
+       setll lista stock;
+       reade(n) lista stock;",
+    );
+    let r = cli(&dir, &["--catalog", &tmp.path("catalog")], 1);
+    assert_eq!(
+        r["static_check"]["occurrences"],
+        json!({"primary":2,"derived":1,"repeated":2})
+    );
+    assert_eq!(r["static_check"]["klist_mismatch_sites"], 3);
+    let issues = r["units"][0]["findings"].as_array().unwrap();
+    assert_eq!(issues.len(), 5);
+    for (i, issue) in issues
+        .iter()
+        .filter(|f| f["ibm_message"] == "RNF7073")
+        .enumerate()
+    {
+        assert_eq!(issue["line"], 5);
+        assert_eq!(issue["used_at"]["line"], 6 + i);
+        assert_eq!(
+            issue["occurrence"],
+            if i == 0 { "primary" } else { "repeated" }
+        );
+    }
+}
