@@ -3,21 +3,46 @@ use super::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Family {
-    Numeric,
+    Numeric, // scale unknown
+    Whole,
+    ScaledOrFloat,
     Character,
     Time,
     Date,
     Timestamp,
 }
 use Family::*;
+impl Family {
+    fn base(self) -> Self {
+        match self {
+            Whole | ScaledOrFloat => Numeric,
+            other => other,
+        }
+    }
+}
 
 pub(super) fn declared(d: &Def) -> Option<Family> {
     if d.has("DIM") {
         return None;
     }
+    scalar_type(d)
+}
+pub(super) fn scalar_type(d: &Def) -> Option<Family> {
     d.positioned.as_ref().and_then(family).or_else(|| {
         d.keys.iter().find_map(|k| match k.name.as_str() {
-            "PACKED" | "ZONED" | "INT" | "UNS" | "FLOAT" => Some(Numeric),
+            "INT" | "UNS" => Some(Whole),
+            "FLOAT" => Some(ScaledOrFloat),
+            "PACKED" | "ZONED" => Some(match k.args.as_slice() {
+                [_] => Whole,
+                [_, colon, n] if colon.is(":") && n.kind == Kind::Number => {
+                    match n.text.parse::<u32>() {
+                        Ok(0) => Whole,
+                        Ok(_) => ScaledOrFloat,
+                        Err(_) => Numeric,
+                    }
+                }
+                _ => Numeric,
+            }),
             "CHAR" | "VARCHAR" => Some(Character),
             "TIME" => Some(Time),
             "DATE" => Some(Date),
@@ -37,14 +62,21 @@ pub(super) fn external(layout: &crate::check::catalog::Layout, field: &str) -> O
 pub(super) fn family(ty: &crate::Kind) -> Option<Family> {
     use crate::Kind as T;
     match ty {
-        T::Packed(..) | T::Decimal(..) | T::Int | T::Int3 => Some(Numeric),
+        T::Packed(_, 0) | T::Decimal(_, 0) | T::Int | T::Int3 => Some(Whole),
+        T::Packed(..) | T::Decimal(..) => Some(ScaledOrFloat),
         T::Char(_) | T::VarChar(_) => Some(Character),
         _ => None,
     }
 }
 fn expression(tokens: &[Tok]) -> Option<Family> {
     match tokens {
-        [t] if t.kind == Kind::Number => Some(Numeric),
+        [t] if t.kind == Kind::Number => Some(if t.text.bytes().all(|c| c.is_ascii_digit()) {
+            Whole
+        } else if t.text.contains('.') {
+            ScaledOrFloat
+        } else {
+            Numeric
+        }),
         [t] if t.kind == Kind::Text => Some(Character),
         [t] if t.kind == Kind::Temporal('T') => Some(Time),
         [t] if t.kind == Kind::Temporal('D') => Some(Date),
@@ -66,7 +98,8 @@ fn expression(tokens: &[Tok]) -> Option<Family> {
                 return None;
             }
             match fun.text.as_str() {
-                "%DEC" | "%DECH" | "%INT" | "%UNS" => Some(Numeric),
+                "%DEC" | "%DECH" => Some(Numeric),
+                "%INT" | "%UNS" | "%LEN" | "%DIV" => Some(Whole),
                 "%TIME" => Some(Time),
                 "%DATE" => Some(Date),
                 "%TIMESTAMP" => Some(Timestamp),
@@ -103,6 +136,17 @@ impl Rules<'_> {
     ) -> Option<Family> {
         // Follow LIKE in the declaration's own scope. Bound malformed cycles.
         for _ in 0..32 {
+            let mut indexed = false;
+            if let [array, open, index, close] = tokens
+                && array.kind == Kind::Word
+                && !array.text.starts_with('%')
+                && open.is("(")
+                && close.is(")")
+                && matches!(index.kind, Kind::Number | Kind::Word)
+            {
+                indexed = true;
+                tokens = &tokens[..1];
+            }
             match tokens {
                 [ds, dot, field] if dot.is(".") => {
                     let (members, _) = self.members_of(scope, &ds.text)?;
@@ -110,6 +154,9 @@ impl Rules<'_> {
                 }
                 [t] if t.kind == Kind::Word => {
                     let name = self.lookup(scope, &t.text)?;
+                    if name.array != indexed {
+                        return None;
+                    }
                     let [at] = name.seen.as_slice() else {
                         return None;
                     };
@@ -127,6 +174,69 @@ impl Rules<'_> {
             }
         }
         None
+    }
+    fn unknown_operand(&mut self, rule: &'static str, arg: &[Tok], context: &str) {
+        let Some(first) = arg.first() else { return };
+        let label = arg
+            .iter()
+            .take(12)
+            .map(|t| t.text.as_str())
+            .collect::<String>();
+        self.gaps.push(Gap::new(rule,format!("Cannot establish the operand type for {context}."),
+            "Supply typed DDS and the relevant declarations or verify the expression in the compiler listing.",
+            vec![label],Some(self.position(first))));
+    }
+    pub(super) fn div_operand(&mut self, scope: Option<usize>, arg: &[Tok], index: usize) {
+        match self.operand_family(scope,arg) {
+            Some(Whole)=>(),
+            Some(Numeric)|None=>self.unknown_operand("div-operand",arg,"%DIV (requires zero decimal positions)"),
+            Some(_)=>self.report("div-operand",None,Certainty::Conditional,&arg[0],
+                format!("Operand {} of %DIV requires a non-floating numeric value with zero decimal positions.",index+1),
+                "Verify the operand type and scale before choosing integer division.".into(),None)
+        }
+    }
+    pub(super) fn subst_operand(&mut self, scope: Option<usize>, arg: &[Tok]) {
+        match self.operand_family(scope, arg).map(Family::base) {
+            Some(Numeric) => self.report(
+                "subst-operand",
+                Some("RNF0361"),
+                Certainty::Conditional,
+                &arg[0],
+                "The first operand of %SUBST is numeric.".into(),
+                "Verify the external type and use character storage for substring operations."
+                    .into(),
+                None,
+            ),
+            None => self.unknown_operand("subst-operand", arg, "%SUBST"),
+            _ => (),
+        }
+    }
+    pub(super) fn const_argument(
+        &mut self,
+        scope: Option<usize>,
+        arg: &[Tok],
+        proto: &Def,
+        param: &Def,
+        index: usize,
+    ) {
+        let Some(expected @ (Character | Numeric)) = declared(param).map(Family::base) else {
+            return;
+        };
+        let context = format!("parameter {} of {}", index + 1, proto.name);
+        match self.operand_family(scope, arg).map(Family::base) {
+            Some(actual @ (Numeric | Character)) if actual != expected => self.report(
+                "argument-type",
+                None,
+                Certainty::Conditional,
+                &arg[0],
+                format!("The {actual:?} argument conflicts with {context} ({expected:?} CONST)."),
+                "Check the prototype and the argument's declared type before converting the value."
+                    .into(),
+                Some(param.tok.at),
+            ),
+            None => self.unknown_operand("argument-type", arg, &context),
+            _ => (),
+        }
     }
     pub(super) fn eval_checks(&mut self) {
         for c in self.m.calcs.iter().filter(|c| !c.sql) {
@@ -164,7 +274,7 @@ impl Rules<'_> {
             // ILE RPG Reference, EVAL: the expression and result types must
             // match. Restrict predictions to these scalar pairs.
             if matches!(
-                (to, from),
+                (to.base(), from.base()),
                 (Time | Date | Timestamp, Numeric)
                     | (Numeric, Time | Date | Timestamp | Character)
                     | (Character, Numeric | Time)
@@ -176,7 +286,11 @@ impl Rules<'_> {
                     Some("RNF7416"),
                     Certainty::Conditional,
                     &rhs[0],
-                    format!("Cannot directly assign a {from:?} expression to a {to:?} field."),
+                    format!(
+                        "Cannot directly assign a {:?} expression to a {:?} field.",
+                        from.base(),
+                        to.base()
+                    ),
                     "Use a matching type or an explicit conversion with the intended format."
                         .into(),
                     None,

@@ -83,6 +83,16 @@ For example, assign `%time()` to TIME and `%dec(%time():*hms)` to PACKED(6:0). S
 
 These checks inspect simple scalar names, one level of qualification, short LIKE chains (up to 32 resolution steps), numeric literals and selected conversion results. They do not validate conversion arguments, array expressions, arbitrary arithmetic or runtime values. The checker can recognize temporal declarations even where the interpreter cannot execute them.
 
+### Substrings and nested arguments
+
+The checker analyzes arguments in RPG calculations separately, including nested calls such as `conv(code(1):%len(total):%div(total:1))`.
+
+* `subst-operand` predicts RNF0361 conditionally when the first [IBM %SUBST](https://www.ibm.com/docs/en/i/7.4.0?topic=functions-subst-get-substring) operand is numeric. This includes a substring on the left of an assignment.
+* `argument-type` compares a simple scalar argument or indexed array element against an explicit numeric or character CONST parameter without OPTIONS. A numeric element passed to VARCHAR CONST is a potential mismatch. The check does not validate sizes, all parameter options or general expressions.
+* `div-operand` checks both [IBM %DIV](https://www.ibm.com/docs/it/ssw_ibm_i_76/pdf/sc092508.pdf#page=703) operands for a numeric type with zero decimal positions. Floating-point operands are excluded.
+
+For these checks, supply typed DDS. Unresolved argument types or missing division scale leave incomplete checks. The prototype and division findings have no predicted IBM message number pending isolated native confirmation.
+
 ## Check the effective RPG compiler settings
 
 Use the settings from the RPG compiler listing. These examples assume the same local source tree and different native environments.

@@ -3476,3 +3476,93 @@ fn native_timestamp_six_controls_match_at_line_five() {
         }
     }
 }
+
+#[test]
+fn subst_receiver_requires_string_storage() {
+    let run = |declaration: &str, target: &str, cat: &Catalog| {
+        check(
+            "slice.rpgle",
+            &format!("**free\n{declaration}\n%subst({target}:1:2) = '12';"),
+            &|_: &str, _: &str| None,
+            cat,
+            &Options::default(),
+        )
+    };
+    let empty = Catalog::default();
+    let u = run("dcl-s n packed(6:0);", "n", &empty);
+    assert_eq!(found(&u), [("subst-operand", 3)]);
+    assert_eq!(u.findings[0].ibm_message, Some("RNF0361"));
+    let mut cat = Catalog::default();
+    cat.add_dds("PARTS","     A          R REC\n     A            AMOUNT         6P 0\n     A            LABEL          6A").unwrap();
+    let ds = "dcl-ds part extname('PARTS') qualified end-ds;";
+    assert_eq!(found(&run(ds, "part.amount", &cat)), [("subst-operand", 3)]);
+    for u in [
+        run(ds, "part.label", &cat),
+        run("dcl-s n char(6);", "n", &empty),
+    ] {
+        assert!(u.findings.is_empty() && u.incomplete.is_empty(), "{u:?}");
+    }
+    let mut partial = Catalog::default();
+    partial.add_json(r#"{"PARTS":{"REC":["AMOUNT"]}}"#).unwrap();
+    let u = run(ds, "part.amount", &partial);
+    assert!(u.findings.is_empty() && gaps(&u).contains(&"subst-operand"));
+}
+
+#[test]
+fn const_parameter_checks_array_elements_and_nested_calls() {
+    let run = |decl: &str, arg: &str, cat: &Catalog| {
+        check(
+            "args.rpgle",
+            &format!(
+                "**free\ndcl-pr conv packed(31:0);\nx varchar(50) const;\nm int(10) const;\na packed(31:0) const;\nend-pr;\n{decl}\ndcl-s total packed(7:0);\ntotal = conv({arg}:%len(total):%div(total:1));"
+            ),
+            &|_: &str, _: &str| None,
+            cat,
+            &Options::default(),
+        )
+    };
+    let empty = Catalog::default();
+    let decl = "dcl-s code packed(6:0) dim(2);";
+    let u = run(decl, "code(1)", &empty);
+    assert_eq!(found(&u), [("argument-type", 9)]);
+    assert_eq!(u.findings[0].declared_at.as_ref().unwrap().line, 3);
+    let mut cat = Catalog::default();
+    cat.add_dds("PARTS","     A          R REC\n     A            AMOUNT         6P 0\n     A            LABEL          6A").unwrap();
+    let ds = "dcl-ds part extname('PARTS') qualified end-ds;";
+    assert_eq!(found(&run(ds, "part.amount", &cat)), [("argument-type", 9)]);
+    let derived = format!("{ds}\ndcl-s code like(part.amount) dim(2);");
+    assert_eq!(
+        found(&run(&derived, "code(1)", &cat)),
+        [("argument-type", 10)]
+    );
+    for u in [
+        run(decl, "%char(code(1))", &empty),
+        run("dcl-s code char(6) dim(2);", "code(1)", &empty),
+        run(ds, "part.label", &cat),
+    ] {
+        assert!(u.findings.is_empty() && u.incomplete.is_empty(), "{u:?}");
+    }
+    let mut partial = Catalog::default();
+    partial.add_json(r#"{"PARTS":{"REC":["AMOUNT"]}}"#).unwrap();
+    let u = run(ds, "part.amount", &partial);
+    assert!(u.findings.is_empty() && gaps(&u).contains(&"argument-type"));
+}
+
+#[test]
+fn div_checks_scale_independently_of_const_parameter() {
+    let mut cat = Catalog::default();
+    cat.add_dds("PARTS","     A          R REC\n     A            COST           7P 2\n     A            QTY            6S 0").unwrap();
+    let src = "**free\ndcl-ds row extname('PARTS') qualified end-ds;\ndcl-s total int(10);\ndcl-s ratio packed(8:2);\ntotal = %div(row.qty:1);\ntotal = %div(row.cost:1);\ntotal = %div(1:ratio);";
+    let u = check(
+        "div.rpgle",
+        src,
+        &|_: &str, _: &str| None,
+        &cat,
+        &Options::default(),
+    );
+    assert_eq!(found(&u), [("div-operand", 6), ("div-operand", 7)]);
+    assert!(u.incomplete.is_empty());
+    let u = unit(src);
+    assert!(gaps(&u).contains(&"div-operand"));
+    assert_eq!(found(&u), [("div-operand", 7)]);
+}

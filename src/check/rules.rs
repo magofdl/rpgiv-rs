@@ -12,6 +12,7 @@ use std::collections::{BTreeMap as Map, BTreeSet as Set};
 #[derive(Default)]
 struct Name {
     family: Option<eval::Family>,
+    array: bool,
     eval_like: Option<(Option<usize>, Vec<Tok>)>,
     dimension: Option<u64>,
     /// Simple LIKE operand on an unambiguous visible field.
@@ -200,7 +201,7 @@ pub(super) fn run(
     r.prototype_collisions();
     r.structures();
     let inputs = r.files();
-    r.file_arguments();
+    r.check_arguments();
     r.references();
     r.mixed_checks(inputs);
     resolve_likes(&mut r.global, None);
@@ -433,9 +434,9 @@ impl<'a> Rules<'a> {
                 None => Some(&mut self.global),
             };
             if let Some(name) = names.and_then(|names| names.get_mut(&def.name)) {
-                name.family = eval::declared(def);
-                if !def.has("DIM")
-                    && let Some(k) = def.key("LIKE")
+                name.array = def.has("DIM");
+                name.family = eval::scalar_type(def);
+                if let Some(k) = def.key("LIKE")
                     && k.args.len() <= 3
                 {
                     name.eval_like = Some((scope, k.args.clone()));
@@ -803,7 +804,7 @@ impl<'a> Rules<'a> {
             None,
         );
     }
-    fn file_arguments(&mut self) {
+    fn check_arguments(&mut self) {
         let mut files = Map::new();
         let mut prototypes = Map::new();
         for d in &self.m.defs {
@@ -816,12 +817,6 @@ impl<'a> Rules<'a> {
                 }
                 _ => (),
             }
-        }
-        if !prototypes
-            .values()
-            .any(|p| p.members.iter().any(|m| m.has("LIKEFILE")))
-        {
-            return;
         }
         let file = |scope, name: &str| {
             files
@@ -846,22 +841,32 @@ impl<'a> Rules<'a> {
                             .or_else(|| prototypes.get(&(None, name)))
                             .copied()
                     });
-                    stack.push((proto, 0usize, i + 1));
+                    let builtin = i.checked_sub(1).map(|j| &calc.toks[j]);
+                    stack.push((proto, builtin, 0usize, i + 1));
                     continue;
                 }
                 if !tok.is(")") && !tok.is(":") {
                     continue;
                 }
-                let Some((proto, index, start)) = stack.pop() else {
+                let Some((proto, builtin, index, start)) = stack.pop() else {
                     continue;
                 };
                 if tok.is(":") {
-                    stack.push((proto, index + 1, i + 1));
+                    stack.push((proto, builtin, index + 1, i + 1));
+                }
+                let arg = &calc.toks[start..i];
+                if builtin.is_some_and(|t| t.is("%DIV")) {
+                    self.div_operand(calc.scope, arg, index);
+                } else if builtin.is_some_and(|t| t.is("%SUBST")) && index == 0 {
+                    self.subst_operand(calc.scope, arg);
                 }
                 let Some(proto) = proto else { continue };
                 let Some(param) = proto.members.get(index) else {
                     continue;
                 };
+                if param.has("CONST") && !param.has("OPTIONS") {
+                    self.const_argument(calc.scope, arg, proto, param, index);
+                }
                 let Some(parent) = param.key("LIKEFILE").and_then(|k| k.args.first()) else {
                     continue;
                 };
