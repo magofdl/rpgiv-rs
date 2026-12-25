@@ -74,7 +74,8 @@ pub(super) struct Calc {
 pub(super) struct Model {
     pub strict_keys: bool,
     pub no_cycle: bool,
-    pub dftactgrp: Vec<Tok>,
+    pub program_only: Vec<Tok>,
+    pub options: std::collections::BTreeMap<String, String>,
     pub defs: Vec<Def>,
     pub calcs: Vec<Calc>,
     pub procedures: Vec<(usize, String, bool)>,
@@ -766,9 +767,20 @@ impl Model {
     fn control(&mut self, toks: &[Tok]) {
         self.no_cycle |= toks.iter().any(|x| x.is("MAIN") || x.is("NOMAIN"));
         self.strict_keys |= strict_keys(toks);
+        for k in keys(Type::Field, toks) {
+            if matches!(k.name.as_str(), "DATFMT" | "TIMFMT" | "EXTBININT")
+                && let Some(a) = k.args.first()
+            {
+                self.options.insert(k.name, a.text.clone());
+            }
+        }
         for pair in toks.windows(2) {
-            if pair[0].is("DFTACTGRP") && pair[1].is("(") {
-                self.dftactgrp.push(pair[0].clone());
+            if ["DFTACTGRP", "ACTGRP", "USRPRF"]
+                .iter()
+                .any(|name| pair[0].is(name))
+                && pair[1].is("(")
+            {
+                self.program_only.push(pair[0].clone());
             }
         }
     }

@@ -398,4 +398,27 @@ The conditional finding `based-storage` is a local check and counts towards the 
 
 The [synthetic regression](../tests/pointer_storage.rs) demonstrates `link_modules(driver, &[service], &fixture.members)`. Supply the DDS under `DDS:STOCK`, rows in `fixture.tables`, named CHAR entry parameters in `fixture.context` using uppercase names, and the output buffer in `fixture.observe`. The driver exports an aligned structure containing pointers and indicators. The service imports the same ordered members and uses scalar templates. In this scenario `packed(%len(key):%decpos(key)) based(pk)` aligns the view with the driver. A zoned write over packed storage marks the target invalid until overwritten. The next numeric read reports MCH1202 at the consuming statement. This bounded model does not overwrite adjacent storage.
 
-The CLI runs individual programs. Linked execution uses the Rust API. This subset assumes unique global names, direct bindings and one unqualified external template for unqualified service fields. It does not verify arbitrary pointer flows, prototype storage across units, binary fields with EXTBININT, or general ABI alignment. A clean check cannot establish pointer safety.
+The CLI runs individual programs. Linked execution uses the Rust API. The [module storage tests](../tests/native_storage.rs) exercise the following observations from synthetic IBM i 7.5 listings.
+
+| DDS | Unqualified input field | EXTNAME subfield |
+| --- | --- | --- |
+| 9B 0 | Packed 9 digits, 5 bytes. With EXTBININT(*YES), packed 10 digits, 6 bytes | Binary 9 or integer 10, 4 bytes |
+| 4B 0 | Packed 4 digits or 5 with EXTBININT(*YES), 3 bytes | Binary 4 or integer 5, 2 bytes |
+| 11S 2 | Packed, 6 bytes | Zoned, 11 bytes |
+| L with DATFMT(*DMY) | 8 bytes, slash separator | ISO, 10 bytes |
+| T with TIMFMT(*HMS) | 8 bytes, colon separator | ISO, 8 bytes with periods |
+| Z | 26 bytes | 26 bytes |
+
+Each module resolves its own options. A pointer can read the beginning of the next field without an exception. For example, an ISO view of an eight-byte date followed by a time can read `24/12/2623`. In the linked runtime supply `fixture.date` as YYYY-MM-DD and `fixture.context` entries TIME (HH:MM:SS) and TIMESTAMP (26 characters). This models simple consecutive fields in an aligned structure. A wider read fails if the next field is unavailable.
+
+The local `prototype-storage` finding compares same-name prototypes and exported interfaces, including reference, CONST, VALUE and return slots. It carries no native message ID. Use `storage_links(&provider, &consumer)` to inspect unambiguous layouts. The methods `read_temporal` and `transfer_numeric` replay individual transfers using caller-supplied bytes or a decimal string of the declared scale. A standalone transfer does not execute procedure bodies.
+
+For a layout-only service file, use matching control options in both units and a unique prefix, for example `dcl-f meta usage(*input) usropn extdesc('EVENTS') prefix('m_');` and `dcl-s day like(m_day) template;`. Check the remaining file and template names for collisions (RNF0655). The verifier looks for OPEN (RNF7062) and CLOSE (RNF7534) in source, including uncalled procedures. Executing OPEN or CLOSE on these layout-only files is unsupported. Guard program-only control keywords for module builds (RNF1324). Deriving packed attributes directly from an input field can trigger RNF3320. A column-one free-form copy needs its own `**FREE` marker. Fixed H cards retain their columns.
+
+Scope is limited to the tested direct bindings, simple declarations, ISO external temporal fields and the binary precisions above. Provide typed DDS in the members map at link time. Binary and temporal projections supply layout metadata only. General disk I/O on those formats, arbitrary ABI padding, indirect pointer flows, all compiler options and complete multi-file SQL workloads remain outside this model. Native statement numbers may differ from expanded source lines. A clean check cannot establish pointer safety.
+
+### Local comparison with the supplied IBM i 7.5 observations
+
+The 2026-12-24 comparison ran 68 synthetic linked scenarios locally. Four binary combinations failed on the packed read and two explicit packed controls passed. Six invalid zoned transfers failed and 18 decimal controls passed, including positive, negative and zero values. Of 32 prototype calls, eight incompatible transfers failed and 24 compatible controls passed. All six temporal scenarios completed, including the two silent date overreads. For a field with two decimal places, the zero value rendered by %CHAR was `.00`.
+
+The six prefixed multi-file configurations were checked statically. Adding the SQL unit left the SQL precompiler check incomplete in each case. The full prefixed workload was not executed end to end. The local tests do not establish ABI compatibility beyond these cases.

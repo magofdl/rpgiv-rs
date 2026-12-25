@@ -101,6 +101,8 @@ pub enum Op {
     Positioned(String, usize, Vec<(String, Kind, usize)>),
     Set(String, Expr),
     BindData(String, String),
+    SetClock(String),
+    LayoutOnlyIo(String),
     Correspond(String, String),
     Display(Expr),
     Like(String, String, Option<Expr>),
@@ -383,6 +385,7 @@ pub struct Parameter {
 type Prototypes = Map<String, (Kind, String, Vec<Parameter>)>;
 #[derive(Default)]
 struct Frame {
+    invalid_decimal: std::collections::BTreeSet<String>,
     procedure: String,
     unit: usize,
     aliases: Map<String, records::Target>,
@@ -426,7 +429,12 @@ static OFF: (Kind, Value) = (Kind::Ind, Value::Flag(false));
 impl Machine<'_> {
     #[inline]
     fn field(&self, k: &str) -> Res<&(Kind, Value)> {
-        if self.invalid_packed.contains(k) {
+        if self.invalid_packed.contains(k)
+            || self
+                .frames
+                .last()
+                .is_some_and(|f| f.invalid_decimal.contains(k))
+        {
             return Err(format!(
                 "MCH1202 Decimal data error in {} reading {k}",
                 self.frames.last().map_or("main", |f| f.procedure.as_str())
@@ -446,6 +454,15 @@ impl Machine<'_> {
                 .ok_or_else(|| format!("unbound pointer {ptr}"))?;
             let target = self.vars.get(name).ok_or("missing pointer target")?;
             if self.vars.get(k).ok_or("missing based view")?.0 != target.0 {
+                if let (Kind::Decimal(p, s), Kind::Packed(q, t)) = (&self.vars[k].0, &target.0)
+                    && p == q
+                    && s == t
+                {
+                    if self.invalid_packed.contains(name) {
+                        return Ok(&self.vars[k]);
+                    }
+                    return Err(format!("MCH1202 Decimal data error reading {k}"));
+                }
                 return Err("incompatible based read".into());
             }
             return Ok(target);
@@ -507,7 +524,23 @@ impl Machine<'_> {
                 .clone();
             let src = self.vars.get(k).ok_or("missing based field")?.0.clone();
             let v = src.cast(v)?;
-            if kind == src {
+            if let Some(shape @ check::pointers::Shape::Binary(..)) =
+                self.program.shared.shapes.get(k)
+                && let Kind::Packed(p, s) = kind
+            {
+                let mut image = layout::encode(&kind, &self.vars[name].1)?;
+                let raw = shape.encode(&v.render())?;
+                if raw.len() > image.len() {
+                    return Err("binary write beyond target".into());
+                }
+                image[..raw.len()].copy_from_slice(&raw);
+                if let Ok(n) = layout::unpacked(&image, p, s) {
+                    self.vars.get_mut(name).unwrap().1 = kind.cast(decimal(&n)?)?;
+                    self.invalid_packed.remove(name);
+                } else {
+                    self.invalid_packed.insert(name.clone());
+                }
+            } else if kind == src {
                 self.vars.get_mut(name).unwrap().1 = v;
                 self.invalid_packed.remove(name);
             } else if let (Kind::Decimal(p, s), Kind::Packed(q, t)) = (&src, &kind)
@@ -515,6 +548,7 @@ impl Machine<'_> {
                 && s == t
                 && *p >= 2
             {
+                self.vars.get_mut(k).unwrap().1 = v;
                 // The first EBCDIC zoned byte has a zone nibble F (or occupies the pad).
                 // Never write past the target. Defer the invalid packed read to its consumer.
                 self.invalid_packed.insert(name.clone());
@@ -592,6 +626,29 @@ impl Machine<'_> {
     }
     fn evaluate(&mut self, e: &Expr) -> Res<Value> {
         match e {
+            Expr::Size(k)
+                if self.program.shared.views.contains_key(k)
+                    || self
+                        .frames
+                        .last()
+                        .is_some_and(|f| f.invalid_decimal.contains(k)) =>
+            {
+                let n = match self.program.shared.shapes.get(k) {
+                    Some(check::pointers::Shape::Binary(p, _)) => {
+                        if *p > 5 {
+                            4
+                        } else {
+                            2
+                        }
+                    }
+                    _ => self
+                        .slot(k)?
+                        .0
+                        .storage_width()
+                        .ok_or("unsupported based width")?,
+                };
+                decimal(&n.to_string())
+            }
             Expr::Size(k) => decimal(&self.size(k)?.to_string()),
             Expr::Elem(k) => {
                 let mut n = 0;
@@ -609,7 +666,25 @@ impl Machine<'_> {
             }
             Expr::Fill(_) => Err("figurative constant requires a destination".into()),
             Expr::Address(k) => self.address(k),
-            Expr::AsText(e) => Ok(Value::Text(self.eval(e)?.render())),
+            Expr::AsText(e) => {
+                let value = self.eval(e)?;
+                // Numeric storage normalizes trailing zeros. %CHAR on a field
+                // uses the declared scale and suppresses the leading zero.
+                if let Expr::Var(k) = e.as_ref()
+                    && let Kind::Packed(_, scale) | Kind::Decimal(_, scale) = self.slot(k)?.0
+                    && scale > 0
+                    && let Value::Num(n) = value.clone().promote()
+                {
+                    let mut text = format_num(&n, scale);
+                    if text.starts_with("0.") {
+                        text.remove(0);
+                    } else if text.starts_with("-0.") {
+                        text.remove(1);
+                    }
+                    return Ok(Value::Text(text));
+                }
+                Ok(Value::Text(value.render()))
+            }
             Expr::Lookup(args) => self.lookup(args),
             Expr::Trim(e, both) => {
                 let Value::Text(t) = self.eval(e)? else {
@@ -691,6 +766,15 @@ impl Machine<'_> {
                 ))
             }
             Expr::Lit(v) => Ok(v.clone()),
+            Expr::Var(k)
+                if self.program.shared.views.contains_key(k)
+                    && matches!(
+                        self.program.shared.shapes.get(k),
+                        Some(check::pointers::Shape::Temporal(..))
+                    ) =>
+            {
+                self.temporal_value(k)
+            }
             Expr::Var(k) if matches!(self.field(k)?.0, Kind::Record(_)) => {
                 Ok(Value::image(self.pack(k)?))
             }
@@ -733,6 +817,13 @@ impl Machine<'_> {
                 self.apply(k, args)?;
             }
             Correspond(dest, src) => self.correspond(dest, src)?,
+            LayoutOnlyIo(op) => {
+                return Err(format!("unsupported execution of {op} on layout-only file"));
+            }
+            SetClock(k) => {
+                let v = self.temporal_value(k)?;
+                self.assign(k, v)?;
+            }
             BindData(k, target) => {
                 if !self.vars.contains_key(target) || p.shared.views.contains_key(target) {
                     return Err(format!("invalid global pointer target {target}"));

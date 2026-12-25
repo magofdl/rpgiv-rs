@@ -30,7 +30,10 @@ pub(crate) fn expand_tracking(
         *budget = budget
             .checked_sub(src.len() + 1)
             .ok_or("expansion work limit")?;
-        for line in src.lines() {
+        for (i, line) in src.lines().enumerate() {
+            if data.is_none() && depth > 0 && i == 0 && line.trim().eq_ignore_ascii_case("**free") {
+                continue;
+            }
             if data.is_some() && line.starts_with("**") {
                 *data = Some(true)
             }
@@ -105,7 +108,7 @@ pub fn link_modules(main: &str, modules: &[&str], members: &Row) -> Res<Program>
     if modules.len() > 31 {
         return Err("module count limit".into());
     }
-    let mut root = parser::parse_unit(&expand_members(main, members)?, true)?;
+    let mut root = parser::parse_unit(&expand_members(main, members)?, Some(members), 0)?;
     let mut owners = Map::new();
     let mut private = std::collections::BTreeSet::new();
     let mut globals = vec![];
@@ -113,8 +116,25 @@ pub fn link_modules(main: &str, modules: &[&str], members: &Row) -> Res<Program>
     let mut prototypes = Map::new();
     let mut externals = Map::new();
     for (unit, src) in modules.iter().enumerate() {
-        let mut p = parser::parse_unit(&expand_members(src, members)?, true)
+        let mut p = parser::parse_unit(&expand_members(src, members)?, Some(members), unit + 1)
             .map_err(|e| format!("module {}: {e}", unit + 1))?;
+        let mut duplicate = std::collections::BTreeSet::new();
+        for (k, binding) in &p.shared.views {
+            if root.shared.views.get(k) == Some(binding)
+                && matches!(
+                    p.shared.shapes.get(k),
+                    Some(check::pointers::Shape::Scalar(Kind::Char(_)))
+                )
+                && root.shared.shapes.get(k) == p.shared.shapes.get(k)
+            {
+                duplicate.insert(k.clone());
+            }
+        }
+        for k in &duplicate {
+            p.shared.views.remove(k);
+        }
+        p.body
+            .retain(|s| !matches!(&s.op,Op::Declare(k,_,_) if duplicate.remove(k)));
         root.shared.merge(p.shared)?;
         let entry = p
             .body

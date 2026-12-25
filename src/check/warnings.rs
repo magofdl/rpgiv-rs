@@ -79,6 +79,40 @@ pub(super) fn collect(e: &Expanded, model: &Model, catalog: &super::Catalog) -> 
     };
     let mut widths = BTreeMap::new();
     let mut out = vec![];
+    let mut opened = BTreeMap::new();
+    let mut closed = std::collections::BTreeSet::new();
+    for calc in model.calcs.iter().filter(|c| !c.sql) {
+        let Some(op @ ("OPEN" | "CLOSE")) = operation(&calc.toks) else {
+            continue;
+        };
+        let Some(tok) = super::rules::operands(&calc.toks).first() else {
+            continue;
+        };
+        let Some(d) = lookup(calc.scope, &tok.text) else {
+            continue;
+        };
+        if d.kind != Type::File || !d.has("USROPN") || d.has("TEMPLATE") {
+            continue;
+        }
+        if op == "OPEN" {
+            opened.entry(d.tok.at).or_insert((d, tok));
+        } else {
+            closed.insert(d.tok.at);
+        }
+    }
+    for (at, (d, t)) in opened {
+        if !closed.contains(&at) {
+            out.push(Warning {
+                rule: "open-without-close",
+                ibm_message: "RNF7534",
+                severity: 10,
+                message: format!("File {} has an OPEN without a CLOSE.", d.name),
+                action: "Check the intended file lifetime.",
+                at: e.position(t.at, t.column),
+                declared_at: e.position(at, d.tok.column),
+            });
+        }
+    }
     for calc in model.calcs.iter().filter(|c| !c.sql) {
         let Some(op) = operation(&calc.toks) else {
             continue;

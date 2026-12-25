@@ -38,7 +38,7 @@ pub(super) fn diff_years(a: Value, b: Value) -> Res<Value> {
         (sign * years as i32).into(),
     )))
 }
-fn components(s: &str) -> Res<(u32, u32, u32)> {
+pub(super) fn components(s: &str) -> Res<(u32, u32, u32)> {
     if !s.is_ascii() || s.len() != 10 || &s[4..5] != "-" || &s[7..8] != "-" {
         return Err(INVALID_DATE.into());
     }
@@ -249,6 +249,25 @@ impl Machine<'_> {
         if let Some((ty, _, formal)) = prototype {
             self.validate_signature(&name, ty, formal)?
         }
+        let caller = self.frames.last().map_or(0, |f| f.unit);
+        let implicit = p.shared.signatures.get(&caller).and_then(|s| s.get(&name));
+        let mut bad_result = false;
+        if let Some((ty, _, formal)) = implicit {
+            let owner = p.owners.get(&name).copied().unwrap_or(0);
+            if caller != owner && !p.exports.contains(&name) {
+                return Err(format!("procedure requires EXPORT: {name}"));
+            }
+            if formal.len() != params.len()
+                || !ty.same_value_type(ret)
+                || formal
+                    .iter()
+                    .zip(params)
+                    .any(|(a, b)| a.mode != b.mode || !a.kind.same_value_type(&b.kind))
+            {
+                return Err(format!("incompatible prototype {name}"));
+            }
+            bad_result = ty != ret;
+        }
         let depth = self.frames.len();
         let mut frame = Frame {
             procedure: name.clone(),
@@ -257,7 +276,7 @@ impl Machine<'_> {
             locals: Some(Map::new()),
             ..Frame::default()
         };
-        for (param, arg) in params.iter().zip(args) {
+        for (index, (param, arg)) in params.iter().zip(args).enumerate() {
             let Parameter {
                 name,
                 kind: ty,
@@ -266,6 +285,15 @@ impl Machine<'_> {
             let locals = frame.locals.as_mut().unwrap();
             if locals.contains_key(name) || frame.aliases.contains_key(name) {
                 return Err("duplicate parameter".into());
+            }
+            if let Some((_, _, formal)) = implicit
+                && formal[index].kind != *ty
+            {
+                let actual = self.eval(arg)?;
+                formal[index].kind.cast(actual)?;
+                frame.invalid_decimal.insert(name.clone());
+                locals.insert(name.clone(), (ty.clone(), ty.init()));
+                continue;
             }
             if *mode == Mode::Ref || matches!(ty, Kind::Record(_)) {
                 if *mode == Mode::Value {
@@ -297,6 +325,9 @@ impl Machine<'_> {
         self.frames.push(frame);
         let res = self.function_body(start + offset, depth + 1);
         self.frames.truncate(depth);
+        if bad_result && res.is_ok() {
+            return Err(format!("MCH1202 Decimal data error receiving {name}"));
+        }
         match (ret, res?) {
             (Kind::Void, Value::Unit) => Ok(Value::Unit),
             (Kind::Void, _) => Err("unexpected return value".into()),

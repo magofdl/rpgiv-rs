@@ -125,6 +125,7 @@ impl Catalog {
 pub(super) struct Layout {
     pub fields: Map<String, crate::Kind>,
     pub temporal: Map<String, char>,
+    pub binary: Map<String, u32>,
     pub keys: Vec<String>,
     pub aliases: Map<String, String>,
     pub aliases_known: bool,
@@ -190,6 +191,11 @@ impl Catalog {
                 " " => {
                     if let Some(kind) = scalar(&card[29..34], &card[34..35], &card[35..37]) {
                         out.fields.insert(name.to_owned(), kind);
+                    } else if &card[34..35] == "B"
+                        && card[35..37].trim() == "0"
+                        && let Ok(n @ (4 | 9)) = card[29..34].trim().parse::<u32>()
+                    {
+                        out.binary.insert(name.to_owned(), n);
                     } else if matches!(card.as_bytes()[34], b'L' | b'T' | b'Z') {
                         out.temporal
                             .insert(name.to_owned(), card.as_bytes()[34] as char);
@@ -204,6 +210,7 @@ impl Catalog {
             for (name, alias) in inherited.aliases {
                 out.aliases.entry(name).or_insert(alias);
             }
+            out.binary.extend(inherited.binary);
             for (name, code) in inherited.temporal {
                 if !out.fields.contains_key(&name) {
                     out.temporal.entry(name).or_insert(code);

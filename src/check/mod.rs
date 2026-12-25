@@ -3,9 +3,9 @@
 //! The interpreter's parser stops at the first unsupported statement. This module reads whole
 //! units with a tolerant scanner instead, so one missing copy does not hide later errors.
 mod binding;
-mod pointers;
+pub(crate) mod pointers;
 pub use binding::{BindInventory, BindReport, Provider, Resolution, Symbols, assess_binding};
-pub use pointers::check_shared_storage;
+pub use pointers::{StorageLink, check_shared_storage, storage_links};
 mod catalog;
 mod expand;
 mod model;
@@ -225,10 +225,14 @@ pub fn check_with_object_type(
     target: &Target,
     object: Option<ObjectType>,
 ) -> Unit {
-    let expanded = expand::expand(file, text, &options.defined, resolve);
+    let mut expanded = expand::expand(file, text, &options.defined, resolve);
+    if object == Some(ObjectType::Module) {
+        expanded.undecided.retain(|(name, _)| name != "*CRTBNDRPG");
+    }
     let model = model::build(&expanded);
     let (mut findings, mut incomplete, key_trace) =
         rules::run(&expanded, &model, catalog, options, target, object);
+    let contracts = pointers::collect(&expanded, &model, catalog, &mut findings);
     for (message, at) in &expanded.problems {
         findings.push(Finding {
             occurrence: Occurrence::Primary,
@@ -287,7 +291,7 @@ pub fn check_with_object_type(
         warnings: warnings::collect(&expanded, &model, catalog),
         printers: printers::collect(&expanded, &model),
         sql_risks: sql_risks::collect(&expanded, &model),
-        contracts: pointers::collect(&expanded, &model, catalog),
+        contracts,
         symbols: binding::collect(&model),
         programs: programs::collect(&expanded, &model),
         incomplete,

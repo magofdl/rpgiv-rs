@@ -128,14 +128,14 @@ pub(super) fn run(
         }
     }
     if object == Some(super::ObjectType::Module) {
-        for keyword in &m.dftactgrp {
+        for keyword in &m.program_only {
             r.report(
                 "module-dftactgrp",
                 Some("RNF1324"),
                 Certainty::Definite,
                 keyword,
-                "DFTACTGRP applies to program creation and is invalid for a module.".into(),
-                "Remove DFTACTGRP from the module control options or guard it for program builds."
+                format!("{} applies to program creation and is invalid for a module.",keyword.text),
+                "Remove program-only keywords from the module control options or guard it for program builds."
                     .into(),
                 None,
             );
@@ -258,7 +258,7 @@ fn qualified(def: &Def) -> bool {
         .any(|k| def.has(k))
 }
 /// Apply PREFIX(text) or PREFIX(text:n) to an external name.
-fn prefixed(def: &Def, field: &str, alias: bool) -> String {
+pub(super) fn prefixed(def: &Def, field: &str, alias: bool) -> String {
     let Some(key) = def.key("PREFIX") else {
         return field.into();
     };

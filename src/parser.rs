@@ -698,10 +698,11 @@ fn lex(line: &str) -> Res<Vec<String>> {
     Ok(out)
 }
 pub(super) mod shared;
+mod shared_layout;
 pub fn parse(src: &str) -> Res<Program> {
-    parse_unit(src, false)
+    parse_unit(src, None, 0)
 }
-pub(super) fn parse_unit(src: &str, linked: bool) -> Res<Program> {
+pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<Program> {
     let mut state = shared::State::default();
     if src.len() > 1_000_000 {
         return Err("expected source <= 1 MB".into());
@@ -843,10 +844,13 @@ pub(super) fn parse_unit(src: &str, linked: bool) -> Res<Program> {
             }
             if tok == ";" {
                 let mut tokens = Tokens(std::mem::take(&mut buf));
-                if linked
+                if members.is_some() {
+                    state.prepare(&mut tokens, decl.block.as_ref(), unit)?;
+                }
+                if let Some(members) = members
                     && decl.block.is_none()
                     && state
-                        .adapt(&mut tokens, &mut body, line)
+                        .adapt(&mut tokens, &mut body, line, members)
                         .map_err(|e| format!("line {line}: {e}"))?
                 {
                     continue;
@@ -1024,6 +1028,7 @@ pub(super) fn parse_unit(src: &str, linked: bool) -> Res<Program> {
         }
     }
     let mut result = link(body, decl.templates, exports)?;
+    state.collect(&mut result.body, unit)?;
     result.shared = state.finish()?;
     Ok(result)
 }

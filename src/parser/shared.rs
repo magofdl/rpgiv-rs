@@ -1,8 +1,12 @@
 //! Restricted linked data pointers. Imported structures share named members,
 //! never host addresses. Layouts must agree before execution.
 use super::*;
+use crate::check::pointers::Shape;
 #[derive(Default, Debug)]
 pub(crate) struct Shared {
+    pub(crate) signatures: Map<usize, Prototypes>,
+    pub(crate) shapes: Map<String, Shape>,
+    pub(crate) next: Row,
     exports: Map<String, Vec<(String, Kind)>>,
     imports: Map<String, Vec<(String, Kind)>>,
     pub(crate) views: Map<String, (String, bool)>,
@@ -13,6 +17,9 @@ impl Shared {
         if !other.exports.is_empty() || !self.imports.is_empty() {
             return Err("only driver exports supported for shared data".into());
         }
+        self.signatures.extend(other.signatures);
+        self.shapes.extend(other.shapes);
+        self.next.extend(other.next);
         for (name, fields) in other.imports {
             if self.exports.get(&name) != Some(&fields) {
                 return Err(format!("missing or incompatible shared structure {name}"));
@@ -28,6 +35,9 @@ impl Shared {
 }
 #[derive(Default)]
 pub(super) struct State {
+    layout: shared_layout::Layout,
+    private: Row,
+    implicit: std::collections::BTreeSet<String>,
     pub shared: Shared,
     block: Option<(String, bool)>,
     interface: bool,
@@ -37,12 +47,28 @@ pub(super) struct State {
 }
 impl State {
     pub fn finish(self) -> Res<Shared> {
+        self.layout.finish()?;
         if self.block.is_some() || self.interface {
             return Err("unfinished shared declaration".into());
         }
         Ok(self.shared)
     }
-    pub fn adapt(&mut self, t: &mut Tokens, body: &mut Block, line: usize) -> Res<bool> {
+    pub fn adapt(
+        &mut self,
+        t: &mut Tokens,
+        body: &mut Block,
+        line: usize,
+        members: &Row,
+    ) -> Res<bool> {
+        if !self.interface
+            && self.block.is_none()
+            && !self.procedure
+            && self
+                .layout
+                .adapt(t, body, line, members, &mut self.shared)?
+        {
+            return Ok(true);
+        }
         let a = t.0.iter().map(String::as_str).collect::<Vec<_>>();
         let mut emit = |op| body.push(Statement { line, op });
         if let Some((ds, export)) = &self.block {
@@ -90,7 +116,26 @@ impl State {
             ));
             return Ok(true);
         }
+        if let [ds, ".", member, "=", fun, "(", ")"] = a.as_slice() {
+            let k = format!("{ds}.{member}");
+            if let Some(Shape::Temporal(fmt, _)) = self.shared.shapes.get(&k) {
+                if !matches!(
+                    (*fun, *fmt),
+                    ("%DATE", "DATE(*DMY/)" | "DATE(*ISO-)")
+                        | ("%TIME", "TIME(*HMS:)" | "TIME(*ISO.)")
+                        | ("%TIMESTAMP", "TIMESTAMP")
+                ) {
+                    return Err("incompatible temporal assignment".into());
+                }
+                emit(Op::SetClock(k));
+                return Ok(true);
+            }
+        }
         match a.as_slice() {
+            [op @ ("OPEN" | "CLOSE"), file] if self.layout.type_files.contains(*file) => {
+                emit(Op::LayoutOnlyIo(format!("{op} {file}")));
+                return Ok(true);
+            }
             ["DCL-PROC", ..] => self.procedure = true,
             ["DCL-PI", name] if !self.procedure && *name != "*N" => {
                 self.interface = true;
@@ -125,6 +170,18 @@ impl State {
                     return Ok(true);
                 }
             }
+            ["DCL-PR", name, "PACKED" | "ZONED", ..] if !a.contains(&"EXTPROC") => {
+                let n = name.to_string();
+                self.implicit.insert(n.clone());
+                t.0.extend(["EXTPROC".into(), "(".into(), format!("'{n}"), ")".into()]);
+                return Ok(false);
+            }
+            ["DCL-PR", name] => {
+                self.implicit.insert(name.to_string());
+                let n = name.to_string();
+                t.0.extend(["EXTPROC".into(), "(".into(), format!("'{n}"), ")".into()]);
+                return Ok(false);
+            }
             ["DCL-PR", name, "END-PR"] => {
                 emit(Op::Prototype(
                     name.to_string(),
@@ -139,10 +196,16 @@ impl State {
                 let mut spec = Tokens(ty.clone());
                 if spec.eat("LIKE") {
                     spec.need("(")?;
-                    spec.field_name()?;
+                    let base = spec.field_name()?;
+                    if let Some(field) = self.layout.fields.get(&base).cloned() {
+                        self.layout.fields.insert(name.to_string(), field);
+                    }
                     spec.need(")")?;
                 } else {
-                    spec.kind()?;
+                    let kind = spec.kind()?;
+                    self.layout
+                        .fields
+                        .insert(name.to_string(), Shape::Scalar(kind));
                 }
                 if !spec.0.is_empty() {
                     return Err("unsupported scalar template keywords".into());
@@ -155,6 +218,37 @@ impl State {
             ["DCL-S", name, ty @ .., "BASED", "(", ptr, ")"] if !self.procedure => {
                 if !self.shared.pointers.contains(*ptr) {
                     return Err(format!("unknown shared pointer {ptr}"));
+                }
+                let resolved = if let Some(shape) = self.layout.resolve(ty) {
+                    Some(shape)
+                } else if matches!(ty.first(), Some(&"PACKED" | &"ZONED" | &"CHAR"))
+                    && !ty.contains(&"%LEN")
+                {
+                    let mut spec = Tokens(ty.iter().map(|s| s.to_string()).collect());
+                    let k = spec.kind()?;
+                    if !spec.0.is_empty() {
+                        return Err("trailing BASED keywords".into());
+                    }
+                    Some(Shape::Scalar(k))
+                } else {
+                    None
+                };
+                if let Some(shape) = resolved {
+                    if self
+                        .shared
+                        .views
+                        .insert(name.to_string(), (ptr.to_string(), false))
+                        .is_some()
+                    {
+                        return Err("duplicate view".into());
+                    }
+                    emit(Op::Declare(
+                        name.to_string(),
+                        shared_layout::kind(&shape),
+                        None,
+                    ));
+                    self.shared.shapes.insert(name.to_string(), shape);
+                    return Ok(true);
                 }
                 let (src, packed) = match ty {
                     ["LIKE", "(", s, ")"] => (*s, false),
@@ -210,6 +304,12 @@ impl State {
                 emit(op);
                 return Ok(true);
             }
+            [ptr, "=", "%ADDR", "(", ds, ".", field, ")"]
+                if self.shared.pointers.contains(*ptr) =>
+            {
+                emit(Op::BindData(ptr.to_string(), format!("{ds}.{field}")));
+                return Ok(true);
+            }
             [ptr, "=", "%ADDR", "(", target, ")"] if self.shared.pointers.contains(*ptr) => {
                 emit(Op::BindData(ptr.to_string(), target.to_string()));
                 return Ok(true);
@@ -220,5 +320,149 @@ impl State {
             _ => (),
         }
         Ok(false)
+    }
+}
+
+impl Machine<'_> {
+    pub(crate) fn temporal_value(&self, k: &str) -> Res<Value> {
+        let shared = &self.program.shared;
+        let Shape::Temporal(fmt, width) = shared.shapes[k] else {
+            return Err("expected temporal field".into());
+        };
+        if let Some((ptr, _)) = shared.views.get(k) {
+            let mut name = self.addresses.get(ptr).ok_or("unbound temporal pointer")?;
+            let mut bytes = Vec::new();
+            while bytes.len() < width {
+                let data = self
+                    .vars
+                    .get(name)
+                    .ok_or("missing temporal field")?
+                    .1
+                    .bytes()?;
+                bytes.extend_from_slice(&data[..data.len().min(width - bytes.len())]);
+                if bytes.len() < width {
+                    name = shared
+                        .next
+                        .get(name)
+                        .ok_or("temporal read requires adjacent field")?;
+                }
+            }
+            return Ok(Value::image(bytes));
+        }
+        let value = match fmt {
+            "DATE(*DMY/)" | "DATE(*ISO-)" => {
+                let date = self.fixture.date.as_deref().ok_or("missing date")?;
+                let (y, m, d) = functions::components(date)?;
+                if width == 8 {
+                    format!("{d:02}/{m:02}/{:02}", y % 100)
+                } else {
+                    date.to_owned()
+                }
+            }
+            "TIME(*HMS:)" | "TIME(*ISO.)" => {
+                let time = self.fixture.context.get("TIME").ok_or("missing TIME")?;
+                if !time.is_ascii()
+                    || time.len() != 8
+                    || time.split(':').count() != 3
+                    || time.split(':').zip([24, 60, 60]).any(|(v, max)| {
+                        v.len() != 2
+                            || !v.bytes().all(|b| b.is_ascii_digit())
+                            || v.parse::<u32>().unwrap() >= max
+                    })
+                {
+                    return Err("invalid TIME".into());
+                }
+                if fmt == "TIME(*ISO.)" {
+                    time.replace(':', ".")
+                } else {
+                    time.clone()
+                }
+            }
+            _ => self
+                .fixture
+                .context
+                .get("TIMESTAMP")
+                .ok_or("missing TIMESTAMP")?
+                .clone(),
+        };
+        if value.len() != width || !value.is_ascii() {
+            return Err("invalid temporal width".into());
+        }
+        Ok(Value::Text(value))
+    }
+}
+
+impl State {
+    // Resolve decimal LIKE before the ordinary declaration parser, while
+    // the module's own file and template names still have distinct meanings.
+    pub fn prepare(&mut self, t: &mut Tokens, block: Option<&Declaration>, unit: usize) -> Res<()> {
+        let signature = matches!(
+            block,
+            Some(Declaration::Prototype(..) | Declaration::Interface(..))
+        );
+        let decl = matches!(t.peek(), "DCL-PR" | "DCL-PI" | "DCL-S");
+        let i = if decl { 2 } else { 1 };
+        if (signature || decl)
+            && t.0.get(i).is_some_and(|x| x == "LIKE")
+            && t.0.len() >= i + 4
+            && !t.0.iter().any(|x| x == "BASED" || x == "TEMPLATE")
+            && let Some(Shape::Scalar(k @ (Kind::Packed(p, s) | Kind::Decimal(p, s)))) =
+                self.layout.resolve(
+                    &t.0.iter()
+                        .skip(i)
+                        .take(4)
+                        .map(String::as_str)
+                        .collect::<Vec<_>>(),
+                )
+        {
+            let keyword = if matches!(k, Kind::Packed(..)) {
+                "PACKED"
+            } else {
+                "ZONED"
+            };
+            let tail = t.0.split_off(i + 4);
+            t.0.truncate(i);
+            t.0.extend([
+                keyword.into(),
+                "(".into(),
+                p.to_string(),
+                ":".into(),
+                s.to_string(),
+                ")".into(),
+            ]);
+            t.0.extend(tail);
+            if unit != 0 && !self.procedure && t.peek() == "DCL-S" {
+                let name = t.0[1].clone();
+                let scoped = format!("#U{unit}_{name}");
+                self.private.insert(name, scoped.clone());
+                t.0[1] = scoped;
+            }
+        }
+        if !decl && block.is_none() && self.procedure {
+            for tok in &mut t.0 {
+                if let Some(key) = self.private.get(tok) {
+                    *tok = key.clone()
+                }
+            }
+        }
+        Ok(())
+    }
+    pub fn collect(&mut self, body: &mut Block, unit: usize) -> Res<()> {
+        let mut signatures = Map::new();
+        for stmt in body.iter() {
+            if let Op::Prototype(name, ty, ptr, params) = &stmt.op
+                && self.implicit.contains(name)
+                && signatures
+                    .insert(name.clone(), (ty.clone(), ptr.clone(), params.clone()))
+                    .is_some()
+            {
+                return Err(format!("duplicate prototype {name}"));
+            }
+        }
+        if !signatures.is_empty() {
+            body.retain(|s| !matches!(&s.op,Op::Prototype(k,..) if signatures.contains_key(k)));
+            self.shared.signatures.insert(unit, signatures);
+        }
+        Ok(())
     }
 }
