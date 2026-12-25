@@ -11,6 +11,8 @@ use std::collections::{BTreeMap as Map, BTreeSet as Set};
 
 #[derive(Default)]
 struct Name {
+    prototype: bool,
+    file_type: Option<(crate::Kind, usize)>,
     family: Option<eval::Family>,
     array: bool,
     eval_like: Option<(Option<usize>, Vec<Tok>)>,
@@ -431,18 +433,25 @@ impl<'a> Rules<'a> {
         self.add(scope, &def.name, template, def.tok.at);
         // Bind an explicit LIKE while only visible declarations are present.
         // Implicit file inputs added later cannot erase this dependency.
-        if def.kind == Type::Field {
+        if matches!(def.kind, Type::Field | Type::Prototype) {
             let names = match scope {
                 Some(p) => self.local.get_mut(&p),
                 None => Some(&mut self.global),
             };
             if let Some(name) = names.and_then(|names| names.get_mut(&def.name)) {
+                name.prototype = def.kind == Type::Prototype;
+                if name.prototype && (def.has("EXTPGM") || def.has("OVERLOAD") || def.has("DIM")) {
+                    return;
+                }
                 name.array = def.has("DIM");
                 name.family = eval::scalar_type(def);
                 if let Some(k) = def.key("LIKE")
                     && k.args.len() <= 3
                 {
                     name.eval_like = Some((scope, k.args.clone()));
+                }
+                if name.prototype {
+                    return;
                 }
                 name.like = match def.key("LIKE").map(|k| k.args.as_slice()) {
                     Some([base])
@@ -692,6 +701,17 @@ impl<'a> Rules<'a> {
                     self.file_field(def, &file, &visible);
                     self.bind_external(def.scope, &visible, eval::external(&layout, &field));
                     if let Some(ty) = layout.fields.get(&field) {
+                        if let Some(n) = self.global.get_mut(&visible) {
+                            n.file_type = match &n.file_type {
+                                None if n.seen.len() == 1 && n.real => Some((ty.clone(), 1)),
+                                Some((first, count))
+                                    if first == ty && n.seen.len() == count + 1 =>
+                                {
+                                    Some((ty.clone(), count + 1))
+                                }
+                                _ => None,
+                            };
+                        }
                         let site = alias.unwrap_or_else(|| def.tok.clone());
                         inputs.push(mixed::Input {
                             file: def.name.clone(),

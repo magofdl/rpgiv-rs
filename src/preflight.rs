@@ -212,7 +212,7 @@ fn shown(root: &Path, path: &Path) -> String {
         .to_string_lossy()
         .replace('\\', "/")
 }
-fn files(directory: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+fn files(directory: &Path, out: &mut Vec<PathBuf>, catalog: bool) -> Result<(), String> {
     let bad = |e: io::Error| format!("{}: {e}", directory.display());
     let mut entries = fs::read_dir(directory)
         .map_err(bad)?
@@ -226,9 +226,20 @@ fn files(directory: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
             continue;
         }
         if kind.is_dir() {
-            files(&entry.path(), out)?;
+            files(&entry.path(), out, catalog)?;
         } else if kind.is_file() {
             out.push(entry.path());
+        } else if catalog
+            && kind.is_symlink()
+            && matches!(
+                extension(&entry.path()).as_str(),
+                "dds" | "pf" | "lf" | "dspf" | "prtf" | "json"
+            )
+        {
+            eprintln!(
+                "Skipping symbolic link in --catalog: {}. Supply a regular file instead.",
+                entry.path().display()
+            );
         }
     }
     Ok(())
@@ -315,7 +326,7 @@ impl Library {
 }
 fn index(directory: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
     let mut found = vec![];
-    files(directory, &mut found)?;
+    files(directory, &mut found, false)?;
     let mut out: BTreeMap<String, PathBuf> = BTreeMap::new();
     for path in found {
         let key = shown(directory, &path).to_uppercase();
@@ -333,7 +344,7 @@ fn catalog(directories: &[PathBuf]) -> Result<Catalog, String> {
     let mut out = Catalog::default();
     for directory in directories {
         let mut found = vec![];
-        files(directory, &mut found)?;
+        files(directory, &mut found, true)?;
         for path in found {
             let name = path.file_stem().unwrap_or_default().to_string_lossy();
             let at = |e: String| format!("{}: {e}", path.display());

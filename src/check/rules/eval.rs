@@ -69,6 +69,22 @@ pub(super) fn family(ty: &crate::Kind) -> Option<Family> {
         _ => None,
     }
 }
+// The opening parenthesis was consumed. The matching close must end the expression.
+fn complete_call(rest: &[Tok]) -> bool {
+    let mut depth = 1;
+    for (i, t) in rest.iter().enumerate() {
+        if t.is("(") {
+            depth += 1
+        }
+        if t.is(")") {
+            depth -= 1
+        }
+        if depth == 0 {
+            return i + 1 == rest.len();
+        }
+    }
+    false
+}
 fn expression(tokens: &[Tok]) -> Option<Family> {
     match tokens {
         [t] if t.kind == Kind::Number => Some(if t.text.bytes().all(|c| c.is_ascii_digit()) {
@@ -83,19 +99,7 @@ fn expression(tokens: &[Tok]) -> Option<Family> {
         [t] if t.kind == Kind::Temporal('D') => Some(Date),
         [t] if t.kind == Kind::Temporal('Z') => Some(Timestamp),
         [fun, open, rest @ ..] if open.is("(") && fun.kind == Kind::Word => {
-            let mut depth = 1;
-            for (i, t) in rest.iter().enumerate() {
-                if t.is("(") {
-                    depth += 1
-                }
-                if t.is(")") {
-                    depth -= 1
-                }
-                if depth == 0 && i + 1 != rest.len() {
-                    return None;
-                }
-            }
-            if depth != 0 {
+            if !complete_call(rest) {
                 return None;
             }
             match fun.text.as_str() {
@@ -137,6 +141,25 @@ impl Rules<'_> {
     ) -> Option<Family> {
         // Follow LIKE in the declaration's own scope. Bound malformed cycles.
         for _ in 0..32 {
+            // A prototype determines the result even when argument checking
+            // lacks a description. Resolve LIKE in the prototype's scope.
+            if let [fun, open, rest @ ..] = tokens
+                && fun.kind == Kind::Word
+                && open.is("(")
+                && let Some(name) = self.lookup(scope, &fun.text)
+                && name.prototype
+            {
+                if name.seen.len() != 1 || !complete_call(rest) {
+                    return None;
+                }
+                if let Some(ty) = name.family {
+                    return Some(ty);
+                }
+                let (owner, args) = name.eval_like.as_ref()?;
+                scope = *owner;
+                tokens = args;
+                continue;
+            }
             let mut indexed = false;
             if let [array, open, index, close] = tokens
                 && array.kind == Kind::Word
@@ -155,11 +178,12 @@ impl Rules<'_> {
                 }
                 [t] if t.kind == Kind::Word => {
                     let name = self.lookup(scope, &t.text)?;
-                    if name.array != indexed {
+                    if name.prototype || name.array != indexed {
                         return None;
                     }
                     let [at] = name.seen.as_slice() else {
-                        return None;
+                        let (kind, count) = name.file_type.as_ref()?;
+                        return (*count == name.seen.len()).then(|| family(kind)).flatten();
                     };
                     if let Some(ty) = name.family {
                         return Some(ty);

@@ -73,6 +73,9 @@ Run `rpgiv check src --objtype module --rpgppopt lvl2 --tgtccsid 284` for a modu
 * RNF3453 flags an indexed basing pointer such as `BASED(pp(1))`. Use a scalar pointer such as `BASED(pFirst)` and assign the desired address before accessing the field. The checker reports the primary location once. It does not synthesize secondary RNF0312 or RNF0633 messages. The rule covers a single simple index. See [IBM BASED](https://www.ibm.com/docs/it/ssw_ibm_i_76/pdf/sc092508.pdf#page=476).
 * RNF7416 flags selected incompatible scalar assignments with or without an explicit EVAL. Supply typed DDS for external fields. A name-only catalog cannot establish assignment compatibility. See [IBM EVAL](https://www.ibm.com/docs/en/i/7.5.0?topic=codes-eval-evaluate-expression) and [IBM %TIME](https://www.ibm.com/docs/en/i/7.5.0?topic=functions-time-convert-time).
 
+A direct procedure call on the right of an assignment uses the visible prototype's scalar return type, including a resolvable LIKE. A missing argument type may leave an independent `argument-type` gap. It does not hide an incompatible assignment. The checker does not infer a compound expression's type from the first call. Compatible unqualified file inputs with the same DDS name and identical scalar types can supply a shared operand type. Catalog discovery skips symbolic links and reports skipped DDS links on standard error.
+
+
 The following pairs are conditional predictions based on the IBM EVAL rule and synthetic IBM i controls at CCSID 284. An unlisted pair still needs verification.
 
 | Receiver | Source families flagged by the checker |

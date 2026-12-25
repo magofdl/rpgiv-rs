@@ -3812,3 +3812,137 @@ endif;";
     assert!(clean.findings.is_empty(), "{:?}", found(&clean));
     assert!(clean.incomplete.is_empty(), "{:?}", gaps(&clean));
 }
+
+#[test]
+fn prototype_result_assignments_are_independent_of_arguments() {
+    let mut c = Catalog::default();
+    for (file, format) in [("INPUTA", "FIRST"), ("INPUTB", "SECOND")] {
+        c.add_dds(
+            file,
+            &format!("     A          R {format}\n     A            RAW           12A"),
+        )
+        .unwrap();
+    }
+    c.add_dds("FIELDS","     A          R REC\n     A            LABEL         12A\n     A            COUNT          8P 0").unwrap();
+    let source = "**free
+dcl-f inputA usage(*input);
+dcl-ds row extname('FIELDS') inz;
+end-ds;
+dcl-pr convert packed(63:0);
+  text varchar(32767) const;
+  width int(10) const;
+  prior packed(63:0) const;
+end-pr;
+dcl-s total packed(8:0);
+dcl-s local char(12);
+
+one();
+two();
+three();
+*inlr=*on;
+return;
+
+dcl-proc one;
+  label = convert(raw:8:0);
+end-proc;
+
+dcl-proc two;
+  local = convert('123':8:0);
+end-proc;
+
+dcl-proc three;
+  count = convert(raw:8:0);
+  total = convert(raw:8:0);
+end-proc;";
+    let scan = |text: &str| {
+        check(
+            "probe.rpgle",
+            text,
+            &|_: &str, _: &str| None,
+            &c,
+            &Options::default(),
+        )
+    };
+    for s in [
+        source.to_owned(),
+        source.replace("dcl-ds row", "dcl-f inputB usage(*input);\ndcl-ds row"),
+        source.replace("convert(raw", "convert(unresolved"),
+    ] {
+        let u = scan(&s);
+        let offset = usize::from(s.contains("inputB"));
+        assert_eq!(
+            found(&u),
+            [("eval-type", 20 + offset), ("eval-type", 24 + offset)]
+        );
+        assert!(
+            u.findings
+                .iter()
+                .all(|f| f.ibm_message == Some("RNF7416") && f.at.column == 11)
+        );
+        assert_eq!(
+            gaps(&u).contains(&"argument-type"),
+            s.contains("unresolved"),
+            "{:?}",
+            u.incomplete
+        );
+    }
+}
+#[test]
+fn prototype_result_checks_require_a_complete_unambiguous_call() {
+    let u = unit(
+        "**free
+dcl-s text char(8);
+dcl-s n packed(5);
+dcl-pr render like(text) end-pr;
+dcl-pr nextValue int(10) end-pr;
+dcl-pr wrap varchar(30);
+ arg int(10) const;
+end-pr;
+eval n=render();
+n=wrap(nextValue());
+text=nextValue();
+text=render();
+n=nextValue();
+text=%char(nextValue());
+n=render()+1;
+n=unknown();
+dcl-proc shadow;
+dcl-s render packed(5) dim(2);
+n=render(1);
+end-proc;",
+    );
+    assert_eq!(
+        found(&u),
+        [("eval-type", 9), ("eval-type", 10), ("eval-type", 11)]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn catalog_reports_skipped_dds_links_without_reading_them() {
+    let tmp = Temp::new("catalog-symlink");
+    tmp.write("src/demo.rpgle", "**free\ndcl-f parts usage(*input);");
+    let target = tmp.write(
+        "parts.dds",
+        "     A          R RPARTS\n     A            ITEM           8A",
+    );
+    fs::create_dir(tmp.path("dds")).unwrap();
+    std::os::unix::fs::symlink(target, tmp.path("dds/parts.dds")).unwrap();
+    let run = Command::new(EXE)
+        .args([
+            "check",
+            &tmp.path("src"),
+            "--catalog",
+            &tmp.path("dds"),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let msg = String::from_utf8(run.stderr).unwrap();
+    assert!(msg.contains("symbolic link") && msg.contains("parts.dds"));
+    let report: Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(
+        report["units"][0]["incomplete"][0]["check"],
+        "external-description"
+    );
+}
