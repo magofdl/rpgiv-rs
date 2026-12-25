@@ -554,3 +554,38 @@ dcl-s calendar like(logday) based(p3);";
             .all(StorageLink::compatible)
     );
 }
+
+#[test]
+fn standalone_pointer_compares_external_zoned_with_prefixed_packed() {
+    let cat = catalog('S');
+    let host = || {
+        scan(
+            "**free
+dcl-f sample;
+dcl-ds row extname('SAMPLE') end-ds;
+dcl-s addrPrice pointer export;
+addrPrice = %addr(price);",
+            &cat,
+        )
+    };
+    let service = "**free
+ctl-opt nomain;
+dcl-f sample prefix('in_');
+dcl-s addrPrice pointer import;
+dcl-s view like(in_price) based(addrPrice);";
+    for (name, count) in [("addrPrice", 1), ("elsewhere", 0)] {
+        let mut units = [host(), scan(&service.replace("addrPrice", name), &cat)];
+        check_shared_storage(&mut units);
+        let risks = units[1]
+            .findings
+            .iter()
+            .filter(|f| f.rule == "based-storage")
+            .collect::<Vec<_>>();
+        assert_eq!(risks.len(), count);
+        if count == 1 {
+            for part in ["PACKED(11:2)", "ZONED(11:2)", "MCH1202"] {
+                assert!(risks[0].message.contains(part));
+            }
+        }
+    }
+}

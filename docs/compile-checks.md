@@ -334,7 +334,7 @@ An empty message column means that no public source confirmed the identifier.
 
 A local file exposes its record formats to `LIKEREC` within the procedure. Its fields do not become standalone variables. Use a record data structure for I/O. A global template field can still trigger RNF0655 when used directly as storage. See IBM's [file description specifications](https://www.ibm.com/docs/en/i/7.4.0?topic=specifications-file-description).
 
-The checker applies PREFIX replacement before counting characters. A four-character prefix and a ten-character column fit. A five-character prefix on the same column exceeds the limit unless it replaces at least one character. The checker reports each rejected column at the file declaration even when unused. Other fields remain visible. A BASED view that relies on a rejected name may also trigger RNF7030. This rule does not predict behavior for EXTNAME structures, local files or qualified files.
+The checker applies PREFIX replacement before counting characters. A four-character prefix and a ten-character column fit. A five-character prefix on the same column exceeds the limit unless it replaces at least one character. The checker reports each rejected column at the file declaration even when unused. Other fields remain visible. A BASED view that relies on a rejected name may also trigger RNF7030. The 14-character limit excludes EXTNAME subfields. Synthetic checks cover names up to 46 characters. Local and qualified files remain outside this rule.
 
 For a parameter defined with `LIKEFILE(parent)`, compare the RPG parent used by the caller with the one used in the prototype. Referencing the same DDS object and copying attributes such as QUALIFIED and BLOCK does not establish a common parent. In the synthetic IBM i 7.5 comparison, `dcl-f tfile likefile(myT) extfile('TFILE');` compiled both with and without EXTFILE. Putting RENAME or PREFIX on the derived file produced RNF2577. The checker compares simple named file arguments in parenthesized calls, following one explicit LIKEFILE link. It does not validate forwarded parameters or full signatures. See the [ILE RPG Reference, LIKEFILE](https://www.ibm.com/docs/it/ssw_ibm_i_76/pdf/sc092508.pdf#page=508).
 
@@ -444,6 +444,12 @@ A LIKEFILE parameter on a procedure interface takes precedence over a global fil
 
 An explicit unqualified subfield followed by a standalone template of the same name is a candidate for RNF3316. Repeating an explicit subfield in two unqualified template structures is a candidate for RNF3315. The checker reports conditional findings without assigning a native severity. These rules also apply after copy expansion.
 
+For unqualified templates, an EXTNAME field followed by a scalar or written subfield can produce RNF3316 or RNF3315 respectively. When the written definition comes first, the collision is reported at the external declaration as RNF3804. The selected record format determines which fields participate.
+
+For shared input names, a fixed character field followed by a DDS VARLEN field produces RNF7455. The opposite order produces RNF7456. The checker recognizes VARLEN on the DDS field line. This check does not simulate variable-length record storage.
+
+The storage comparison also matches standalone global pointers by name with bare EXPORT and IMPORT. An exported pointer to a zoned EXTNAME subfield and an imported packed view of the same precision can produce a based-storage risk. The finding predicts a possible decimal data error, without executing the native instruction.
+
 ### Optional comparison with native evidence
 
 The default suite includes a self-contained test of overlapping file and EXTNAME fields, direct pointers and LIKE copies. To compare a separate trusted synthetic bundle against the CLI, run the following from the repository root.
@@ -452,4 +458,4 @@ The default suite includes a self-contained test of overlapping file and EXTNAME
 RPGIV_NATIVE_CASES=/path/to/bundle cargo test --locked --test native_evidence -- --ignored --nocapture
 ```
 
-Each case directory supplies `src/`, `cat/` and `esperado.json`. The runner reads `define`, `copias` (member to source file) and `unidades` (source file to expectations). It compares each unit's `codigos` and the names in `vistas_con_otro_formato` against RV_ views. It permits missing secondary messages RNF7503, RNF7416, RNF7421 and RNF7536. It checks the reported names, not native severity, statement numbers or execution results. The bundle stays outside the repository. The test runs the local CLI and requires no IBM i connection.
+Each case directory supplies `src/`, `cat/` and `esperado.json`. The runner reads `define`, `copias` (member to source file) and `unidades` (source file to expectations). It compares each unit's `codigos` and the names in `vistas_con_otro_formato` against RV_ views. It permits missing secondary messages RNF7503, RNF7416, RNF7421 and RNF7536. It checks the reported names, not native severity, statement numbers or execution results. The counted format uses a map of message IDs to counts in `codigos` and checks `vistas_con_otro_atributo`. It uses system naming when `define` is absent. It also treats RNF7030 as secondary and checks exact counts for primary messages. The bundle stays outside the repository. The test runs the local CLI and requires no IBM i connection.

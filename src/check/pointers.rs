@@ -22,6 +22,7 @@ impl Shape {
                 if *p <= 5 { 2 } else { 4 },
             ),
             Self::Temporal(label, n) => (label.to_string(), *n),
+            Self::Scalar(Kind::VarChar(n)) => return format!("VARCHAR({n})"),
             Self::Scalar(k) => (
                 match k {
                     Kind::Decimal(n, s) => format!("ZONED({n}:{s})"),
@@ -204,6 +205,15 @@ pub(super) fn collect(
     for d in m.defs.iter().filter(|d| d.scope.is_none()) {
         if d.kind == Type::File || (d.kind == Type::Ds && d.has("EXTNAME")) {
             external(d, m, c, &mut known, &mut inputs);
+        }
+        if d.kind == Type::Field
+            && d.has("POINTER")
+            && ["IMPORT", "EXPORT"]
+                .iter()
+                .any(|key| d.key(key).is_some_and(|k| k.args.is_empty()))
+        {
+            // Standalone symbols are distinct from members of exported structures.
+            pointers.insert(d.name.as_str(), ("*STANDALONE", d.has("EXPORT")));
         }
         if d.kind == Type::Ds {
             for p in &d.members {

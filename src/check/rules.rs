@@ -1002,6 +1002,13 @@ impl<'a> Rules<'a> {
         let mut explicit = Map::new();
         let mut likes = Map::new();
         let mut subfields = Map::new();
+        let templates: Set<_> = self
+            .m
+            .defs
+            .iter()
+            .filter(|d| d.kind == Type::Ds && d.has("TEMPLATE"))
+            .map(|d| d.tok.at)
+            .collect();
         for owner in &self.m.defs {
             let visible =
                 owner.kind == Type::Interface || owner.kind == Type::Ds && !qualified(owner);
@@ -1037,6 +1044,42 @@ impl<'a> Rules<'a> {
                     && owner.kind == Type::Ds
                     && !owner.has("EXTNAME")
                     && !owner.has("EXT");
+                if (member || (standalone && def.kind == Type::Field))
+                    && owner.has("TEMPLATE")
+                    && !is_like
+                    && prior.is_none()
+                    && let Some((ds, imported, origin)) =
+                        external.get(&(owner.scope, def.name.clone()))
+                    && templates.contains(ds)
+                {
+                    let explicit_at = self.position(&def.tok);
+                    let external_at = self.position(imported);
+                    let (later, first, code) = if explicit_at
+                        .expansion_order()
+                        .lt(external_at.expansion_order())
+                    {
+                        (*imported, explicit_at, "RNF3804")
+                    } else {
+                        (
+                            &def.tok,
+                            external_at,
+                            if member { "RNF3315" } else { "RNF3316" },
+                        )
+                    };
+                    self.report(
+                        "external-template-collision",
+                        Some(code),
+                        Certainty::Conditional,
+                        later,
+                        format!(
+                            "{} is declared explicitly and imported from {origin}.",
+                            def.name
+                        ),
+                        "Qualify a structure or rename one of the fields.".into(),
+                        None,
+                    );
+                    self.findings.last_mut().unwrap().declared_at = Some(first);
+                }
                 let collision = if member {
                     let first = subfields.entry(key).or_insert((owner, def));
                     (first.0.tok.at != owner.tok.at

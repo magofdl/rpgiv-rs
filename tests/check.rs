@@ -4142,3 +4142,71 @@ fn global_input_prefix_limit_applies_after_replacement_even_without_references()
         2
     );
 }
+
+#[test]
+fn external_template_conflicts_follow_expanded_declaration_order() {
+    let cat = r#"{"PARTS":{"FIRST":["OTHER"],"SECOND":["LABEL"]}}"#;
+    let ext = "dcl-ds layout extname('PARTS':'SECOND') template end-ds;";
+    let run = |body: &str| unit_with(&format!("**free\n{body}"), &[], cat, &Options::default());
+    for (decl, code, line) in [
+        ("dcl-s label char(8) template;", "RNF3316", 3),
+        (
+            "dcl-ds localRow template;\n label char(8);\nend-ds;",
+            "RNF3315",
+            4,
+        ),
+    ] {
+        for (body, id, at) in [
+            (format!("{ext}\n{decl}"), code, line),
+            (
+                format!("{decl}\n{ext}"),
+                "RNF3804",
+                2 + decl.lines().count(),
+            ),
+        ] {
+            let u = run(&body);
+            assert_eq!(
+                u.findings
+                    .iter()
+                    .map(|f| (f.ibm_message, f.at.line))
+                    .collect::<Vec<_>>(),
+                [(Some(id), at)],
+                "{body}"
+            );
+            assert!(u.findings[0].declared_at.is_some());
+        }
+        for alt in [
+            ext.replace("SECOND", "FIRST"),
+            ext.replace("template", "qualified template"),
+            ext.replace("template", "prefix('LONG_EXTERNAL_PREFIX_') template"),
+        ] {
+            assert!(run(&format!("{alt}\n{decl}")).findings.is_empty());
+        }
+    }
+}
+
+#[test]
+fn prefix_counts_all_rejected_inputs_but_allows_long_external_subfields() {
+    let catalog = r#"{"STOCK":{"ITEM":["ID","COLOR","WEIGHT","BINCODE","LOCATION","WAREHOUSE","PRODUCTKEY"]}}"#;
+    let run = |s: &str| unit_with(&format!("**free\n{s}"), &[], catalog, &Options::default());
+    for (header, prefix, count) in [
+        ("", "'INVENT_1'", 4),
+        ("ctl-opt nomain;\n", "'INVENT_1'", 4),
+        ("", "'INVENT_1':1", 3),
+    ] {
+        let u = run(&format!(
+            "{header}dcl-f stock usage(*input) prefix({prefix});"
+        ));
+        assert_eq!(
+            u.findings.iter().map(|f| f.ibm_message).collect::<Vec<_>>(),
+            vec![Some("RNF4307"); count]
+        );
+    }
+    for template in ["", "template"] {
+        let prefix = "A".repeat(36);
+        let u = run(&format!(
+            "dcl-ds detail extname('STOCK') {template} prefix({prefix}) end-ds;\ndcl-s ref like({prefix}productkey);"
+        ));
+        assert!(u.findings.is_empty(), "{:?}", u.findings);
+    }
+}

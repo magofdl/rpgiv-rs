@@ -1,6 +1,11 @@
 //! Optional comparison with a local synthetic listing-derived evidence bundle.
 use serde_json::Value;
-use std::{collections::BTreeSet, env, fs, path::PathBuf, process::Command};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env, fs,
+    path::PathBuf,
+    process::Command,
+};
 
 #[test]
 #[ignore = "requires RPGIV_NATIVE_CASES pointing to the external synthetic evidence bundle"]
@@ -29,16 +34,19 @@ fn native_check_bundle() {
                 "37",
                 "--rpgppopt",
                 "lvl2",
-                "--define",
-                expected["define"].as_str().unwrap(),
                 "--json",
             ]);
+        if let Some(define) = expected["define"].as_str() {
+            cmd.args(["--define", define]);
+        } else {
+            cmd.args(["--naming", "sys"]);
+        }
         let units = expected["unidades"].as_object().unwrap();
         assert!(!units.is_empty());
         for name in units.keys() {
             cmd.arg("--unit").arg(name);
         }
-        for (operand, file) in expected["copias"].as_object().unwrap() {
+        for (operand, file) in expected["copias"].as_object().into_iter().flatten() {
             cmd.arg("--member").arg(format!(
                 "{operand}={}",
                 src.join(file.as_str().unwrap()).display()
@@ -56,7 +64,7 @@ fn native_check_bundle() {
             let name = u["source"].as_str().unwrap();
             assert!(pending.remove(name), "unexpected unit {name}");
             let want = &units[name];
-            let mut codes = BTreeSet::new();
+            let mut codes = BTreeMap::new();
             let mut views = BTreeSet::new();
             for finding in u["findings"].as_array().unwrap() {
                 let rule = finding["rule"].as_str().unwrap();
@@ -67,27 +75,36 @@ fn native_check_bundle() {
                         }
                     }
                 } else {
-                    codes.insert(finding["ibm_message"].as_str().unwrap_or(rule));
+                    *codes
+                        .entry(finding["ibm_message"].as_str().unwrap_or(rule))
+                        .or_insert(0u64) += 1;
                 }
             }
-            let allowed = want["codigos"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|c| c.as_str().unwrap())
-                .collect::<BTreeSet<_>>();
-            assert!(
-                codes.is_subset(&allowed),
-                "{name}: unexpected codes {codes:?}, expected {allowed:?}"
-            );
-            // Secondary diagnostics can be absent after an earlier native error.
-            for code in allowed.difference(&codes) {
-                assert!(
-                    matches!(*code, "RNF7503" | "RNF7416" | "RNF7421" | "RNF7536"),
-                    "{name}: missing {code}"
-                );
-            }
-            let expected_views = want["vistas_con_otro_formato"]
+            let counts = want["codigos"].as_object();
+            let key = if let Some(counts) = counts {
+                for (id, n) in counts {
+                    let actual = codes.remove(id.as_str()).unwrap_or_default();
+                    if !matches!(
+                        id.as_str(),
+                        "RNF7030" | "RNF7503" | "RNF7416" | "RNF7421" | "RNF7536"
+                    ) {
+                        assert_eq!(actual, n.as_u64().unwrap(), "{name}: {id}");
+                    }
+                }
+                "vistas_con_otro_atributo"
+            } else {
+                for id in want["codigos"].as_array().unwrap() {
+                    let id = id.as_str().unwrap();
+                    assert!(
+                        codes.remove(id).is_some()
+                            || matches!(id, "RNF7503" | "RNF7416" | "RNF7421" | "RNF7536"),
+                        "{name}: missing {id}"
+                    );
+                }
+                "vistas_con_otro_formato"
+            };
+            assert!(codes.is_empty(), "{name}: unexpected {codes:?}");
+            let expected_views = want[key]
                 .as_object()
                 .unwrap()
                 .keys()

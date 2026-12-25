@@ -878,3 +878,32 @@ fn input_conflicts_distinguish_family_scale_and_binary_storage() {
         );
     }
 }
+
+#[test]
+fn varying_input_conflicts_depend_on_the_first_definition() {
+    for (first, second, code) in [
+        ("", "VARLEN", "RNF7455"),
+        ("VARLEN(5)", "", "RNF7456"),
+        ("VARLEN", "VARLEN", ""),
+        ("", "", ""),
+    ] {
+        let mut cat = Catalog::default();
+        for (name, kw) in [("ALPHA", first), ("BETA", second)] {
+            cat.add_dds(
+                name,
+                &format!(
+                    "     A          R R{name}\n     A            TITLE         30A         {kw}"
+                ),
+            )
+            .unwrap();
+        }
+        let u = check(
+            "main.rpgle",
+            "**free\ndcl-f alpha;\ndcl-f beta;",
+            &|_, _| None,
+            &cat,
+            &Options::default(),
+        );
+        assert_eq!(ids(&u), code.split_whitespace().collect::<Vec<_>>());
+    }
+}

@@ -27,6 +27,11 @@ pub(super) struct Input {
 
 pub(super) fn input_shape(layout: &Layout, field: &str, m: &Model) -> Option<Shape> {
     if let Some(ty) = layout.fields.get(field) {
+        if let Ty::Char(n) = ty
+            && layout.varying.contains(field)
+        {
+            return Some(Shape::Scalar(Ty::VarChar(*n)));
+        }
         return Some(Shape::Scalar(ty.clone()));
     }
     if let Some(p) = layout.binary.get(field) {
@@ -41,6 +46,8 @@ fn conflict(a: &Shape, b: &Shape) -> Option<(&'static str, bool)> {
     match (a, b) {
         (Scalar(x), Scalar(y)) if x.same_value_type(y) => None,
         _ if a == b => None,
+        (Scalar(Ty::Char(_)), Scalar(Ty::VarChar(_))) => Some(("RNF7455", false)),
+        (Scalar(Ty::VarChar(_)), Scalar(Ty::Char(_))) => Some(("RNF7456", false)),
         (Scalar(Ty::Char(_)), Scalar(Ty::Char(_))) => Some(("RNF7408", true)),
         (Scalar(Ty::Char(_)) | Temporal(..), _) | (_, Scalar(Ty::Char(_)) | Temporal(..)) => {
             Some(("RNF7406", false))
@@ -416,6 +423,7 @@ impl Rules<'_> {
             }
             self.report(
                 match code {
+                    "RNF7455" | "RNF7456" => "input-field-varying",
                     "RNF7406" => "input-field-type",
                     "RNF7407" => "input-field-scale",
                     _ => "input-field-length",

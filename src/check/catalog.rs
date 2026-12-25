@@ -145,6 +145,7 @@ impl TemporalField {
 pub(super) struct Layout {
     pub fields: Map<String, crate::Kind>,
     pub temporal: Map<String, TemporalField>,
+    pub varying: BTreeSet<String>,
     pub binary: Map<String, u32>,
     pub keys: Vec<String>,
     pub aliases: Map<String, String>,
@@ -210,6 +211,13 @@ impl Catalog {
                 "K" => out.keys.push(name.to_owned()),
                 " " => {
                     if let Some(kind) = scalar(&card[29..34], &card[34..35], &card[35..37]) {
+                        if matches!(kind, crate::Kind::Char(_))
+                            && keywords
+                                .split_ascii_whitespace()
+                                .any(|word| word == "VARLEN" || word.starts_with("VARLEN("))
+                        {
+                            out.varying.insert(name.to_owned());
+                        }
                         out.fields.insert(name.to_owned(), kind);
                     } else if &card[34..35] == "B"
                         && card[35..37].trim() == "0"
@@ -241,6 +249,9 @@ impl Catalog {
             for (name, kind) in inherited.fields {
                 if out.temporal.contains_key(&name) {
                     continue;
+                }
+                if !out.fields.contains_key(&name) && inherited.varying.contains(&name) {
+                    out.varying.insert(name.clone());
                 }
                 out.fields.entry(name).or_insert(kind);
             }
