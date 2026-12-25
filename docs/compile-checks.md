@@ -406,7 +406,7 @@ The [synthetic regression](../tests/pointer_storage.rs) demonstrates `link_modul
 
 The CLI runs individual programs. Linked execution uses the Rust API. The [module storage tests](../tests/native_storage.rs) exercise the following observations from synthetic IBM i 7.5 listings.
 
-| DDS | Unqualified input field | EXTNAME subfield |
+| DDS | Unqualified input field | EXTNAME subfield (default DDS format) |
 | --- | --- | --- |
 | 9B 0 | Packed 9 digits, 5 bytes. With EXTBININT(*YES), packed 10 digits, 6 bytes | Binary 9 or integer 10, 4 bytes |
 | 4B 0 | Packed 4 digits or 5 with EXTBININT(*YES), 3 bytes | Binary 4 or integer 5, 2 bytes |
@@ -415,6 +415,8 @@ The CLI runs individual programs. Linked execution uses the Rust API. The [modul
 | L with DATFMT(*DMY) | 8 bytes, slash separator | ISO, 10 bytes |
 | T with TIMFMT(*HMS) | 8 bytes, colon separator | ISO, 8 bytes with periods |
 | Z | 26 bytes | 26 bytes |
+
+For an EXTNAME subfield the checker reads DATFMT and TIMFMT on the DDS field line. An implicit input field uses the module options. For example, a TIME(*HMS) subfield and a TIME(*ISO) input both occupy eight bytes but use different separators. A LIKE declaration retains the selected layout. The checker handles the default separators for ISO, USA, EUR and DMY dates and ISO and HMS times. It does not resolve format keywords on continuation lines or custom separators.
 
 The static checker compares date and time formats even at equal widths. A mismatch can cause an invalid date or time on access. This check does not validate the bytes or add USA and EUR conversion to linked execution.
 
@@ -438,3 +440,13 @@ The six prefixed multi-file configurations were checked statically. Adding the S
 A LIKEFILE parameter on a procedure interface takes precedence over a global file of the same name when forwarding the parameter to another prototype. A different file parent can still trigger RNF7535.
 
 An explicit unqualified subfield followed by a standalone template of the same name is a candidate for RNF3316. Repeating an explicit subfield in two unqualified template structures is a candidate for RNF3315. The checker reports conditional findings without assigning a native severity. These rules also apply after copy expansion.
+
+### Optional comparison with native evidence
+
+The default suite includes a self-contained test of overlapping file and EXTNAME fields, direct pointers and LIKE copies. To compare a separate trusted synthetic bundle against the CLI, run the following from the repository root.
+
+```sh
+RPGIV_NATIVE_CASES=/path/to/bundle cargo test --locked --test native_evidence -- --ignored --nocapture
+```
+
+Each case directory supplies `src/`, `cat/` and `esperado.json`. The runner reads `define`, `copias` (member to source file) and `unidades` (source file to expectations). It compares each unit's `codigos` and the names in `vistas_con_otro_formato` against RV_ views. It permits missing secondary messages RNF7503, RNF7416, RNF7421 and RNF7536. It checks the reported names, not native severity, statement numbers or execution results. The bundle stays outside the repository. The test runs the local CLI and requires no IBM i connection.

@@ -121,10 +121,30 @@ impl Catalog {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct TemporalField {
+    pub code: char,
+    pub format: Option<String>,
+}
+impl TemporalField {
+    fn parse(code: char, keywords: &str) -> Self {
+        let prefix = match code {
+            'L' => "DATFMT(",
+            'T' => "TIMFMT(",
+            _ => return Self { code, format: None },
+        };
+        let format = keywords
+            .split_ascii_whitespace()
+            .find_map(|word| word.strip_prefix(prefix)?.strip_suffix(')'))
+            .map(str::to_owned);
+        Self { code, format }
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Layout {
     pub fields: Map<String, crate::Kind>,
-    pub temporal: Map<String, char>,
+    pub temporal: Map<String, TemporalField>,
     pub binary: Map<String, u32>,
     pub keys: Vec<String>,
     pub aliases: Map<String, String>,
@@ -197,8 +217,10 @@ impl Catalog {
                     {
                         out.binary.insert(name.to_owned(), n);
                     } else if matches!(card.as_bytes()[34], b'L' | b'T' | b'Z') {
-                        out.temporal
-                            .insert(name.to_owned(), card.as_bytes()[34] as char);
+                        out.temporal.insert(
+                            name.to_owned(),
+                            TemporalField::parse(card.as_bytes()[34] as char, keywords),
+                        );
                     }
                 }
                 _ => (),

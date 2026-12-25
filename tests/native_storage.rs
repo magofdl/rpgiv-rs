@@ -488,3 +488,69 @@ ptr = %addr(day);";
         assert_eq!(links[0].compatible(), expected);
     }
 }
+
+#[test]
+fn external_temporal_formats_survive_file_overlap_and_like() {
+    let mut cat = Catalog::default();
+    for (file, date, time) in [("LOGS", "*ISO", "*ISO"), ("DETAIL", "*USA", "*HMS")] {
+        cat.add_dds(
+            file,
+            &format!(
+                "     A          R R{file}
+     A            LOGDAY          L         DATFMT({date})
+     A            LOGTIME         T         TIMFMT({time})"
+            ),
+        )
+        .unwrap();
+    }
+    let main = "**free
+ctl-opt datfmt(*eur);
+dcl-f logs usage(*input);
+dcl-ds overlayData extname('DETAIL') end-ds;
+dcl-s copied like(logtime);
+dcl-ds state export;
+ p1 pointer;
+ p2 pointer;
+ p3 pointer;
+end-ds;
+p1 = %addr(logtime);
+p2 = %addr(copied);
+p3 = %addr(logday);";
+    let service = "**free
+ctl-opt nomain datfmt(*eur);
+dcl-f logs usage(*input);
+dcl-ds state import;
+ p1 pointer;
+ p2 pointer;
+ p3 pointer;
+end-ds;
+dcl-s direct like(logtime) based(p1);
+dcl-s indirect like(logtime) based(p2);
+dcl-s calendar like(logday) based(p3);";
+    let mut units = [scan(main, &cat), scan(service, &cat)];
+    check_shared_storage(&mut units);
+    let links = storage_links(&units[0], &units[1]);
+    assert_eq!(links.len(), 3);
+    for link in links {
+        let (owner, view) = if link.slot() == "P3" {
+            ("DATE(*USA/) (10 bytes)", "DATE(*EUR.) (10 bytes)")
+        } else {
+            ("TIME(*HMS:) (8 bytes)", "TIME(*ISO.) (8 bytes)")
+        };
+        assert_eq!(link.layouts(), (owner.into(), view.into()));
+    }
+    assert_eq!(
+        units[1]
+            .findings
+            .iter()
+            .filter(|f| f.rule == "based-storage")
+            .count(),
+        3
+    );
+    let same = main.replace("dcl-ds overlayData extname('DETAIL') end-ds;", "");
+    assert!(
+        storage_links(&scan(&same, &cat), &units[1])
+            .iter()
+            .all(StorageLink::compatible)
+    );
+}

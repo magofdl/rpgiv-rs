@@ -35,13 +35,19 @@ impl Shape {
         format!("{ty} ({n} bytes)")
     }
 }
-pub(super) fn temporal(code: char, external: bool, m: &Model) -> Option<Shape> {
-    let key = if code == 'T' { "TIMFMT" } else { "DATFMT" };
-    let fmt = if external {
-        None
+// An EXTNAME subfield retains its DDS format. An implicit file field
+// uses the module's control options, even when the DDS specifies a format.
+fn dds_temporal(field: &super::catalog::TemporalField, disk: bool, m: &Model) -> Option<Shape> {
+    if disk {
+        temporal(field.code, m)
     } else {
-        m.options.get(key).map(String::as_str)
-    };
+        temporal_format(field.code, field.format.as_deref())
+    }
+}
+
+pub(super) fn temporal(code: char, m: &Model) -> Option<Shape> {
+    let key = if code == 'T' { "TIMFMT" } else { "DATFMT" };
+    let fmt = m.options.get(key).map(String::as_str);
     temporal_format(code, fmt)
 }
 
@@ -89,7 +95,7 @@ fn scalar(d: &Def, known: &Map<String, Shape>, m: &Model) -> Option<Shape> {
     for (key, code) in [("DATE", 'L'), ("TIME", 'T'), ("TIMESTAMP", 'Z')] {
         if let Some(k) = d.key(key) {
             return match k.args.as_slice() {
-                [] => temporal(code, false, m),
+                [] => temporal(code, m),
                 [arg] if code != 'Z' => temporal_format(code, Some(&arg.text)),
                 _ => None,
             };
@@ -169,8 +175,8 @@ fn external(
                 },
             )
         }
-        for (name, code) in layout.temporal {
-            if let Some(ty) = temporal(code, !disk, m) {
+        for (name, field) in layout.temporal {
+            if let Some(ty) = dds_temporal(&field, disk, m) {
                 add(name, ty)
             }
         }
@@ -578,8 +584,8 @@ pub(crate) fn linked_layout(
             } else {
                 Shape::Binary(n, int)
             }
-        } else if let Some(code) = layout.temporal.get(field) {
-            temporal(*code, !disk, &m).ok_or("unsupported temporal format")?
+        } else if let Some(description) = layout.temporal.get(field) {
+            dds_temporal(description, disk, &m).ok_or("unsupported temporal format")?
         } else {
             return Err(format!("unknown linked type {field}"));
         };

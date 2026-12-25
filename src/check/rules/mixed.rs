@@ -33,7 +33,7 @@ pub(super) fn input_shape(layout: &Layout, field: &str, m: &Model) -> Option<Sha
         let integer = m.options.get("EXTBININT").is_some_and(|v| v == "*YES");
         return Some(Shape::Binary(p + u32::from(integer), integer));
     }
-    temporal(*layout.temporal.get(field)?, false, m)
+    temporal(layout.temporal.get(field)?.code, m)
 }
 
 fn conflict(a: &Shape, b: &Shape) -> Option<(&'static str, bool)> {

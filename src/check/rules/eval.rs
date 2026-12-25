@@ -53,7 +53,7 @@ pub(super) fn scalar_type(d: &Def) -> Option<Family> {
     })
 }
 pub(super) fn external(layout: &crate::check::catalog::Layout, field: &str) -> Option<Family> {
-    match layout.temporal.get(field) {
+    match layout.temporal.get(field).map(|t| t.code) {
         Some('L') => Some(Date),
         Some('T') => Some(Time),
         Some('Z') => Some(Timestamp),
