@@ -308,6 +308,7 @@ These checks cover free-form operations. They do not infer date widths from DDS 
 | `external-name-case` | RNF3523, RNF2120 | A literal in `EXTNAME` or `EXTDESC` contains lowercase letters |
 | `external-name-constant` | RNF0202 | A free-form external name is neither a literal nor a named constant |
 | `usropn-without-open` | RNF7062 | A file has `USROPN` and its scope has no `OPEN` for it. `TEMPLATE` is not involved. |
+| `input-prefix-length` | RNF4307 | A global unqualified input disk file declared with DCL-F produces an implicit name longer than 14 characters after PREFIX. |
 | `template-file-keyword` | | One declaration combines `TEMPLATE` with `USROPN` or another keyword that `LIKEFILE` does not inherit. `RENAME` and `PREFIX` are valid. |
 | `template-file-use` | RNF0655 | An operation uses a template file |
 | `template-use` | RNF0655 | A template is used as storage. `%SIZE` and `%ELEM` are valid anywhere. `%LEN` and `%DECPOS` are valid only in definitions. |
@@ -332,6 +333,8 @@ An empty message column means that no public source confirmed the identifier.
 ### Procedure scope and file parameters
 
 A local file exposes its record formats to `LIKEREC` within the procedure. Its fields do not become standalone variables. Use a record data structure for I/O. A global template field can still trigger RNF0655 when used directly as storage. See IBM's [file description specifications](https://www.ibm.com/docs/en/i/7.4.0?topic=specifications-file-description).
+
+The checker applies PREFIX replacement before counting characters. A four-character prefix and a ten-character column fit. A five-character prefix on the same column exceeds the limit unless it replaces at least one character. The checker reports each rejected column at the file declaration even when unused. Other fields remain visible. A BASED view that relies on a rejected name may also trigger RNF7030. This rule does not predict behavior for EXTNAME structures, local files or qualified files.
 
 For a parameter defined with `LIKEFILE(parent)`, compare the RPG parent used by the caller with the one used in the prototype. Referencing the same DDS object and copying attributes such as QUALIFIED and BLOCK does not establish a common parent. In the synthetic IBM i 7.5 comparison, `dcl-f tfile likefile(myT) extfile('TFILE');` compiled both with and without EXTFILE. Putting RENAME or PREFIX on the derived file produced RNF2577. The checker compares simple named file arguments in parenthesized calls, following one explicit LIKEFILE link. It does not validate forwarded parameters or full signatures. See the [ILE RPG Reference, LIKEFILE](https://www.ibm.com/docs/it/ssw_ibm_i_76/pdf/sc092508.pdf#page=508).
 

@@ -4094,3 +4094,51 @@ fn explicit_unqualified_members_collide_across_copies_and_templates() {
     assert_eq!(u.findings[0].ibm_message, Some("RNF3315"));
     free(&body.replace("b template", "b qualified template"), &[]);
 }
+
+#[test]
+fn global_input_prefix_limit_applies_after_replacement_even_without_references() {
+    let scan = |body: &str| {
+        unit_with(
+            &format!("**free\n{body}"),
+            &[],
+            r#"{"GOODS":{"ROW":["ITEMCODE9","ITEMCODE10"]}}"#,
+            &Options::default(),
+        )
+    };
+    let file = "dcl-f goods usage(*input) prefix('WARE_');";
+    for header in ["", "ctl-opt nomain;\n"] {
+        let u = scan(&format!("{header}{file}"));
+        assert_eq!(
+            found(&u),
+            [("input-prefix-length", 2 + header.lines().count())]
+        );
+        assert_eq!(u.findings[0].ibm_message, Some("RNF4307"));
+        assert!(u.findings[0].message.contains("WARE_ITEMCODE10"));
+    }
+    let u = scan(&format!(
+        "{file}\ndcl-s good like(ware_itemcode9);\ndcl-s ptr pointer;\ndcl-s bad like(ware_itemcode10) based(ptr);"
+    ));
+    assert_eq!(
+        u.findings
+            .iter()
+            .map(|f| (f.ibm_message, f.at.line))
+            .collect::<Vec<_>>(),
+        [
+            (Some("RNF4307"), 2),
+            (Some("RNF7030"), 5),
+            (Some("RNF7030"), 5)
+        ]
+    );
+    for prefix in ["'WH1_'", "'WARE_':1", "'Ñ01_'"] {
+        let u = scan(&file.replace("'WARE_'", prefix));
+        assert_eq!(found(&u), [], "{prefix}");
+    }
+    let u = scan(&file.replace("WARE_", "LONGER_"));
+    assert_eq!(
+        u.findings
+            .iter()
+            .filter(|f| f.ibm_message == Some("RNF4307"))
+            .count(),
+        2
+    );
+}

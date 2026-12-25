@@ -3,7 +3,7 @@ use super::{
     Catalog, Certainty, Finding, Occurrence, Position, Unit,
     expand::Expanded,
     model::{Def, Model, Tok, Type},
-    rules::prefixed,
+    rules::{overlong_input_prefix, prefixed},
 };
 use crate::Kind;
 use std::collections::{BTreeMap as Map, BTreeSet};
@@ -142,6 +142,9 @@ fn external(
     };
     let mut add = |n: String, ty: Shape| {
         let n = prefixed(d, &n, false);
+        if overlong_input_prefix(d, &n) {
+            return;
+        }
         let name = if d.has("QUALIFIED") {
             format!("{}.{n}", d.name)
         } else {

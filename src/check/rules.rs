@@ -274,6 +274,22 @@ pub(super) fn prefixed(def: &Def, field: &str, alias: bool) -> String {
     let rest: String = field.chars().skip(if alias { 0 } else { drop }).collect();
     format!("{prefix}{rest}").to_uppercase()
 }
+/// The limit applies to implicit input names, not to RPG identifiers in general.
+pub(super) fn overlong_input_prefix(d: &Def, name: &str) -> bool {
+    d.kind == Type::File
+        && d.scope.is_none()
+        && !d.fixed
+        && d.has("PREFIX")
+        && !d.has("QUALIFIED")
+        && !d.has("TEMPLATE")
+        && !["PRINTER", "WORKSTN", "SEQ", "SPECIAL"]
+            .iter()
+            .any(|k| d.has(k))
+        && d.key("USAGE")
+            .is_none_or(|k| k.args.iter().any(|a| a.is("*INPUT") || a.is("*UPDATE")))
+        && name.chars().count() > 14
+}
+
 fn invalid_external_name(name: &str) -> bool {
     name.is_empty()
         || name.chars().count() > 4096
@@ -698,6 +714,12 @@ impl<'a> Rules<'a> {
                 }
                 for field in fields {
                     let (visible, alias) = self.input_name(def, &internal, &field);
+                    if alias.is_none() && overlong_input_prefix(def, &visible) {
+                        self.report("input-prefix-length",Some("RNF4307"),Certainty::Conditional,&def.tok,
+                            format!("{file}/{format}.{field} becomes {visible} after PREFIX ({} characters). The implicit input name exceeds 14 characters and is not defined.",visible.chars().count()),
+                            "Shorten PREFIX or replace leading characters with PREFIX(text:n). Check every field in the format.".into(),None);
+                        continue;
+                    }
                     self.file_field(def, &file, &visible);
                     self.bind_external(def.scope, &visible, eval::external(&layout, &field));
                     if let Some(ty) = layout.fields.get(&field)
