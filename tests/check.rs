@@ -3946,3 +3946,49 @@ fn catalog_reports_skipped_dds_links_without_reading_them() {
         "external-description"
     );
 }
+
+#[test]
+fn local_file_can_reuse_prefixed_global_file_and_format() {
+    let mut catalog = Catalog::default();
+    catalog
+        .add_dds(
+            "FILEX",
+            "     A          R RECX\n     A            FIELDX        12A",
+        )
+        .unwrap();
+    let scan = |source: &str| {
+        check(
+            "sample.rpgle",
+            source,
+            &|_, _| None,
+            &catalog,
+            &Options::default(),
+        )
+    };
+    let source = "**free
+dcl-f FILEX usage(*input) usropn prefix('X70_');
+dcl-s FIELDX like(X70_FIELDX) template;
+dcl-proc P;
+  dcl-pi *n;
+  end-pi;
+  dcl-f FILEX usage(*input);
+end-proc;";
+
+    // A local declaration neither introduces implicit input fields nor opens the global file.
+    let u = scan(source);
+    assert_eq!(found(&u), [("usropn-without-open", 2)]);
+    assert_eq!(u.findings[0].ibm_message, Some("RNF7062"));
+    assert!(u.incomplete.is_empty());
+
+    let opened = source.replace("dcl-proc P;", "open FILEX;\nclose FILEX;\ndcl-proc P;");
+    let u = scan(&opened);
+    assert!(u.findings.is_empty() && u.warnings.is_empty() && u.incomplete.is_empty());
+
+    // An unprefixed global file really does clash with the template.
+    let conflict = source
+        .replace(" usropn prefix('X70_')", "")
+        .replace("like(X70_FIELDX)", "char(12)");
+    let u = scan(&conflict);
+    assert_eq!(found(&u), [("file-field-is-template", 2)]);
+    assert_eq!(u.findings[0].ibm_message, Some("RNF0655"));
+}
