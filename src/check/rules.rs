@@ -889,6 +889,10 @@ impl<'a> Rules<'a> {
                 };
                 if param.has("CONST") && !param.has("OPTIONS") {
                     self.const_argument(calc.scope, arg, proto, param, index);
+                } else if let [actual] = arg
+                    && actual.kind == Kind::Word
+                {
+                    self.reference_width(calc.scope, actual, proto, param, index);
                 }
                 let Some(parent) = param.key("LIKEFILE").and_then(|k| k.args.first()) else {
                     continue;
@@ -983,15 +987,23 @@ impl<'a> Rules<'a> {
                 let standalone = index == 0
                     && matches!(def.kind, Type::Field | Type::Ds | Type::Constant)
                     && (!def.fixed || def.tok.column == 7);
+                // Fixed C results are in columns 50–63. A D specification
+                // with LIKE is still a separate explicit declaration.
+                fn define_base(d: &Def) -> Option<&str> {
+                    if d.fixed && (50..=63).contains(&d.tok.column) {
+                        return d.key("LIKE")?.args.first().map(|t| t.text.as_str());
+                    }
+                    None
+                }
                 let prior_like = likes.get(&key).copied().filter(|_| is_like);
                 let prior = explicit.get(&key).copied().filter(|_| standalone);
                 if is_like {
-                    likes.entry(key).or_insert(&def.tok);
+                    likes.entry(key).or_insert(def);
                 }
                 if standalone {
                     explicit.entry(key).or_insert(&def.tok);
                 }
-                let Some(first) = prior_like.or(prior) else {
+                let Some(first) = prior_like.map(|d| &d.tok).or(prior) else {
                     // A matching result is a possible conflict. The imported
                     // field is not itself evidence of a prior LIKE declaration.
                     if is_like
@@ -1020,6 +1032,25 @@ impl<'a> Rules<'a> {
                     }
                     continue;
                 };
+                if let Some(base) = prior_like.and_then(define_base)
+                    && define_base(def) == Some(base)
+                {
+                    self.report(
+                        "duplicate-declaration",
+                        None,
+                        Certainty::Conditional,
+                        &def.tok,
+                        format!(
+                            "{} repeats *LIKE DEFINE with the same base {base}.",
+                            def.name
+                        ),
+                        "Check the native compile listing before removing a repeated definition."
+                            .into(),
+                        None,
+                    );
+                    self.findings.last_mut().unwrap().declared_at = Some(self.position(first));
+                    continue;
+                }
                 let (code, message) = if prior_like.is_some() {
                     (
                         Some("RNF3316"),

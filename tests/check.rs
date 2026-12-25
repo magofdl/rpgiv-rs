@@ -3992,3 +3992,53 @@ end-proc;";
     assert_eq!(found(&u), [("file-field-is-template", 2)]);
     assert_eq!(u.findings[0].ibm_message, Some("RNF0655"));
 }
+
+#[test]
+fn catalog_v2_repeated_fixed_define_distinguishes_bases() {
+    for (base, certainty, code) in [
+        ("field", Certainty::Conditional, None),
+        ("other", Certainty::Definite, Some("RNF3316")),
+    ] {
+        let report = unit(&format!(
+            "     D field           S              9P 0\n     D other           S              3P 0\n     C     *LIKE         DEFINE    FIELD         KEYVAL\n     C     *LIKE         DEFINE    {base:<14}keyval\n     C                   EVAL      keyval = 1"
+        ));
+        assert_eq!(found(&report), [("duplicate-declaration", 4)]);
+        let f = &report.findings[0];
+        assert_eq!(f.certainty, certainty);
+        assert_eq!(f.ibm_message, code);
+        assert_eq!(f.declared_at.as_ref().unwrap().line, 3);
+    }
+}
+
+#[test]
+fn catalog_v2_fixed_char_reference_requires_minimum_storage() {
+    for (width, mode, short) in [
+        (5, "", true),
+        (10, "", false),
+        (11, "", false),
+        (5, "const", false),
+        (5, "value", false),
+        (5, "options(*varsize)", false),
+        (5, "options(*nopass)", true),
+    ] {
+        let body = format!(
+            "dcl-pr send extproc('SEND');\n id int(10) value;\n data char(10) {mode};\nend-pr;\ndcl-s buf char({width});\nsend(1:buf);"
+        );
+        let u = free(
+            &body,
+            if short {
+                &[("short-reference-argument", 7)]
+            } else {
+                &[]
+            },
+        );
+        if short {
+            assert_eq!(u.findings[0].certainty, Certainty::Definite);
+            assert_eq!(u.findings[0].declared_at.as_ref().unwrap().line, 4);
+        }
+    }
+    free(
+        "dcl-pr other extpgm('OTHER');\n data char(10);\nend-pr;\ndcl-s buf char(5);\nother(buf);",
+        &[("short-reference-argument", 6)],
+    );
+}

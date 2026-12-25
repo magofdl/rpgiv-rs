@@ -294,6 +294,46 @@ impl Rules<'_> {
         let name = alias.as_ref().map_or(normal, |a| a.text.clone());
         (name, alias)
     }
+    pub(super) fn reference_width(
+        &mut self,
+        scope: Scope,
+        actual: &Tok,
+        proto: &Def,
+        param: &Def,
+        index: usize,
+    ) {
+        if param.fixed
+            || ["CONST", "VALUE", "DIM", "VARYING", "CCSID"]
+                .iter()
+                .any(|k| param.has(k))
+            || param
+                .key("OPTIONS")
+                .is_some_and(|k| k.args.iter().any(|t| t.is("*VARSIZE")))
+        {
+            return;
+        }
+        let Some([len]) = param.key("CHAR").map(|k| k.args.as_slice()) else {
+            return;
+        };
+        let Ok(required) = len.text.parse::<usize>() else {
+            return;
+        };
+        let Some(name) = self.lookup(scope, &actual.text) else {
+            return;
+        };
+        let [at] = name.seen.as_slice() else { return };
+        if !name.array
+            && name.real
+            && let Some(Ty::Char(width)) = self.mixed.scalar_at(scope, &actual.text, *at)
+            && *width < required
+        {
+            self.report("short-reference-argument", None, Certainty::Definite, actual,
+                format!("{} has CHAR({width}). Parameter {} of {} requires at least CHAR({required}) by reference.", actual.text,index+1,proto.name),
+                "Pass a sufficiently large field and verify the called program's parameter layout.".into(),
+                Some(param.tok.at));
+        }
+    }
+
     fn input_type(&mut self, input: Input) {
         let Input {
             file,
