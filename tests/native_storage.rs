@@ -443,3 +443,48 @@ end-proc;"
         }
     }
 }
+
+#[test]
+fn same_width_temporal_views_keep_the_format_and_separator() {
+    for (left, right) in [("*usa", "*eur"), ("*eur", "*iso")] {
+        let [a, b] = pair(
+            &format!("datfmt({left}) timfmt(*hms)"),
+            &format!("datfmt({right}) timfmt(*iso)"),
+            true,
+            'P',
+        );
+        let links = storage_links(&a, &b);
+        for slot in ["PDAY", "PCLOCK"] {
+            assert!(
+                links.iter().any(|l| l.slot() == slot && !l.compatible()),
+                "{slot}"
+            );
+            assert!(
+                b.findings
+                    .iter()
+                    .any(|f| f.rule == "based-storage" && f.message.contains(slot))
+            );
+        }
+    }
+}
+
+#[test]
+fn explicit_temporal_formats_override_module_defaults() {
+    let c = Catalog::default();
+    let driver = "**free
+dcl-ds state export;
+ ptr pointer;
+end-ds;
+dcl-s day date(*usa);
+ptr = %addr(day);";
+    for (format, expected) in [("*usa", true), ("*eur", false), ("*iso", false)] {
+        let svc = format!(
+            "**free\nctl-opt nomain;\ndcl-ds state import;\n ptr pointer;\nend-ds;\ndcl-s view date({format}) based(ptr);"
+        );
+        let a = scan(driver, &c);
+        let b = scan(&svc, &c);
+        let links = storage_links(&a, &b);
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].compatible(), expected);
+    }
+}

@@ -210,6 +210,8 @@ Supply the corresponding physical or logical DDS descriptions with `--catalog`. 
 | RNF7021 | Compare the search field of a fixed LOOKUP with a DIM array element. |
 | RNF7056 | Check a numeric TIME result for 6, 12 or 14 digits and zero decimal positions. |
 | RNF7030 | Check KFLD and O field names, including the base name of ARR(1). |
+| RNF7406 and RNF7407 | Distinguish incompatible input families from different decimal scales. Neither case implies RNF6033. |
+| RNF7408 | Compare 4B and 9B inputs at the precision selected by EXTBININT. |
 | RNF6033 and RNF7408 | Flag potentially incompatible declarations sharing a name after an external I rename. |
 
 Unqualified EXTNAME structures contribute scalar field types, including simple PREFIX and EXTFLD renames. Local or qualified files contribute access keys without exposing implicit fields. A fixed `*LIKE DEFINE` makes the result name visible even before the card occurs. A free CHAIN in a procedure can use a global alias or key list. The checker follows simple LIKE chains after collecting declarations. See the [synthetic controls](../tests/mixed_checks.rs).
@@ -409,9 +411,12 @@ The CLI runs individual programs. Linked execution uses the Rust API. The [modul
 | 9B 0 | Packed 9 digits, 5 bytes. With EXTBININT(*YES), packed 10 digits, 6 bytes | Binary 9 or integer 10, 4 bytes |
 | 4B 0 | Packed 4 digits or 5 with EXTBININT(*YES), 3 bytes | Binary 4 or integer 5, 2 bytes |
 | 11S 2 | Packed, 6 bytes | Zoned, 11 bytes |
+| L with DATFMT(*USA) or DATFMT(*EUR) | 10 bytes with slashes or periods, respectively | ISO, 10 bytes with hyphens |
 | L with DATFMT(*DMY) | 8 bytes, slash separator | ISO, 10 bytes |
 | T with TIMFMT(*HMS) | 8 bytes, colon separator | ISO, 8 bytes with periods |
 | Z | 26 bytes | 26 bytes |
+
+The static checker compares date and time formats even at equal widths. A mismatch can cause an invalid date or time on access. This check does not validate the bytes or add USA and EUR conversion to linked execution.
 
 Each module resolves its own options. A pointer can read the beginning of the next field without an exception. For example, an ISO view of an eight-byte date followed by a time can read `24/12/2623`. In the linked runtime supply `fixture.date` as YYYY-MM-DD and `fixture.context` entries TIME (HH:MM:SS) and TIMESTAMP (26 characters). This models simple consecutive fields in an aligned structure. A wider read fails if the next field is unavailable.
 
@@ -426,3 +431,10 @@ Scope is limited to the tested direct bindings, simple declarations, ISO externa
 The 2026-12-24 comparison ran 68 synthetic linked scenarios locally. Four binary combinations failed on the packed read and two explicit packed controls passed. Six invalid zoned transfers failed and 18 decimal controls passed, including positive, negative and zero values. Of 32 prototype calls, eight incompatible transfers failed and 24 compatible controls passed. All six temporal scenarios completed, including the two silent date overreads. For a field with two decimal places, the zero value rendered by %CHAR was `.00`.
 
 The six prefixed multi-file configurations were checked statically. Adding the SQL unit left the SQL precompiler check incomplete in each case. The full prefixed workload was not executed end to end. The local tests do not establish ABI compatibility beyond these cases.
+
+
+### Procedure file parameters and explicit subfields
+
+A LIKEFILE parameter on a procedure interface takes precedence over a global file of the same name when forwarding the parameter to another prototype. A different file parent can still trigger RNF7535.
+
+An explicit unqualified subfield followed by a standalone template of the same name is a candidate for RNF3316. Repeating an explicit subfield in two unqualified template structures is a candidate for RNF3315. The checker reports conditional findings without assigning a native severity. These rules also apply after copy expansion.

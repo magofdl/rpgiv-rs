@@ -700,25 +700,25 @@ impl<'a> Rules<'a> {
                     let (visible, alias) = self.input_name(def, &internal, &field);
                     self.file_field(def, &file, &visible);
                     self.bind_external(def.scope, &visible, eval::external(&layout, &field));
-                    if let Some(ty) = layout.fields.get(&field) {
-                        if let Some(n) = self.global.get_mut(&visible) {
-                            n.file_type = match &n.file_type {
-                                None if n.seen.len() == 1 && n.real => Some((ty.clone(), 1)),
-                                Some((first, count))
-                                    if first == ty && n.seen.len() == count + 1 =>
-                                {
-                                    Some((ty.clone(), count + 1))
-                                }
-                                _ => None,
-                            };
-                        }
+                    if let Some(ty) = layout.fields.get(&field)
+                        && let Some(n) = self.global.get_mut(&visible)
+                    {
+                        n.file_type = match &n.file_type {
+                            None if n.seen.len() == 1 && n.real => Some((ty.clone(), 1)),
+                            Some((first, count)) if first == ty && n.seen.len() == count + 1 => {
+                                Some((ty.clone(), count + 1))
+                            }
+                            _ => None,
+                        };
+                    }
+                    if let Some(ty) = mixed::input_shape(&layout, &field, self.m) {
                         let site = alias.unwrap_or_else(|| def.tok.clone());
                         inputs.push(mixed::Input {
                             file: def.name.clone(),
                             format: internal.clone(),
                             field,
                             name: visible,
-                            ty: ty.clone(),
+                            ty,
                             site,
                         });
                     }
@@ -834,6 +834,13 @@ impl<'a> Rules<'a> {
             match d.kind {
                 Type::File => {
                     files.insert((d.scope, d.name.as_str()), d);
+                }
+                Type::Interface => {
+                    for member in &d.members {
+                        if member.has("LIKEFILE") {
+                            files.insert((d.scope, member.name.as_str()), member);
+                        }
+                    }
                 }
                 Type::Prototype => {
                     prototypes.insert((d.scope, d.name.as_str()), d);
@@ -972,6 +979,7 @@ impl<'a> Rules<'a> {
     fn declaration_conflicts(&mut self, external: &ExternalOwners) {
         let mut explicit = Map::new();
         let mut likes = Map::new();
+        let mut subfields = Map::new();
         for owner in &self.m.defs {
             let visible =
                 owner.kind == Type::Interface || owner.kind == Type::Ds && !qualified(owner);
@@ -1002,6 +1010,40 @@ impl<'a> Rules<'a> {
                 }
                 if standalone {
                     explicit.entry(key).or_insert(&def.tok);
+                }
+                let member = index > 0
+                    && owner.kind == Type::Ds
+                    && !owner.has("EXTNAME")
+                    && !owner.has("EXT");
+                let collision = if member {
+                    let first = subfields.entry(key).or_insert((owner, def));
+                    (first.0.tok.at != owner.tok.at
+                        && first.0.has("TEMPLATE")
+                        && owner.has("TEMPLATE"))
+                    .then_some((first.1, "RNF3315"))
+                } else if standalone && def.kind == Type::Field && def.has("TEMPLATE") {
+                    subfields.get(&key).map(|(_, field)| (*field, "RNF3316"))
+                } else {
+                    None
+                };
+                if prior_like.is_none()
+                    && prior.is_none()
+                    && let Some((first, code)) = collision
+                {
+                    self.report(
+                        "duplicate-declaration",
+                        Some(code),
+                        Certainty::Conditional,
+                        &def.tok,
+                        format!(
+                            "{} is already visible as an unqualified subfield.",
+                            def.name
+                        ),
+                        "Qualify the structure or rename the duplicate field.".into(),
+                        None,
+                    );
+                    self.findings.last_mut().unwrap().declared_at = Some(self.position(&first.tok));
+                    continue;
                 }
                 let Some(first) = prior_like.map(|d| &d.tok).or(prior) else {
                     // A matching result is a possible conflict. The imported

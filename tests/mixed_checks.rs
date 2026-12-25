@@ -833,3 +833,48 @@ fn unresolved_define_does_not_borrow_an_implicit_type() {
     assert!(!ids(&u).contains(&"RNF7078"));
     assert_eq!(u.key_trace.checks[0].status, "unknown_operand_type");
 }
+
+#[test]
+fn input_conflicts_distinguish_family_scale_and_binary_storage() {
+    for (a, b, expected) in [
+        ("9B 0", "4B 0", "RNF7408"),
+        ("9B 0", "9P 0", "RNF7408"),
+        ("9P 0", "9B 0", "RNF7408"),
+        ("L", "10A", "RNF7406"),
+        ("9P 0", "9A", "RNF7406"),
+        ("9P 0", "9P 2", "RNF7407"),
+        ("9B 0", "9B 0", ""),
+        ("9B 0", "10P 0", ""),
+        ("L", "L", ""),
+        ("9S 2", "9P 2", ""),
+        ("9B 0", "", "RNF7408"),
+    ] {
+        let mut cat = Catalog::default();
+        let mut src = "**free\nctl-opt extbinint(*yes);\n".to_string();
+        for (file, ty) in [("ONE", a), ("TWO", b)] {
+            if ty.is_empty() {
+                src.push_str("dcl-ds row;\n item packed(9:0);\nend-ds;");
+                continue;
+            }
+            let width = if ty.contains(' ') { 10 } else { 8 };
+            cat.add_dds(
+                file,
+                &format!("     A          R R{file}\n     A            ITEM     {ty:>width$}"),
+            )
+            .unwrap();
+            src.push_str(&format!("dcl-f {file} usage(*input);\n"));
+        }
+        let u = check(
+            "demo.rpgle",
+            &src,
+            &|_: &str, _: &str| None,
+            &cat,
+            &Options::default(),
+        );
+        assert_eq!(
+            ids(&u),
+            expected.split_whitespace().collect::<Vec<_>>(),
+            "{a}/{b}"
+        );
+    }
+}

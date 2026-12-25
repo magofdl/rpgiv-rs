@@ -15,7 +15,7 @@ pub(crate) enum Shape {
     Temporal(&'static str, usize),
 }
 impl Shape {
-    fn describe(&self) -> String {
+    pub(super) fn describe(&self) -> String {
         let (ty, n) = match self {
             Self::Binary(p, integer) => (
                 format!("{}({p}:0)", if *integer { "INT" } else { "BINARY" }),
@@ -35,21 +35,26 @@ impl Shape {
         format!("{ty} ({n} bytes)")
     }
 }
-fn temporal(code: char, external: bool, m: &Model) -> Option<Shape> {
-    let fmt = |k: &str| {
-        if external {
-            None
-        } else {
-            m.options.get(k).map(String::as_str)
-        }
+pub(super) fn temporal(code: char, external: bool, m: &Model) -> Option<Shape> {
+    let key = if code == 'T' { "TIMFMT" } else { "DATFMT" };
+    let fmt = if external {
+        None
+    } else {
+        m.options.get(key).map(String::as_str)
     };
+    temporal_format(code, fmt)
+}
+
+fn temporal_format(code: char, fmt: Option<&str>) -> Option<Shape> {
     let (label, n) = match code {
-        'L' => match fmt("DATFMT") {
+        'L' => match fmt {
+            Some("*USA") => ("DATE(*USA/)", 10),
+            Some("*EUR") => ("DATE(*EUR.)", 10),
             Some("*DMY") => ("DATE(*DMY/)", 8),
             None | Some("*ISO") => ("DATE(*ISO-)", 10),
             _ => return None,
         },
-        'T' => match fmt("TIMFMT") {
+        'T' => match fmt {
             Some("*HMS") => ("TIME(*HMS:)", 8),
             None | Some("*ISO") => ("TIME(*ISO.)", 8),
             _ => return None,
@@ -82,8 +87,12 @@ fn scalar(d: &Def, known: &Map<String, Shape>, m: &Model) -> Option<Shape> {
         return known.get(&path(&k.args)?).cloned();
     }
     for (key, code) in [("DATE", 'L'), ("TIME", 'T'), ("TIMESTAMP", 'Z')] {
-        if d.key(key).is_some_and(|k| k.args.is_empty()) {
-            return temporal(code, false, m);
+        if let Some(k) = d.key(key) {
+            return match k.args.as_slice() {
+                [] => temporal(code, false, m),
+                [arg] if code != 'Z' => temporal_format(code, Some(&arg.text)),
+                _ => None,
+            };
         }
     }
     for (keyword, code) in [("CHAR", "A"), ("ZONED", "S"), ("PACKED", "P")] {
@@ -348,7 +357,7 @@ pub fn check_shared_storage(units: &mut [Unit]) {
                 })
             {
                 let risk = if matches!(ty, Shape::Temporal(..) | Shape::Scalar(Kind::Char(_))) {
-                    "A read may silently return an incorrect value."
+                    "A read may silently return an incorrect value or fail with an invalid date or time."
                 } else {
                     "A decimal read may fail with MCH1202."
                 };

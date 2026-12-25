@@ -4042,3 +4042,55 @@ fn catalog_v2_fixed_char_reference_requires_minimum_storage() {
         &[("short-reference-argument", 6)],
     );
 }
+
+#[test]
+fn forwarded_file_parameter_shadows_global_file() {
+    let src = "**free
+dcl-f stock keyed;
+dcl-f parent extdesc('STOCK') keyed template qualified;
+dcl-f other extdesc('STOCK') keyed template qualified;
+dcl-pr consume;
+ file likefile(parent);
+end-pr;
+dcl-proc relay;
+dcl-pi *n;
+ stock likefile(parent);
+end-pi;
+consume(stock);
+end-proc;";
+    let run = |s: &str| unit_with(s, &[], r#"{"STOCK":{"ITEM":["ID"]}}"#, &Options::default());
+    assert_eq!(found(&run(src)), []);
+    assert_eq!(
+        found(&run(
+            &src.replace("stock likefile(parent)", "stock likefile(other)")
+        )),
+        [("file-parameter-parent", 12)]
+    );
+}
+
+#[test]
+fn explicit_unqualified_members_collide_across_copies_and_templates() {
+    let ds = "dcl-ds first;\n label char(3);\nend-ds;";
+    for (source, copies) in [
+        (format!("**free\n{ds}"), vec![]),
+        (
+            "**free\n/copy defs".into(),
+            vec![("defs", "**free\ndcl-ds first;\n label char(3);\nend-ds;")],
+        ),
+    ] {
+        let u = unit_with(
+            &format!("{source}\ndcl-s label char(3) template;"),
+            &copies,
+            "{}",
+            &Options::default(),
+        );
+        assert_eq!(
+            u.findings.iter().map(|f| f.ibm_message).collect::<Vec<_>>(),
+            [Some("RNF3316")]
+        );
+    }
+    let body = "dcl-ds a template;\n label char(3);\nend-ds;\ndcl-ds b template;\n label char(3);\nend-ds;";
+    let u = free(body, &[("duplicate-declaration", 6)]);
+    assert_eq!(u.findings[0].ibm_message, Some("RNF3315"));
+    free(&body.replace("b template", "b qualified template"), &[]);
+}

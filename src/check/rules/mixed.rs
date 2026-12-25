@@ -1,5 +1,6 @@
 //! Conservative checks for fixed cards interleaved with free calculations.
 use super::*;
+use crate::check::pointers::{Shape, temporal};
 use crate::{
     Kind as Ty,
     check::{
@@ -20,8 +21,44 @@ pub(super) struct Input {
     pub format: String,
     pub field: String,
     pub name: String,
-    pub ty: Ty,
+    pub ty: Shape,
     pub site: Tok,
+}
+
+pub(super) fn input_shape(layout: &Layout, field: &str, m: &Model) -> Option<Shape> {
+    if let Some(ty) = layout.fields.get(field) {
+        return Some(Shape::Scalar(ty.clone()));
+    }
+    if let Some(p) = layout.binary.get(field) {
+        let integer = m.options.get("EXTBININT").is_some_and(|v| v == "*YES");
+        return Some(Shape::Binary(p + u32::from(integer), integer));
+    }
+    temporal(*layout.temporal.get(field)?, false, m)
+}
+
+fn conflict(a: &Shape, b: &Shape) -> Option<(&'static str, bool)> {
+    use Shape::*;
+    match (a, b) {
+        (Scalar(x), Scalar(y)) if x.same_value_type(y) => None,
+        _ if a == b => None,
+        (Scalar(Ty::Char(_)), Scalar(Ty::Char(_))) => Some(("RNF7408", true)),
+        (Scalar(Ty::Char(_)) | Temporal(..), _) | (_, Scalar(Ty::Char(_)) | Temporal(..)) => {
+            Some(("RNF7406", false))
+        }
+        (
+            Scalar(Ty::Packed(_, s) | Ty::Decimal(_, s)),
+            Scalar(Ty::Packed(_, t) | Ty::Decimal(_, t)),
+        ) if s != t => Some(("RNF7407", false)),
+        // An implicit binary input uses its converted packed precision.
+        (Binary(p, _), Scalar(Ty::Packed(q, 0) | Ty::Decimal(q, 0)))
+        | (Scalar(Ty::Packed(q, 0) | Ty::Decimal(q, 0)), Binary(p, _))
+            if p == q =>
+        {
+            None
+        }
+        (Binary(..), _) | (_, Binary(..)) => Some(("RNF7408", false)),
+        _ => Some(("RNF7408", true)),
+    }
 }
 
 #[derive(Default)]
@@ -191,11 +228,12 @@ impl Mixed {
         let mut chosen = Map::new();
         for Input {
             name,
-            ty,
+            ty: shape,
             site: tok,
             ..
         } in inputs
         {
+            let Shape::Scalar(ty) = shape else { continue };
             if globals.get(name).is_some_and(|n| n.like.is_some()) {
                 continue;
             }
@@ -334,7 +372,7 @@ impl Rules<'_> {
         }
     }
 
-    fn input_type(&mut self, input: Input) {
+    fn input_type(&mut self, input: Input, roots: &mut Map<String, (Shape, Tok)>) {
         let Input {
             file,
             format,
@@ -343,20 +381,29 @@ impl Rules<'_> {
             ty,
             site: t,
         } = input;
-        let ty = &ty;
-        let id = (None, name.clone());
-        if let Some((other, prior)) = self.mixed.fields.get(&id)
-            && !other.same_value_type(ty)
-            && self.mixed.input_sites.contains(&t.at)
-        {
+        if !self.mixed.input_sites.contains(&t.at) {
+            return;
+        }
+        let (other, prior) = roots.entry(name.clone()).or_insert_with(|| {
+            match self.mixed.fields.get(&(None, name.clone())) {
+                Some((scalar, site))
+                    if !self.mixed.input_sites.contains(&site.at)
+                        || matches!(ty, Shape::Scalar(_)) =>
+                {
+                    (Shape::Scalar(scalar.clone()), site.clone())
+                }
+                _ => (ty.clone(), t.clone()),
+            }
+        });
+        if let Some((code, derived)) = conflict(other, &ty) {
             let msg = format!(
                 "{file}/{format}.{field} is {} but {name} is {}.",
-                describe(ty),
-                describe(other)
+                ty.describe(),
+                other.describe()
             );
             let prior = prior.clone();
             // One shared definition can invalidate several input specifications.
-            if self.mixed.reported_definitions.insert(name.clone()) {
+            if derived && self.mixed.reported_definitions.insert(name.clone()) {
                 self.report(
                     "input-rename-conflict",
                     Some("RNF6033"),
@@ -368,15 +415,21 @@ impl Rules<'_> {
                 );
             }
             self.report(
-                "input-field-length",
-                Some("RNF7408"),
+                match code {
+                    "RNF7406" => "input-field-type",
+                    "RNF7407" => "input-field-scale",
+                    _ => "input-field-length",
+                },
+                Some(code),
                 Certainty::Conditional,
                 &t,
                 format!("Input field conflicts with the shared definition. {msg}"),
                 "Check this input mapping against the related declaration.".into(),
                 Some(prior.at),
             );
-            self.findings.last_mut().unwrap().occurrence = Occurrence::Derived;
+            if derived {
+                self.findings.last_mut().unwrap().occurrence = Occurrence::Derived;
+            }
         }
     }
     fn compare(&mut self, scope: Scope, t: &Tok, expected: &Ty, code: &'static str, context: &str) {
@@ -554,8 +607,9 @@ impl Rules<'_> {
         // each file mapping is validated only after the aliases have types.
         self.mixed.select_inputs(&inputs, &self.global);
         self.inherit_types();
+        let mut roots = Map::new();
         for input in inputs {
-            self.input_type(input);
+            self.input_type(input, &mut roots);
         }
         for t in self.mixed.outputs.clone() {
             self.field_operand(&t, None, "O specification");
