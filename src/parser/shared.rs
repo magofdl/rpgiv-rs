@@ -119,12 +119,13 @@ impl State {
         if let [ds, ".", member, "=", fun, "(", ")"] = a.as_slice() {
             let k = format!("{ds}.{member}");
             if let Some(Shape::Temporal(fmt, _)) = self.shared.shapes.get(&k) {
-                if !matches!(
-                    (*fun, *fmt),
-                    ("%DATE", "DATE(*DMY/)" | "DATE(*ISO-)")
-                        | ("%TIME", "TIME(*HMS:)" | "TIME(*ISO.)")
-                        | ("%TIMESTAMP", "TIMESTAMP")
-                ) {
+                let compatible = match *fun {
+                    "%DATE" => fmt.starts_with("DATE("),
+                    "%TIME" => fmt.starts_with("TIME("),
+                    "%TIMESTAMP" => *fmt == "TIMESTAMP",
+                    _ => false,
+                };
+                if !compatible {
                     return Err("incompatible temporal assignment".into());
                 }
                 emit(Op::SetClock(k));
@@ -350,13 +351,20 @@ impl Machine<'_> {
             return Ok(Value::image(bytes));
         }
         let value = match fmt {
-            "DATE(*DMY/)" | "DATE(*ISO-)" => {
+            label if label.starts_with("DATE(") => {
                 let date = self.fixture.date.as_deref().ok_or("missing date")?;
                 let (y, m, d) = functions::components(date)?;
-                if width == 8 {
-                    format!("{d:02}/{m:02}/{:02}", y % 100)
-                } else {
-                    date.to_owned()
+                if width == 8 && !(1940..=2039).contains(&y) {
+                    return Err("two-digit RPG date requires a year from 1940 to 2039".into());
+                }
+                match label {
+                    "DATE(*DMY/)" => format!("{d:02}/{m:02}/{:02}", y % 100),
+                    "DATE(*MDY/)" => format!("{m:02}/{d:02}/{:02}", y % 100),
+                    "DATE(*YMD/)" => format!("{:02}/{m:02}/{d:02}", y % 100),
+                    "DATE(*USA/)" => format!("{m:02}/{d:02}/{y:04}"),
+                    "DATE(*EUR.)" => format!("{d:02}.{m:02}.{y:04}"),
+                    "DATE(*ISO-)" | "DATE(*JIS-)" => date.to_owned(),
+                    _ => return Err("unsupported date layout".into()),
                 }
             }
             "TIME(*HMS:)" | "TIME(*ISO.)" => {

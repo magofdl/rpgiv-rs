@@ -1,6 +1,6 @@
 //! Type-only files and consecutive fields of simple aligned scalar structures.
 use super::*;
-use crate::check::pointers::{Shape, linked_layout};
+use crate::check::pointers::{Shape, linked_layout, temporal_format};
 #[derive(Default)]
 pub(super) struct Layout {
     options: Row,
@@ -44,17 +44,11 @@ impl Layout {
                 _ => None,
             },
             ["LIKE", "(", field, ")"] => self.fields.get(*field).cloned(),
-            ["DATE"] => Some(if self.options.get("DATFMT").is_some_and(|x| x == "*DMY") {
-                Shape::Temporal("DATE(*DMY/)", 8)
-            } else {
-                Shape::Temporal("DATE(*ISO-)", 10)
-            }),
-            ["TIME"] => Some(if self.options.get("TIMFMT").is_some_and(|x| x == "*HMS") {
-                Shape::Temporal("TIME(*HMS:)", 8)
-            } else {
-                Shape::Temporal("TIME(*ISO.)", 8)
-            }),
-            ["TIMESTAMP"] => Some(Shape::Temporal("TIMESTAMP", 26)),
+            ["DATE"] => temporal_format('L', self.options.get("DATFMT").map(String::as_str)),
+            ["TIME"] => temporal_format('T', self.options.get("TIMFMT").map(String::as_str)),
+            ["DATE", "(", fmt, ")"] => temporal_format('L', Some(fmt)),
+            ["TIME", "(", fmt, ")"] => temporal_format('T', Some(fmt)),
+            ["TIMESTAMP"] => temporal_format('Z', None),
             _ => None,
         }
     }
@@ -75,12 +69,12 @@ impl Layout {
                     t.need("(")?;
                     let v = t.get()?;
                     t.need(")")?;
-                    if !matches!(
-                        (k.as_str(), v.as_str()),
-                        ("EXTBININT", "*YES" | "*NO")
-                            | ("DATFMT", "*DMY" | "*ISO")
-                            | ("TIMFMT", "*HMS" | "*ISO")
-                    ) {
+                    let supported = match k.as_str() {
+                        "DATFMT" => temporal_format('L', Some(&v)).is_some(),
+                        "TIMFMT" => temporal_format('T', Some(&v)).is_some(),
+                        _ => matches!(v.as_str(), "*YES" | "*NO"),
+                    };
+                    if !supported {
                         return Err("unsupported layout option".into());
                     }
                     self.options.insert(k, v);

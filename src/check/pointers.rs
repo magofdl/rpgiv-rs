@@ -52,11 +52,14 @@ pub(super) fn temporal(code: char, m: &Model) -> Option<Shape> {
     temporal_format(code, fmt)
 }
 
-fn temporal_format(code: char, fmt: Option<&str>) -> Option<Shape> {
+pub(crate) fn temporal_format(code: char, fmt: Option<&str>) -> Option<Shape> {
     let (label, n) = match code {
         'L' => match fmt {
             Some("*USA") => ("DATE(*USA/)", 10),
             Some("*EUR") => ("DATE(*EUR.)", 10),
+            Some("*JIS") => ("DATE(*JIS-)", 10),
+            Some("*MDY") => ("DATE(*MDY/)", 8),
+            Some("*YMD") => ("DATE(*YMD/)", 8),
             Some("*DMY") => ("DATE(*DMY/)", 8),
             None | Some("*ISO") => ("DATE(*ISO-)", 10),
             _ => return None,
