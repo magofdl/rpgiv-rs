@@ -275,3 +275,10 @@ run language::documents operation DATA-GEN DATA-INTO XML-INTO
 run language::documents function %DATA %GEN %PARSER %XML
 run language::document_roundtrip operation DATA-GEN DATA-INTO
 run stateful::optional special *NOPASS
+run language::paginated file PRINTER OFLIND FORMLEN FORMOFL
+run language::paginated special PAGE PAGE1 PAGE2 PAGE3 PAGE4 PAGE5 PAGE6 PAGE7
+run language::paginated operation EXCEPT
+run language::motion file PRTCTL
+run language::motion special *PLACE
+run language::old_print legacy EXCPT
+run language::print_buffers file PRINTER

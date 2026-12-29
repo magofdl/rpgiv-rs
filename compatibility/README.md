@@ -383,7 +383,7 @@ otherwise. This affects the width diagnostic for TEST(D).
 - The checker validates /OVERLOAD and /CHARCOUNT operands, page field
   decimal places and selected document helper argument counts and positions.
   It does not run external document processors, load Java classes or
-  implement graphic conversion, listing generation or printer pagination.
+  implement graphic conversion, listing generation or native spooling.
 
 ## Interpreting the remaining evidence
 
@@ -440,3 +440,21 @@ Inputs are limited to 65,535 bytes. Options, namespaces, attributes, empty
 element shorthand, entities, DTDs and nested elements are rejected. The
 document helper diagnostics above cover additional forms such as XML-SAX,
 which still lack an execution adapter.
+
+## Local exception output
+
+Program-described PRINTER(n) files produce ordered Print effects with file,
+page, line and a space-padded ASCII record. Use fixed O cards with E in
+column 17 and the group in 30–39, then EXCEPT with the same group in fixed
+or mixed source. Free source can use WRITE with a matching ASCII data structure. An unnamed EXCEPT selects unnamed records. RPG III accepts
+a subset of F and O cards with EXCPT. Use explicit space or skip values,
+or PRTCTL with a qualified structure of four CHAR(3) fields followed by a
+ZONED(3:0) line count. The local default form is 66 lines with overflow at
+60. Specify FORMLEN and FORMOFL together to change it. An OFLIND numeric
+indicator or named flag remains set until the program clears it.
+
+Implicit PAGE and PAGE1 through PAGE7 count output occurrences separately.
+Blank-after resets the counter. CHAR fields, quoted literals, absolute end
+positions and *PLACE are supported. The adapter does not emulate spool
+queues, device overrides, automatic overflow routines, conditional O cards,
+numeric editing, external printer formats or PRTCTL(*COMPAT).

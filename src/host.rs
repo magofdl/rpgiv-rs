@@ -42,6 +42,12 @@ pub enum Effect {
         escape: bool,
         text: String,
     },
+    Print {
+        file: String,
+        page: usize,
+        line: usize,
+        text: String,
+    },
     Dump(Row),
     Display(String),
     Input {

@@ -20,6 +20,7 @@ pub use display_dds::parse_display_dds;
 mod files;
 mod fixed;
 mod legacy;
+mod printer;
 mod rpg3;
 pub use rpg3::{
     Inspection, Migration, convert_rpg3, convert_rpg3_with_members, inspect_rpg3, parse_rpg3,
@@ -120,6 +121,9 @@ pub enum Op {
     LayoutOnlyIo(String),
     Correspond(String, String),
     Message(bool, Expr),
+    Printer(printer::Printer),
+    PrintCard(String),
+    Except(String),
     Dump(bool),
     Display(Expr),
     Like(String, String, Option<Expr>),
@@ -171,6 +175,7 @@ pub enum Op {
     Update(String, Vec<String>),
     UpdateHandled(String, Vec<String>),
     LeaveSr,
+    PrintBuffer(String, String),
     Write(String),
     Entry(Option<String>),
     Return,
@@ -207,6 +212,7 @@ pub struct Statement {
 pub type Block = Vec<Statement>;
 #[derive(Debug)]
 pub struct Program {
+    forms: printer::Forms,
     edit: scalar::EditOptions,
     cycle: bool,
     shared: parser::shared::Shared,
@@ -535,6 +541,8 @@ struct Machine<'a> {
     remaining: usize,
     expr_depth: usize,
     remainder: Option<Value>,
+    print_positions: Map<String, printer::Position>,
+    pages: Map<String, usize>,
     feedback_cursor: Map<String, usize>,
     views: position::Views,
     terminal: screen::Terminal,
@@ -1309,6 +1317,8 @@ impl Machine<'_> {
                     return Err("CPF9898 escape message".into());
                 }
             }
+            Printer(_) | PrintCard(_) => (),
+            Except(group) => self.print_group(group)?,
             Dump(enabled) => {
                 if *enabled {
                     let mut fields = Row::new();
@@ -1417,6 +1427,7 @@ impl Machine<'_> {
             Unlock(k) if self.db.areas.contains_key(k) => self.data_io("UNLOCK", k, false)?,
             Unlock(k) => self.release_record(k, false)?,
             ReadChanged(k) => self.fetch_subfile(k, None)?,
+            PrintBuffer(k, ds) => self.print_buffer(k, ds)?,
             Write(k) if self.terminal.contains(k) => self.display_format(k, false)?,
             Update(k, cols) if self.terminal.list(k) => {
                 if !cols.is_empty() {
@@ -1716,6 +1727,8 @@ impl Program {
             hits,
             db,
             remainder: None,
+            print_positions: Map::new(),
+            pages: Map::new(),
             feedback_cursor: Map::new(),
             views: Default::default(),
             terminal: Default::default(),

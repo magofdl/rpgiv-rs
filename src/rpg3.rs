@@ -531,6 +531,46 @@ impl Draft {
             self.record = Some((col(7, 14).to_ascii_uppercase(), indicator(col(19, 20))?));
             return Ok(());
         }
+        if spec == "O" && (col(15, 15).eq_ignore_ascii_case("E") || col(7, 14).is_empty()) {
+            let mut card = String::from("     O");
+            if name(col(7, 14))
+                && col(16, 16).is_empty()
+                && col(23, 31).is_empty()
+                && col(38, 74).is_empty()
+                && (col(32, 37).is_empty() || name(col(32, 37)))
+            {
+                card += &format!(
+                    "{:10}E{:12}{:10}{:>3}{:>3}{:>3}{:>3}",
+                    col(7, 14),
+                    "",
+                    col(32, 37),
+                    col(17, 17),
+                    col(18, 18),
+                    col(19, 20),
+                    col(21, 22)
+                );
+            } else if col(7, 31).is_empty()
+                && col(38, 38).is_empty()
+                && col(44, 45).is_empty()
+                && col(70, 74).is_empty()
+            {
+                card += &format!(
+                    "{:23}{:15}{:1} {:>5} {}",
+                    "",
+                    col(32, 37),
+                    col(39, 39),
+                    col(40, 43),
+                    col(46, 69)
+                );
+            } else {
+                return Err("unsupported RPG III printer card".into());
+            }
+            self.code.push((
+                line,
+                format!("r3 outputcard '{}';", card.replace(char::from(39), "''")),
+            ));
+            return Ok(());
+        }
         if spec == "O"
             && matches!(self.primary, Some((_, _, true)))
             && name(col(7, 14))
@@ -607,6 +647,18 @@ impl Draft {
             }
             self.station = false;
             let file = col(7, 14);
+            if name(file)
+                && col(15, 19).eq_ignore_ascii_case("O   F")
+                && col(20, 23).is_empty()
+                && col(24, 27).parse::<u16>().is_ok()
+                && col(28, 39).is_empty()
+                && col(40, 46).eq_ignore_ascii_case("PRINTER")
+                && col(47, 74).is_empty()
+            {
+                self.files
+                    .push((line, format!("dcl-f {file} printer({});", col(24, 27))));
+                return Ok(());
+            }
             if name(file)
                 && col(15, 19).eq_ignore_ascii_case("CF  E")
                 && col(20, 39).is_empty()
@@ -1270,6 +1322,9 @@ impl Draft {
             "ENDSR" if name(a) && b.is_empty() && r.is_empty() => format!("r3 tag {a}; endsr;"),
             "CLEAR" if a.is_empty() && b.is_empty() && name(r) => format!("clear {r};"),
             "UPDAT" if a.is_empty() && name(b) && r.is_empty() => format!("update {b};"),
+            "EXCPT" if a.is_empty() && (b.is_empty() || name(b)) && r.is_empty() => {
+                format!("except {b};")
+            }
             "DUMP" if a.is_empty() && b.is_empty() && r.is_empty() => "dump;".into(),
             "DSPLY" if operand(a) && b.is_empty() && r.is_empty() => format!("dsply {a};"),
             "EXSR" if a.is_empty() && name(b) && r.is_empty() => format!("exsr {b};"),

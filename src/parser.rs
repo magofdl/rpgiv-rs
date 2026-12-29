@@ -616,6 +616,15 @@ impl Tokens {
             self.get()?;
             let k = self.name()?;
             match k.as_str() {
+                "OUTPUTCARD" => {
+                    let literal = self.get()?;
+                    Op::PrintCard(
+                        literal
+                            .strip_prefix(char::from(39))
+                            .ok_or("expected printer card")?
+                            .to_string(),
+                    )
+                }
                 "RESULT" => {
                     let name = self.name()?;
                     let ty = self.kind()?;
@@ -1015,7 +1024,12 @@ impl Tokens {
         } else if self.eat("READC") {
             Op::ReadChanged(self.name()?)
         } else if self.eat("WRITE") {
-            Op::Write(self.name()?)
+            let k = self.name()?;
+            if self.0.is_empty() {
+                Op::Write(k)
+            } else {
+                Op::PrintBuffer(k, self.name()?)
+            }
         } else if self.eat("EVALR") {
             let dest = self.field_name()?;
             self.need("=")?;
@@ -1053,6 +1067,12 @@ impl Tokens {
                 self.eat("*INFO");
             }
             Op::Message(escape, self.expr(0)?)
+        } else if self.eat("EXCEPT") {
+            Op::Except(if self.0.is_empty() {
+                String::new()
+            } else {
+                self.name()?
+            })
         } else if self.eat("DUMP") {
             let forced = self.eat("(");
             if forced {
@@ -1358,6 +1378,15 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                     return Err(format!("line {line}: invalid SQL block"));
                 }
                 fixed = format!("exec sql {};", sql.take().unwrap());
+            } else if card.starts_with(['O', 'o']) && !card[1..].starts_with('*') {
+                if !buf.is_empty() || decl.block.is_some() || in_ds {
+                    return Err("misplaced O card".into());
+                }
+                body.push(Statement {
+                    line,
+                    op: Op::PrintCard(raw.to_string()),
+                });
+                continue;
             } else if card.eq_ignore_ascii_case("C/EXEC SQL") {
                 sql = Some(String::new());
                 continue;
@@ -1963,7 +1992,8 @@ pub(super) fn link(
             {
                 return Err(bad());
             }
-            Positioned(..) | Workstation(..) | File(..) | QualifiedFile(..)
+            Printer(..) | PrintCard(..) | Positioned(..) | Workstation(..) | File(..)
+            | QualifiedFile(..)
                 if !stack.is_empty() =>
             {
                 return Err(format!("line {line}: expected global declaration"));
@@ -2010,6 +2040,7 @@ pub(super) fn link(
         }
     }
     Ok(Program {
+        forms: printer::Forms::compile(&body)?,
         edit: Default::default(),
         cycle: !body.iter().any(|s| matches!(s.op, Op::Entry(_))),
         shared: Default::default(),
@@ -2591,6 +2622,67 @@ impl Tokens {
     }
     fn file_spec(&mut self) -> Res<Op> {
         let name = self.name()?;
+        if self.eat("PRINTER") {
+            self.need("(")?;
+            let width = self
+                .get()?
+                .parse()
+                .ok()
+                .filter(|n| (1..=32766).contains(n))
+                .ok_or("invalid printer width")?;
+            self.need(")")?;
+            let (mut length, mut overflow, mut flag, mut control, mut usage) =
+                (None, None, None, None, false);
+            while !self.0.is_empty() {
+                let kw = self.get()?;
+                self.need("(")?;
+                match kw.as_str() {
+                    "FORMLEN" if length.is_none() => {
+                        length = Some(
+                            self.get()?
+                                .parse::<usize>()
+                                .map_err(|_| "invalid FORMLEN")?,
+                        )
+                    }
+                    "FORMOFL" if overflow.is_none() => {
+                        overflow = Some(
+                            self.get()?
+                                .parse::<usize>()
+                                .map_err(|_| "invalid FORMOFL")?,
+                        )
+                    }
+                    "OFLIND" if flag.is_none() => {
+                        let k = self.name()?;
+                        if k.starts_with('*') && !k[3..].bytes().all(|b| b.is_ascii_digit()) {
+                            return Err("unsupported overflow indicator".into());
+                        }
+                        flag = Some(k)
+                    }
+                    "PRTCTL" if control.is_none() => control = Some(self.name()?),
+                    "USAGE" if !usage => {
+                        self.need("*OUTPUT")?;
+                        usage = true
+                    }
+                    _ => return Err(format!("invalid printer option {kw}")),
+                }
+                self.need(")")?;
+            }
+            if length.is_some() != overflow.is_some() {
+                return Err("FORMLEN and FORMOFL must be specified together".into());
+            }
+            let (length, overflow) = (length.unwrap_or(66), overflow.unwrap_or(60));
+            if !(1..=255).contains(&length) || !(1..=length).contains(&overflow) {
+                return Err("invalid printer form".into());
+            }
+            return Ok(Op::Printer(printer::Printer {
+                name,
+                width,
+                length,
+                overflow,
+                flag,
+                control,
+            }));
+        }
         let mut feedback = None;
         if let Some(index) = self.0.iter().position(|s| s == "INFDS") {
             let mut option = Tokens(self.0.split_off(index));

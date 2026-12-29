@@ -21,6 +21,19 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
     }
     match col(6, 6).to_ascii_uppercase().as_str() {
         "F" if !col(7, 16).is_empty()
+            && col(17, 22).eq_ignore_ascii_case("O    F")
+            && col(28, 35).is_empty()
+            && col(36, 42).eq_ignore_ascii_case("PRINTER")
+            && col(43, 43).is_empty() =>
+        {
+            Ok(format!(
+                "dcl-f {} printer({}) {};",
+                col(7, 16),
+                col(23, 27),
+                col(44, 80)
+            ))
+        }
+        "F" if !col(7, 16).is_empty()
             && col(17, 22).eq_ignore_ascii_case("C    E")
             && col(23, 35).is_empty()
             && col(36, 42).eq_ignore_ascii_case("WORKSTN")
@@ -153,6 +166,7 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                     format!("{op} {a} {b}")
                 }
                 "ON-EXIT" if a.is_empty() => format!("on-exit {}", col(36, 80)),
+                "EXCEPT" if a.is_empty() && col(50, 80).is_empty() => format!("except {b}"),
                 "DUMP" | "DUMP(A)" if a.is_empty() && col(36, 80).is_empty() => op.clone(),
                 "OCCUR"
                     if !b.is_empty()
@@ -533,6 +547,11 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                 "KLIST" if !a.is_empty() && b.is_empty() && r.is_empty() => format!("klist {a}"),
                 "KFLD" | "PARM" if a.is_empty() && b.is_empty() && !r.is_empty() => {
                     format!("{op} {r}")
+                }
+                "WRITE"
+                    if a.is_empty() && !b.is_empty() && !r.is_empty() && col(64, 80).is_empty() =>
+                {
+                    format!("write {b} {r}")
                 }
                 "DELETE" | "UNLOCK" | "EXFMT" | "EXSR" | "WRITE" | "UPDATE" | "UPDATE(E)"
                     if a.is_empty() && r.is_empty() =>

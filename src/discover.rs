@@ -179,6 +179,10 @@ impl Program {
                     prototypes.insert(alias);
                     continue;
                 }
+                Op::Printer(p) => {
+                    out.operation("printer", &p.name);
+                    continue;
+                }
                 Op::Workstation(k, lists, feedback) => {
                     let station = f.workstations.get(k);
                     out.require("workstations", k, station.is_some());

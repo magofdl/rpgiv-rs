@@ -1136,3 +1136,127 @@ fn document_names_allow_subtraction() {
         ["9"]
     );
 }
+
+fn print_card(fields: &[(usize, &str)]) -> String {
+    let mut line = " ".repeat(80);
+    for &(pos, s) in fields {
+        line.replace_range(pos - 1..pos - 1 + s.len(), s)
+    }
+    line
+}
+fn printed(r: &Report) -> Vec<(usize, usize, &str)> {
+    assert_eq!(r.error, None);
+    r.effects
+        .iter()
+        .filter_map(|e| {
+            if let rpgiv_rs::Effect::Print {
+                page, line, text, ..
+            } = e
+            {
+                Some((*page, *line, text.as_str()))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+#[test]
+fn paginated() {
+    let mut cards = vec![
+        print_card(&[
+            (6, "FROLL"),
+            (17, "O    F"),
+            (26, "32"),
+            (36, "PRINTER"),
+            (44, "formlen(2) formofl(2) oflind(*in71)"),
+        ]),
+        print_card(&[(6, "C"), (26, "EXCEPT"), (36, "LIST")]),
+        "      /free\n       if *in71; except list; except list; endif;\n      /end-free".into(),
+        print_card(&[(6, "OROLL"), (17, "E"), (30, "LIST"), (45, "1")]),
+    ];
+    for id in [
+        "PAGE", "PAGE1", "PAGE2", "PAGE3", "PAGE4", "PAGE5", "PAGE6", "PAGE7",
+    ] {
+        cards.push(print_card(&[
+            (6, "O"),
+            (30, id),
+            (45, if id == "PAGE1" { "B" } else { "" }),
+        ]))
+    }
+    let program = parse(&cards.join("\n")).unwrap();
+    for _ in 0..2 {
+        let r = program.run(&Fixture::default());
+        assert_eq!(
+            printed(&r),
+            [
+                (1, 1, "   1   1   1   1   1   1   1   1"),
+                (1, 2, "   2   1   2   2   2   2   2   2"),
+                (2, 1, "   3   1   3   3   3   3   3   3")
+            ]
+        );
+    }
+}
+#[test]
+fn motion() {
+    let src = format!(
+        "      /free\n       dcl-f roll printer(8) prtctl(ctrl); dcl-ds ctrl qualified; sb char(3); sa char(3); kb char(3); ka char(3); count zoned(3:0); end-ds; ctrl.sa='002'; except; dsply ctrl.count; except;\n      /end-free\n{}\n{}\n{}",
+        print_card(&[(6, "OROLL"), (17, "E")]),
+        print_card(&[(6, "O"), (53, "'ab'")]),
+        print_card(&[(6, "O"), (30, "*PLACE"), (51, "6")])
+    );
+    let r = parse(&src).unwrap().run(&Fixture::default());
+    assert_eq!(printed(&r), [(1, 1, "ababab  "), (1, 3, "ababab  ")]);
+    assert_eq!(r.output(), ["3"]);
+    assert!(parse(&src.replace("*PLACE", "*BOGUS")).is_err());
+    assert!(
+        parse(&src.replace("printer(8)", "printer(4)"))
+            .unwrap()
+            .run(&Fixture::default())
+            .error
+            .is_some()
+    );
+    for bad in [
+        "except missing;",
+        "dcl-f f printer(0);",
+        "dcl-f f printer(10) formofl(2);",
+        "dcl-f f printer(10) formlen(2) formofl(3);",
+    ] {
+        assert!(parse(&format!("**free\n{bad}")).is_err())
+    }
+}
+#[test]
+fn old_print() {
+    let cards = [
+        print_card(&[(6, "FROLL"), (15, "O   F"), (27, "8"), (40, "PRINTER")]),
+        print_card(&[(6, "C"), (28, "EXCPTLIST")]),
+        print_card(&[(6, "OROLL"), (15, "E"), (18, "1"), (32, "LIST")]),
+        print_card(&[(6, "O"), (43, "5"), (46, "'abc'")]),
+    ];
+    let r = parse_rpg3(&cards.join("\n"))
+        .unwrap()
+        .run(&Fixture::default());
+    assert_eq!(printed(&r), [(1, 1, "  abc   ")]);
+}
+
+#[test]
+fn print_buffers() {
+    let src = "**free\ndcl-f roll printer(4) usage(*output); dcl-f sheet printer(4); dcl-ds item qualified; name char(3); tag char(1); end-ds; item.name='ABC'; write roll item; write sheet item; item.tag='X'; write roll item;";
+    let p = parse(src).unwrap();
+    let mut f = Fixture::default();
+    assert_eq!(
+        printed(&p.run(&f)),
+        [(1, 1, "ABC "), (1, 1, "ABC "), (1, 2, "ABCX")]
+    );
+    f.deny.push("WRITE:ROLL".into());
+    let r = p.run(&f);
+    assert!(r.error.unwrap().contains("permission denied"));
+    assert!(r.effects.is_empty());
+    assert!(
+        parse(&src.replace("printer(4)", "printer(5)"))
+            .unwrap()
+            .run(&Fixture::default())
+            .error
+            .is_some()
+    );
+    assert!(parse(&src.replace("write sheet item", "write sheet")).is_err());
+}
