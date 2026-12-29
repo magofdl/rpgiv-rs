@@ -35,7 +35,7 @@ def download(tag, name):
 with tempfile.TemporaryDirectory(prefix="upgrade test ") as tmp:
     os.chdir(tmp)
     target = Path.cwd() / exe
-    previous = "0.1.2" if "--legacy" in sys.argv else "0.1.5"
+    previous = "0.1.2" if "--legacy" in sys.argv else "0.1.6"
     download(previous, archive)
     if windows:
         with zipfile.ZipFile(archive) as z:

@@ -6,6 +6,7 @@ use std::collections::{BTreeMap as Map, BTreeSet};
 type Formats = Vec<(String, Vec<String>)>;
 #[derive(Default)]
 pub struct Catalog {
+    pub(super) requests: Option<std::sync::Mutex<BTreeSet<String>>>,
     files: Map<String, Source>,
     qualified_objects: BTreeSet<String>,
 }
@@ -15,6 +16,12 @@ enum Source {
     Dds(String),
 }
 impl Catalog {
+    pub(super) fn traced() -> Self {
+        Self {
+            requests: Some(Default::default()),
+            ..Default::default()
+        }
+    }
     /// Add `{"FILE": {"FORMAT": ["FIELD"]}}`, for example an export of DSPFFD.
     pub fn add_json(&mut self, text: &str) -> Res<()> {
         let files: Map<String, Map<String, Vec<String>>> =
@@ -46,6 +53,9 @@ impl Catalog {
     // Legacy flat inventories apply only until a library-specific entry
     // exists for this object. Never substitute another library's metadata.
     fn source(&self, file: &str) -> Option<&Source> {
+        if let Some(log) = &self.requests {
+            log.lock().unwrap().insert(file.into());
+        }
         self.files.get(file).or_else(|| {
             let (_, object) = file.rsplit_once('/')?;
             if self.qualified_objects.contains(object) {

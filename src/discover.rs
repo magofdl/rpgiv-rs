@@ -57,7 +57,9 @@ impl Inventory {
                 self.expr(a, f);
                 self.expr(b, f)
             }
-            IsoDate(a) | Dec(a, ..) | Trim(a, _) | Subdt(a, _) | AsText(a) => self.expr(a, f),
+            TestNumeric(a) | IsoDate(a) | Dec(a, ..) | Trim(a, _) | Subdt(a, _) | AsText(a) => {
+                self.expr(a, f)
+            }
             Apply(name, args) => {
                 if name == "%INFO"
                     && let [Lit(Value::Text(key))] = args.as_slice()
@@ -81,8 +83,17 @@ impl Inventory {
                 self.args(args, f)
             }
             Address(k) => self.operation("paddr", k),
-            Selected(_) | Lit(_) | Var(_) | Fill(_) | Size(_) | Elem(_) | Eof(_) | Equal(_)
-            | Found(_) | IoError => (),
+            Selected(_)
+            | Lit(_)
+            | Var(_)
+            | Fill(_)
+            | Size(_)
+            | Elem(_)
+            | Eof(_)
+            | TemporalText(_, _)
+            | Equal(_)
+            | Found(_)
+            | IoError => (),
         }
     }
     fn args(&mut self, args: &[Expr], f: &Fixture) {
@@ -357,6 +368,12 @@ impl Program {
                     )
                 }
                 Sql(q) => match q {
+                    crate::Sql::Values(_, e) => out.expr(e, f),
+                    crate::Sql::TemporalValues(values, _) => {
+                        for (_, expr, _) in values {
+                            out.expr(expr, f);
+                        }
+                    }
                     crate::Sql::Declare(_, k, _) | crate::Sql::Filtered(_, k, ..) => {
                         out.require("tables", k, f.tables.contains_key(k))
                     }

@@ -181,6 +181,18 @@ impl Tokens {
     }
     fn kind(&mut self) -> Res<Kind> {
         let t = self.get()?;
+        if matches!(t.as_str(), "DATE" | "TIME") {
+            self.need("(")?;
+            let kind = if t == "DATE" {
+                self.need("*ISO")?;
+                Temporal::IsoDate
+            } else {
+                self.need("*HMS")?;
+                Temporal::HmsTime
+            };
+            self.need(")")?;
+            return Ok(Kind::Temporal(kind));
+        }
         if t == "LIKEDS" {
             self.need("(")?;
             let name = self.name()?;
@@ -235,6 +247,7 @@ impl Tokens {
             self.need("(")?;
             let ty = match self.get()?.as_str() {
                 "3" => Kind::Int3,
+                "5" => Kind::Int5,
                 "10" => Kind::Int,
                 "20" => Kind::Int20,
                 width => return Err(format!("unsupported INT({width})")),
@@ -495,7 +508,12 @@ impl Tokens {
                 if self.eat(":") {
                     let fmt = self.get()?;
                     self.need(")")?;
-                    Apply("%DATECHAR".into(), vec![e, Lit(Value::Text(fmt))])
+                    match (&e, fmt.as_str()) {
+                        (Var(field), "*HMS" | "*HMS0" | "*ISO0") => {
+                            TemporalText(field.clone(), fmt)
+                        }
+                        _ => Apply("%DATECHAR".into(), vec![e, Lit(Value::Text(fmt))]),
+                    }
                 } else {
                     self.need(")")?;
                     AsText(Box::new(e))
@@ -632,6 +650,13 @@ impl Tokens {
                     return Err("invalid %XLATE arguments".into());
                 }
                 Xlate(args)
+            }
+            "%TESTN" => {
+                self.get()?;
+                self.need("(")?;
+                let operand = self.expr(0)?;
+                self.need(")")?;
+                TestNumeric(Box::new(operand))
             }
             "%CHECK" => {
                 self.get()?;
@@ -1436,11 +1461,11 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
     let mut exports = std::collections::BTreeSet::new();
 
     let mut edit = scalar::EditOptions::default();
-    let mut user_nulls = false;
     let mut count_override = None;
     let mut warn_assert = None;
     let mut debug = None;
     let mut entry = None;
+    let mut user_nulls = false;
     let mut selections = Vec::new();
     let mut chains: Vec<usize> = vec![];
     let mut decl = Declarations::default();
@@ -1701,6 +1726,15 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
             }
         };
         for tok in lex(l).map_err(|e| format!("line {line}: {e}"))? {
+            // Only the fixed-format TESTN translator may emit this internal token.
+            if tok == "%TESTN"
+                && (free
+                    || !raw
+                        .get(25..35)
+                        .is_some_and(|op| op.trim().eq_ignore_ascii_case("TESTN")))
+            {
+                return Err(format!("line {line}: TESTN requires a fixed card"));
+            }
             if !(tok.is_ascii() || tok.starts_with(name_start) && tok.chars().all(name_char)) {
                 return Err(format!("line {line}: non-ASCII token"));
             }
@@ -2660,6 +2694,7 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
     result.modules.push(module);
     result.edit = edit;
     result.shared = state.finish()?;
+    result.user_nulls = user_nulls;
     Ok(result)
 }
 // Resolve forward jumps once, including branches that will never execute.
@@ -2836,6 +2871,7 @@ pub(super) fn link(
         modules: vec![],
         forms: printer::Forms::compile(&body)?,
         edit: Default::default(),
+        user_nulls: false,
         cycle: !body.iter().any(|s| matches!(s.op, Op::Entry(_))),
         shared: Default::default(),
         primary_format: None,
@@ -3959,10 +3995,19 @@ impl Tokens {
     fn sql(&mut self) -> Res<Op> {
         self.need("SQL")?;
         if self.eat("VALUES") {
+            let start = usize::from(self.peek() == "(");
+            if self
+                .0
+                .get(start)
+                .is_some_and(|t| matches!(t.as_str(), "DATE" | "TIME" | "TIMESTAMP"))
+                && self.0.get(start + 1).is_some_and(|s| s == "(")
+            {
+                return self.temporal_values();
+            }
             let expr = self.expr(0)?;
             self.need("INTO")?;
             self.need(":")?;
-            return Ok(Op::Set(self.field_name()?, expr));
+            return Ok(Op::Sql(Sql::Values(self.field_name()?, expr)));
         }
         let stmt = if self.eat("DECLARE") {
             let name = self.name()?;
@@ -3997,15 +4042,7 @@ impl Tokens {
             }
             let name = self.name()?;
             self.need("INTO")?;
-            let mut targets = vec![];
-            loop {
-                self.need(":")?;
-                targets.push(self.field_name()?);
-                if !self.eat(",") {
-                    break;
-                }
-            }
-            Sql::Fetch(name, targets)
+            Sql::Fetch(name, self.sql_targets()?)
         } else if self.eat("CLOSE") {
             Sql::Close(self.name()?)
         } else {
@@ -4035,39 +4072,83 @@ impl Tokens {
         };
         Ok(op)
     }
-    fn query_text(&mut self, single: bool) -> Res<(Query, Vec<String>)> {
+    fn temporal_values(&mut self) -> Res<Op> {
+        let row = self.eat("(");
+        let mut values = vec![];
+        loop {
+            let kind = match self.get()?.as_str() {
+                "DATE" => Temporal::IsoDate,
+                "TIME" => Temporal::HmsTime,
+                "TIMESTAMP" => Temporal::Timestamp,
+                _ => return Err("expected temporal constructor".into()),
+            };
+            self.need("(")?;
+            let input = if self.eat(":") {
+                Expr::Var(self.field_name()?)
+            } else if self.peek().starts_with(char::from(39)) {
+                self.expr(7)?
+            } else {
+                return Err("expected temporal literal or host field".into());
+            };
+            self.need(")")?;
+            let mut micros = 0;
+            if kind == Temporal::Timestamp && matches!(self.peek(), "+" | "-") {
+                let sign = if self.get()? == "+" { 1 } else { -1 };
+                let n = self
+                    .get()?
+                    .parse::<u64>()
+                    .map_err(|_| "expected unsigned microseconds")?;
+                if n > 86_400_000_000
+                    || !matches!(self.get()?.as_str(), "MICROSECOND" | "MICROSECONDS")
+                {
+                    return Err("unsupported timestamp interval".into());
+                }
+                micros = sign * n as i64;
+            }
+            values.push((kind, input, micros));
+            if !row || !self.eat(",") {
+                break;
+            }
+        }
+        if row {
+            self.need(")")?;
+        }
+        self.need("INTO")?;
+        let targets = self.sql_targets()?;
+        if values.len() != targets.len() {
+            return Err("SQL target arity".into());
+        }
+        Ok(Op::Sql(Sql::TemporalValues(values, targets)))
+    }
+    fn sql_targets(&mut self) -> Res<Vec<sql::Target>> {
+        let mut targets = vec![];
+        loop {
+            self.need(":")?;
+            let name = self.field_name()?;
+            let indicator = if self.eat("INDICATOR") || self.peek() == ":" {
+                self.need(":")?;
+                Some(self.field_name()?)
+            } else {
+                None
+            };
+            targets.push(sql::Target { name, indicator });
+            if !self.eat(",") {
+                return Ok(targets);
+            }
+        }
+    }
+    fn query_text(&mut self, single: bool) -> Res<(Query, Vec<sql::Target>)> {
         if !matches!(self.peek(), "SELECT" | "WITH") {
             return Err("expected SELECT or WITH".into());
         }
         let mut params = vec![];
         let mut targets = vec![];
         let mut sql = vec![];
-        let mut indicator = None;
-        let mut sum = false;
         while !self.0.is_empty() {
             let tok = self.get()?;
             match tok.as_str() {
                 "INTO" if single && targets.is_empty() => {
-                    sum = matches!(sql.as_slice(), [select, function, open, args @ .., close]
-                        if select=="SELECT" && function=="SUM" && open=="(" && close==")"
-                        && !args.is_empty() && args.iter().all(|s|s!=")" && s!="("));
-                    loop {
-                        self.need(":")?;
-                        targets.push(self.field_name()?);
-                        if self.eat("INDICATOR") || self.peek() == ":" {
-                            if !sum {
-                                return Err("indicator requires a single SUM projection".into());
-                            }
-                            self.need(":")?;
-                            indicator = Some(self.field_name()?);
-                        }
-                        if !self.eat(",") {
-                            break;
-                        }
-                    }
-                    if targets.len() != 1 && indicator.is_some() {
-                        return Err("indicator requires one target".into());
-                    }
+                    targets = self.sql_targets()?;
                 }
                 "FROM" | "JOIN" if self.0.get(1).is_some_and(|s| s == "/") => {
                     let lib = self.name()?;
@@ -4077,8 +4158,15 @@ impl Tokens {
                     sql.push(query::table_ident(&format!("{lib}/{table}"))?);
                 }
                 ":" => {
-                    params.push(self.field_name()?);
-                    sql.push("(? COLLATE RTRIM)".to_owned())
+                    let name = self.field_name()?;
+                    let indicator = if self.eat("INDICATOR") || self.peek() == ":" {
+                        self.need(":")?;
+                        Some(self.field_name()?)
+                    } else {
+                        None
+                    };
+                    params.push((name, indicator));
+                    sql.push(format!("(?{} COLLATE RTRIM)", params.len()))
                 }
                 "?" | "$" | "@" | "#" | "INTO" | "UPDATE" | "DELETE" | "INSERT" | "DROP"
                 | "CREATE" | "PRAGMA" | "ATTACH" | "DETACH" | "ALTER" | "VACUUM" | "REINDEX"
@@ -4101,8 +4189,12 @@ impl Tokens {
                     .into_iter()
                     .map(|name| name.trim_matches('"').to_string())
                     .collect(),
-                sum,
-                indicator,
+                exact_decimal: if !single || matches!(targets.len(), 1 | 2) {
+                    query::ExactDecimal::parse(&sql, !single)
+                } else {
+                    None
+                },
+                warning_sql: query::warning_sql(&sql),
                 projections: crate::synthetic::projections(&sql),
                 text: sql.join(" "),
                 params,

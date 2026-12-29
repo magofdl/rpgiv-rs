@@ -27,6 +27,7 @@ impl Machine<'_> {
             self.field(k)?.0,
             Kind::Unsigned(_)
                 | Kind::Int20
+                | Kind::Int5
                 | Kind::Int3
                 | Kind::Int
                 | Kind::Decimal(_, 0)
@@ -82,6 +83,8 @@ impl Machine<'_> {
             (Kind::Int, "*LOVAL") => decimal("-2147483648"),
             (Kind::Int20, "*HIVAL") => decimal("9223372036854775807"),
             (Kind::Int20, "*LOVAL") => decimal("-9223372036854775808"),
+            (Kind::Int5, "*HIVAL") => decimal("32767"),
+            (Kind::Int5, "*LOVAL") => decimal("-32768"),
             (Kind::Int3, "*HIVAL") => decimal("127"),
             (Kind::Int3, "*LOVAL") => decimal("-128"),
             (
@@ -223,6 +226,7 @@ impl Kind {
             Self::BinaryDecimal(5..=9, _) => Some(4),
             Self::Int20 => Some(8),
             Self::Ind | Self::Int3 => Some(1),
+            Self::Int5 => Some(2),
             Self::Decimal(p, _) => Some(*p as usize),
             Self::Packed(p, _) => Some(*p as usize / 2 + 1),
             _ => None,
@@ -301,6 +305,16 @@ pub(super) fn encode(ty: &Kind, value: &Value) -> Res<Vec<u8>> {
                 .ok_or("decimal overflow")?;
             Ok(signed.to_be_bytes().to_vec())
         }
+        Kind::Int5 => {
+            let Value::Small(n) = ty.cast(value.clone())? else {
+                return Err("expected INT(5)".into());
+            };
+            let signed = n
+                .integer()
+                .and_then(|x| i16::try_from(x).ok())
+                .ok_or("decimal overflow")?;
+            Ok(signed.to_be_bytes().to_vec())
+        }
         Kind::Ind => Ok(value.render().into_bytes()),
         _ => value.bytes(),
     }
@@ -341,6 +355,9 @@ pub(super) fn decode(ty: &Kind, key: &str, b: &[u8]) -> Res<Value> {
         }
         Kind::Int3 => {
             i8::from_be_bytes(b.try_into().map_err(|_| "invalid INT(3) width")?).to_string()
+        }
+        Kind::Int5 => {
+            i16::from_be_bytes(b.try_into().map_err(|_| "invalid INT(5) width")?).to_string()
         }
         Kind::Packed(p, s) => unpacked(b, *p, *s)?,
         _ => {

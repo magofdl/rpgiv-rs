@@ -134,7 +134,12 @@ impl State {
             if let Some(job) = init {
                 emit(Op::ClockInit(name.to_string(), Kind::Char(width), job))
             } else {
-                emit(Op::Declare(name.to_string(), Kind::Char(width), None));
+                let kind = match base {
+                    ["DATE", "(", "*ISO", ")"] => Kind::Temporal(Temporal::IsoDate),
+                    ["TIME", "(", "*HMS", ")"] => Kind::Temporal(Temporal::HmsTime),
+                    _ => Kind::Char(width),
+                };
+                emit(Op::Declare(name.to_string(), kind, None));
             }
             return Ok(true);
         }

@@ -57,7 +57,7 @@ fn generated_plans_schema_and_examples() {
     let r = cli(&[OLD, NEW, PLAN, "--cases", "500", "--seed", "42"], 0);
     assert_eq!(
         r,
-        json!({"cases":500,"inputs":4,"passed":true,"seed":42,"differential":true})
+        json!({"approved":false,"scope":"scenario_only","cases":500,"inputs":4,"passed":true,"seed":42,"differential":true})
     );
     assert_eq!(
         cli(&["examples/paint.rpg", "examples/paint.verify.json"], 0)["passed"],

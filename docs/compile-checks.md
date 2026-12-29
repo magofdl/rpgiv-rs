@@ -4,6 +4,8 @@
 
 A clean result does not replace `CRTSQLRPGI`, `CRTRPGMOD` or `CRTPGM`. The report always lists those three steps as `not_run`.
 
+For migrations, require the [catalog approval gate](catalog-approval.md) in addition to this exploratory check. Even a successful trial leaves `approved` false in the check report. Reject incomplete analysis (exit 3).
+
 ## Try it
 
 The [example](../examples/check) has one unit before and after its corrections.

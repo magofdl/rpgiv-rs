@@ -96,7 +96,7 @@ pub(super) struct Model {
     pub io_specs: Option<Position>,
 }
 
-const COMPOUND: [&str; 25] = [
+const COMPOUND: [&str; 24] = [
     "DCL-F",
     "DCL-DS",
     "DCL-S",
@@ -114,7 +114,6 @@ const COMPOUND: [&str; 25] = [
     "END-ENUM",
     "CTL-OPT",
     "ON-ERROR",
-    "SND-MSG",
     "ON-EXIT",
     "ON-EXCP",
     "FOR-EACH",
@@ -271,7 +270,11 @@ impl Lexer {
                         end += 1;
                     }
                     let whole: String = text[start..end].iter().collect::<String>().to_uppercase();
-                    if COMPOUND.contains(&whole.as_str()) || whole == "DATA-GEN" {
+                    // SND-MSG is one operation at the start of a statement.
+                    // In an expression the same spelling can mean subtraction.
+                    let message_op =
+                        whole == "SND-MSG" && self.out.last().is_none_or(|t| t.is(";"));
+                    if COMPOUND.contains(&whole.as_str()) || whole == "DATA-GEN" || message_op {
                         tok.text = whole;
                         i = end;
                     }

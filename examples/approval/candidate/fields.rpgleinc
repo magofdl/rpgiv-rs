@@ -1,0 +1,3 @@
+**free
+dcl-ds row extname('PARTS') qualified;
+end-ds;

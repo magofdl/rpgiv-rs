@@ -18,7 +18,20 @@ fn fixed_dispatch_and_numeric_text() {
      C                   LEAVESR
      C     'bad'         DSPLY
      C                   ENDSR";
-    for (code, want) in [("56xy", "56"), ("5xxx", "none"), ("    ", "none")] {
+    for (code, want) in [
+        ("56xy", "56"),
+        ("5xxx", "none"),
+        ("    ", "none"),
+        ("9Axy", "9A"),
+        ("0Rxy", "0R"),
+        ("9Sxy", "none"),
+        ("9Zxy", "none"),
+        ("9 xy", "none"),
+        ("A1xy", "none"),
+        ("9{xy", "9{"),
+        ("9}xy", "9}"),
+        ("A9xy", "none"),
+    ] {
         let r = parse(&s.replace("56xy", code))
             .unwrap()
             .run(&Fixture::default());
@@ -107,4 +120,20 @@ fn fixed_lookup_indicators() {
     assert_eq!(p.run(&f).output(), ["1", "0"]);
     f.deny.push("CHAIN:PARTS".into());
     assert_eq!(p.run(&f).output(), ["0", "1"]);
+}
+
+#[test]
+fn fixed_testn_checks_the_entire_field_and_resets_the_indicator() {
+    let src = "      /free
+       dcl-s code char(3) inz('12A');
+      /end-free
+     C                   TESTN                   code                 87
+     C     *in87         DSPLY
+     C                   EVAL      code = '1A2'
+     C                   TESTN                   code                 87
+     C     *in87         DSPLY
+     C                   RETURN";
+    let r = parse(src).unwrap().run(&Fixture::default());
+    assert_eq!(r.output(), ["1", "0"], "{r:?}");
+    assert!(parse("**free\ndsply %testn('12A');").is_err());
 }

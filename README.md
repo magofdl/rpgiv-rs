@@ -4,6 +4,16 @@
 
 [Install the CLI on Windows, Linux or macOS](#install-the-cli) · [Download a release](https://github.com/magofdl/rpgiv-rs/releases/latest)
 
+## What's new in [v0.1.7](https://github.com/magofdl/rpgiv-rs/releases/tag/v0.1.7)
+
+Run `rpgiv update` on a portable installation or [download the CLI](#install-the-cli).
+
+- [SQL cursors](#sql-cursors) now expose recoverable errors through SQLCODE and SQLSTATE. Check both after each statement. A normal return can include handled SQL errors. JSON `null`, zero and blanks are distinct.
+- Reports include diagnostic counts and an ordered `diagnostic_trace`. Each pair gives the number of preceding effects and the diagnostic. Two runs can differ even if the final values and counts agree.
+- Use signed `INT(5)` for two-byte indicators. [The combined regression](tests/unified.rs) passes a file by reference, fetches a null, sends a message and resumes both cursors.
+- Static checks distinguish `SND-MSG` from subtraction and trace argument types through arrays and nested data structures. [Catalog approval](docs/catalog-approval.md) still rejects embedded SQL. Local execution provides scenario evidence only.
+- Rust callers constructing SQL syntax trees or matching public enums should review the new typed SQL targets and field variants. JSON fixture readers accept nullable table cells.
+
 ## What's new in [v0.1.6](https://github.com/magofdl/rpgiv-rs/releases/tag/v0.1.6)
 
 - **Test file handling across procedures.** Define a qualified input file with `TEMPLATE`, create an instance with `LIKEFILE`, and pass it to a procedure. Check that the caller's next read continues from the same cursor. Use `EXTFILE` to select the input table and `RENAME` to change the record format name.
@@ -149,7 +159,13 @@ Keep plans, reports, and saved failures local when inputs are private. They can 
 - `expect` checks exact JSON values at report paths, including spaces. A single `from` key references a generated input. Put final fields in the fixture's `observe` list. Use a separate plan with an explicit `"/error"` string to test an expected failure. Otherwise any runtime error fails verification, including identical errors on both sides.
 - `forbid` rejects any listed effect type. A workstation WRITE is also a write. With two sources the CLI also compares ordered effects, observed values, and errors. With one source and no assertions it checks only for successful execution.
 - The default seed is 1. The default case count is 100 with generators and 1 without them. Override these with `--seed` and `--cases` (1 to 100,000). Cases can repeat. Use dedicated fixed plans for boundaries you must exercise. A seed reproduces the sequence with the same plan, sources and tool version.
-- Exit codes are 0 for success, 1 for a counterexample, insufficient coverage or missing dependencies, and 2 for a setup or file error. CI should require exit 0.
+- Exit codes are 0 for success, 1 for a counterexample, insufficient coverage or missing dependencies, and 2 for a setup or file error. Require exit 0 for the scenario job. A passing scenario cannot approve a migration.
+
+## Require catalog evidence for migration approval
+
+Use `rpgiv approve SNAPSHOT REFERENCE.json`. A stale file description can hide a type error even when every local test passes. The [catalog approval guide](docs/catalog-approval.md) shows how to pin an independent IBM i extraction in CI, check every unit and copy, and try the [synthetic example](examples/approval).
+
+Only `approve` can report local catalog approval. Require its exit code 0 and `approved: true` for the same inputs you test. Treat `check`, `diff`, generated fixtures and `verify` as separate evidence. Keep native compilation and behavior validation as separate requirements.
 
 ## Check complete units before compiling on IBM i
 
@@ -276,17 +292,17 @@ Use trusted inputs locally. When contributing examples or fixtures to this publi
 
 ## Install the CLI
 
-Choose your operating system and CPU below, then verify the archive against [SHA256SUMS](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.6/SHA256SUMS). The CLI includes SQLite and runs offline without Rust, Python or an IBM i connection.
+Choose your operating system and CPU below, then verify the archive against [SHA256SUMS](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.7/SHA256SUMS). The CLI includes SQLite and runs offline without Rust, Python or an IBM i connection.
 
-| Platform | v0.1.6 download |
+| Platform | v0.1.7 download |
 | --- | --- |
-| Windows x64 | [rpgiv-windows-x64.zip](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.6/rpgiv-windows-x64.zip) |
-| Linux x86_64 | [rpgiv-linux-x64.tar.gz](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.6/rpgiv-linux-x64.tar.gz) |
-| Linux aarch64 | [rpgiv-linux-arm64.tar.gz](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.6/rpgiv-linux-arm64.tar.gz) |
-| macOS Intel | [rpgiv-macos-x64.tar.gz](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.6/rpgiv-macos-x64.tar.gz) |
-| macOS Apple Silicon | [rpgiv-macos-arm64.tar.gz](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.6/rpgiv-macos-arm64.tar.gz) |
+| Windows x64 | [rpgiv-windows-x64.zip](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.7/rpgiv-windows-x64.zip) |
+| Linux x86_64 | [rpgiv-linux-x64.tar.gz](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.7/rpgiv-linux-x64.tar.gz) |
+| Linux aarch64 | [rpgiv-linux-arm64.tar.gz](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.7/rpgiv-linux-arm64.tar.gz) |
+| macOS Intel | [rpgiv-macos-x64.tar.gz](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.7/rpgiv-macos-x64.tar.gz) |
+| macOS Apple Silicon | [rpgiv-macos-arm64.tar.gz](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.7/rpgiv-macos-arm64.tar.gz) |
 
-All five targets passed [native build and package tests](https://github.com/magofdl/rpgiv-rs/actions/runs/52455993834) and [upgrade and rollback tests](https://github.com/magofdl/rpgiv-rs/actions/runs/52456826609) from v0.1.5 to v0.1.6 and back. For an existing portable installation, see [update instructions](#update-an-existing-installation). For other versions, use the archive and checksum file from the same [release](https://github.com/magofdl/rpgiv-rs/releases).
+For an existing portable installation, see [update instructions](#update-an-existing-installation). For other versions, use the archive and checksum file from the same [release](https://github.com/magofdl/rpgiv-rs/releases).
 
 On Windows, open PowerShell in the download directory. Check the hash before extracting into a fresh directory.
 
@@ -491,19 +507,29 @@ Searches accept prefixes, parenthesized lists separated by colons, `%KDS(item:2)
 
 Use free-form SQL or fixed-form `C/EXEC SQL`, `C+`, and `C/END-EXEC` cards. `VALUES expression INTO :field` evaluates the expression using RPG interpreter semantics.
 
-A simple cursor uses `DECLARE c CURSOR FOR SELECT area, qty FROM bins`, `OPEN c`, `FETCH c INTO :a, :n`, and `CLOSE c`. It reads the original `tables` rows in order, independently of RPG file positions and updates. SQLCODE is 0 on success and 100 at end of data, when target fields retain their values. SQLCOD is an alias for SQLCODE. `FETCH NEXT FROM c INTO :n` is also supported.
+A simple cursor uses `DECLARE c CURSOR FOR SELECT area, qty FROM bins`, `OPEN c`, `FETCH c INTO :a, :n`, and `CLOSE c`. OPEN takes a snapshot of the current rows. FETCH advances independently of RPG file positions. SQLCODE is 0 on success and 100 at end of data, when target fields retain their values. SQLCOD is an alias for SQLCODE. `FETCH NEXT FROM c INTO :n` is also supported.
 
-The optional `WHERE column = :field` predicate accepts text or numbers. OPEN captures the current parameter value. Each row examined costs one step. Reopening resets the position and captures fresh parameters. The same DECLARE statement can run again after CLOSE. A different declaration reusing the name, redeclaration while open, opening twice, or using a closed cursor raises an error. Permission checks include `OPEN:C`, `READ:BINS`, `FETCH:C`, and `CLOSE:C`.
+The optional `WHERE column = :field` predicate accepts text or numbers. OPEN captures the current parameter value. Each row examined costs one step. Reopening resets the position and captures fresh parameters. The same DECLARE statement can run again after CLOSE. A different declaration reusing the name or redeclaration while open raises an error. A second OPEN returns -502 (24502) and preserves the cursor position. FETCH and CLOSE on a declared but closed cursor return -501 (24501). The program continues and can inspect the status immediately. Permission checks include `OPEN:C`, `READ:BINS`, `FETCH:C`, and `CLOSE:C`.
+
+A single binary arithmetic projection on two columns preserves exact decimal values, including on ordered cursor reads with a single column key. Single ungrouped SUM projections use the same decimal operations. Check nested expressions, grouping, temporal conversions and character encoding against the native database.
 
 ### Local relational queries
 
 Run `cargo run --locked --offline -- run examples/relational.rpgle examples/keyed.json` to see the [relational query example](examples/relational.rpgle) return B followed by A. Run `cargo fetch --locked` once to cache dependencies for offline use.
 
-- Multiline `EXEC SQL DECLARE name CURSOR FOR WITH ... SELECT ... ORDER BY CASE ... FOR READ ONLY;` is supported, along with DISTINCT, EXISTS, BETWEEN, joins, aggregates, and `SELECT ... INTO :target FROM ...`. With zero rows, SELECT INTO preserves the targets and sets SQLCOD to 100. More than one row raises an error.
+- Multiline `EXEC SQL DECLARE name CURSOR FOR WITH ... SELECT ... ORDER BY CASE ... FOR READ ONLY;` is supported, along with DISTINCT, EXISTS, BETWEEN, joins, aggregates, and `SELECT ... INTO :target FROM ...`. With zero rows, SELECT INTO preserves the targets and sets SQLCOD to 100. If a second row is present, the first assignment is followed by SQLCODE -811 and SQLSTATE 21000. An unhandled null in that assignment takes precedence. For a supported scalar subquery returning multiple rows, -811 leaves the targets unchanged. With no outer row the result is 100. Without an explicit order the first row may differ between engines.
 - Simple projections and direct parameter equality use exact RPG values. More complex queries run on an in-memory SQLite snapshot taken at OPEN. CHAR parameters keep their spaces, including a single blank. RTRIM comparison allows shorter literals to match. FETCH advances through the materialized result in query order.
-- The schema comes from `members["DDS:NAME"]` or the registered format. Without a schema, the first row supplies column names and determines whether values are canonical integers or text. An empty table requires DDS or a column list in `outputs`. SQLite arithmetic can convert fractions to floating point. Use integer units for exact amounts in complex queries.
-- A single direct `SELECT SUM(A) INTO :total FROM QTEMP/LABA WHERE N = 1` uses the exact fixture key `QTEMP/LABA` with either `DDS:QTEMP/LABA` in `members` or a column list in `outputs` for an empty table. No library search occurs. A null sum preserves the host value, sets SQLCODE to -305 and increments `diagnostics.SQL0305`. Execution continues. With `:total :ni` or `:total INDICATOR :ni`, a separate local `INT(10)` field receives -1 for null or 0 for a value and SQLCODE is 0. This local indicator convention does not check native host widths. Use `COALESCE(SUM(A),0)` when zero is an appropriate default. General nullable projections and cursor indicators are unsupported.
-- Snapshots are read-only. The interpreter checks READ and cursor permissions, charges one step per loaded row and per 32 SQL virtual machine instructions, and counts loaded and materialized data against the storage budget. SQL writes, unauthorized functions, BLOBs and NULL results outside the single SUM case are rejected. SQLite syntax and comparison rules can differ from Db2. The [SQL tests](tests/query.rs) include a query with more than 600 tokens.
+- The schema comes from `members["DDS:NAME"]` or the registered format. Without a schema, the first row supplies column names and determines whether values are canonical integers or text. An empty table requires DDS or a column list in `outputs`. DDS numeric values must fit their precision and scale. Direct, single-table `SELECT SUM(A)` and `SELECT SUM(A+B)` into a host variable accumulate the selected fixture values with decimal arithmetic. This also covers a single GROUP BY column and COALESCE with a zero fallback. SQLite still evaluates filters. Other expressions, joins, cursor aggregates and parameter comparisons can use floating point. Use integer units within the SQLite integer range for exact amounts in complex queries.
+- A single direct `SELECT SUM(A) INTO :total FROM QTEMP/LABA WHERE N = 1` uses the exact fixture key `QTEMP/LABA` with either `DDS:QTEMP/LABA` in `members` or a column list in `outputs` for an empty table. No library search occurs. Without an indicator, a null sum preserves the host value, sets SQLCODE to -305 and increments `diagnostics.SQL0305`. Execution continues. With `:total :ni` or `:total INDICATOR :ni`, a separate local `INT(10)` field receives -1 for null or 0 for a value and SQLCODE is 0. This local indicator convention does not check native host widths. Use `COALESCE(SUM(A),0)` when zero is an appropriate default. SELECT INTO and FETCH accept one optional indicator per column. A null numeric result with an indicator sets the target to zero. Without one, SQL0305 leaves the entire destination list unchanged. FETCH consumes the row. End of data returns 100 and leaves destinations unchanged.
+- `SQLSTATE` and `SQLSTT` expose `00000` on success, `02000` on no data and `22002` for an unhandled null sum. Declaring a cursor preserves the preceding status. The status also reflects cursor state errors and null elimination warnings.
+- SQL reads include preceding native file changes in the same run. Open cursors keep their snapshot until they close. SQL VALUES INTO updates statement status after a successful assignment. Handled file errors remain in the diagnostic trace even when a later operation clears %ERROR.
+- JSON table cells may be explicit `null` for relational queries. Direct exact sums skip null expressions (including the whole row for `SUM(A+B)`). A numeric result after skipping nulls sets SQLSTATE 01003. An unprotected decimal overflow leaves the destinations unchanged and reports SQLCODE -304 and SQLSTATE 22003. An output indicator allows the statement to assign zero, set the indicator to -2 and report +304 and 01515. The next statement runs normally. The cursor reports SQLSTATE 01003 on each successful fetch when a returned group eliminated nulls. Supported aggregate arguments include CASE, DISTINCT, NULLIF, COALESCE and arithmetic. Other window functions, compound queries and nested selects can omit that warning.
+- Input parameters allow `:value :flag` and `:value INDICATOR :flag` with a separate signed INT(5) or INT(10) flag. A negative flag binds NULL. A cursor captures inputs at OPEN. Truncated ASCII output sets SQLSTATE 01004 and returns the original length in an output indicator.
+- With explicit `ALWNULL(*USRCTL)`, input-only DDS files can declare nullable non-key fields with `ALWNULL`. Inspect `%NULLIND(field)` after a successful read. The last values and indicators survive a failed lookup or end of file. An SQL output indicator is separate. Nullable keys, updates to nullable files and arbitrary logical views need native verification.
+- Temporal columns can use fixture metadata such as `"sql_types":{"EVENTS":{"D":"DATE","T":"TIME","TS":"TIMESTAMP","LABEL":"TEXT"}}`. Supply non-null text in the host format. Nulls with indicators use the host defaults. For character targets the default representations are `01-01-01`, `00:00:00` and `0001-01-01-00.00.00.000000`. Typed declarations include `DATE(*ISO)`, `TIME(*HMS)` and `TIMESTAMP`. The supported SQL VALUES constructors accept calendar dates, times and six-digit fractional timestamps. A timestamp may have a signed interval of at most one day in microseconds. Invalid calendar days return -181 and 22007 without applying earlier assignments in the same list. Job defaults and other representations need native verification.
+- Exact arithmetic also covers a single grouping column projected before SUM, whole-window SUM, single-key partitions, SUM over a simple derived projection or grouped SUM, two same-table UNION ALL branches projecting one column each under SUM, and a single uncorrelated arithmetic scalar subquery over the same table. Use direct column names. The input terms come from the original records. SQLite supplies row selection and order. For a partitioned SUM ordered by its partition key, the first fetch of each affected partition reports 01003. The tested UNION ALL form also reports it for an empty branch. Confirm warning timing and ordering on the target engine. Filters, complex joins, other window frames, expression precision limits and conversions between character sets remain outside this guarantee.
+- Single-table SELECT INTO can evaluate a pair of decimal columns with +, -, * or / using the original decimal strings. This also covers a direct SUM and a single CASE WHEN predicate without ELSE inside SUM. SQLite selects the rows. Joins, windows, compound expressions and cursor calculations may still use SQLite numeric conversion. Compare with a native listing and a decimal reference before relying on those results.
+- SQL snapshots are read-only. Database transaction control and physical locks require a native database test. The interpreter checks READ and cursor permissions, charges one step per loaded row and per 32 SQL virtual machine instructions, and counts loaded and materialized data against the storage budget. SQL writes, unauthorized functions, and BLOBs are rejected. SQLite syntax and comparison rules can differ from Db2. The [SQL tests](tests/query.rs) include a query with more than 600 tokens.
 
 ### Copying corresponding fields
 

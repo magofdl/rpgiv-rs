@@ -13,6 +13,7 @@ pub(super) struct Format {
 
     pub keys: Vec<String>,
     pub aliases: Row,
+    pub nullable: std::collections::BTreeSet<String>,
 }
 pub(super) fn schema(source: &str) -> Res<Format> {
     schema_with(source, false)
@@ -20,6 +21,7 @@ pub(super) fn schema(source: &str) -> Res<Format> {
 pub(super) fn schema_with(source: &str, datetime: bool) -> Res<Format> {
     let mut aliases = Row::new();
     let mut keys = vec![];
+    let mut nullable = std::collections::BTreeSet::new();
     if !source.is_ascii() || source.len() > 1_000_000 {
         return Err("expected ASCII DDS <= 1 MB".into());
     }
@@ -60,7 +62,7 @@ pub(super) fn schema_with(source: &str, datetime: bool) -> Res<Format> {
             }
             " " if keys.is_empty() && record.is_some() && seen.insert(name.to_owned()) => {
                 let kw = line[37..].trim();
-                if !kw.is_empty() {
+                if !kw.is_empty() && kw != "ALWNULL" {
                     let alias = kw
                         .strip_prefix("ALIAS(")
                         .and_then(|s| s.strip_suffix(')'))
@@ -105,6 +107,9 @@ pub(super) fn schema_with(source: &str, datetime: bool) -> Res<Format> {
                     }
                     _ => return Err(bad()),
                 };
+                if line[37..].trim() == "ALWNULL" {
+                    nullable.insert(name.to_owned());
+                }
                 fields.push((name.to_owned(), ty));
             }
             _ => return Err(bad()),
@@ -118,6 +123,7 @@ pub(super) fn schema_with(source: &str, datetime: bool) -> Res<Format> {
         fields,
         aliases,
         keys,
+        nullable,
     })
 }
 

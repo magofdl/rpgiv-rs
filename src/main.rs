@@ -4,7 +4,7 @@ mod update;
 mod verify;
 use rpgiv_rs::{Fixture, convert_rpg3_with_members, parse_rpg3_with_members, parse_with_members};
 use std::{env, fs, process::ExitCode};
-const USAGE: &str = "usage: rpgiv update [--check | --rollback] | rpgiv verify --help | rpgiv check --help | rpgiv run FILE [fixture.json] | rpgiv run-rpg3 FILE [fixture.json] | rpgiv diff LEFT RIGHT [fixture.json] | rpgiv convert-rpg3 FILE [fixture.json] | rpgiv inspect-rpg3 FILE";
+const USAGE: &str = "usage: rpgiv approve SNAPSHOT REFERENCE.json | rpgiv update [--check | --rollback] | rpgiv verify --help | rpgiv check --help | rpgiv run FILE [fixture.json] | rpgiv run-rpg3 FILE [fixture.json] | rpgiv diff LEFT RIGHT [fixture.json] | rpgiv convert-rpg3 FILE [fixture.json] | rpgiv inspect-rpg3 FILE";
 fn execute() -> Result<u8, String> {
     let args: Vec<_> = env::args().skip(1).collect();
     if let [cmd, rest @ ..] = args.as_slice()
@@ -26,6 +26,21 @@ fn execute() -> Result<u8, String> {
             }
             _ => {}
         }
+    }
+    if let [cmd, rest @ ..] = args.as_slice()
+        && cmd == "approve"
+    {
+        let [snapshot, reference] = rest else {
+            return Err(USAGE.into());
+        };
+        let report = rpgiv_rs::check::approval::audit(
+            snapshot.as_ref(),
+            reference.as_ref(),
+            &env::var("RPGIV_APPROVED_SHA256").unwrap_or_default(),
+            &env::var("RPGIV_ENVIRONMENT").unwrap_or_default(),
+        );
+        println!("{report}");
+        return Ok(if report["approved"] == true { 0 } else { 3 });
     }
     if args.first().is_some_and(|s| s == "verify") {
         return verify::execute(&args[1..]);
@@ -96,7 +111,7 @@ fn execute() -> Result<u8, String> {
         let first = left.first_effect_difference(&right);
         println!(
             "{}",
-            serde_json::json!({"equal":equal,"first_effect_difference":first,"left":left,"right":right})
+            serde_json::json!({"approved":false,"scope":"scenario_only","equal":equal,"first_effect_difference":first,"left":left,"right":right})
         );
         Ok(u8::from(!equal))
     } else {

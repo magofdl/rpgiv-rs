@@ -20,6 +20,7 @@ pub(super) fn numeric(kind: &Kind) -> bool {
             | Kind::Packed(..)
             | Kind::Unsigned(_)
             | Kind::Int
+            | Kind::Int5
             | Kind::Int3
             | Kind::BinaryDecimal(..)
             | Kind::Float(_)
@@ -39,7 +40,7 @@ fn literal(e: &Expr) -> Option<Kind> {
 }
 impl Hints {
     fn field(&mut self, k: &str, t: Option<Kind>) {
-        if k.starts_with('*') || matches!(k, "SQLCOD" | "SQLCODE") {
+        if k.starts_with('*') || matches!(k, "SQLCOD" | "SQLCODE" | "SQLSTATE" | "SQLSTT") {
             return;
         }
         let hint = self.fields.entry(k.into()).or_insert(Kind::Char(16));
@@ -64,7 +65,9 @@ impl Hints {
                 self.expr(a, self.kind(b).or(arith.clone()));
                 self.expr(b, self.kind(a).or(arith));
             }
-            Trim(x, _) | AsText(x) | Context(x) | Dec(x, ..) | Subdt(x, _) => self.expr(x, None),
+            TestNumeric(x) | Trim(x, _) | AsText(x) | Context(x) | Dec(x, ..) | Subdt(x, _) => {
+                self.expr(x, None)
+            }
             Lookup(args)
             | Check(args)
             | Xlate(args)
@@ -152,7 +155,10 @@ impl Hints {
                         h.declared.insert(param.name.clone(), param.kind.clone());
                     }
                 }
-                Op::Set(k, e) | Op::Move(k, e) | Op::MoveLeft(k, e) => {
+                Op::Sql(Sql::Values(k, e))
+                | Op::Set(k, e)
+                | Op::Move(k, e)
+                | Op::MoveLeft(k, e) => {
                     h.field(k, h.kind(e));
                     h.expr(e, h.declared.get(k).cloned());
                     if let Some(v) = h.value(e) {
@@ -237,6 +243,12 @@ impl Hints {
                     }
                 }
                 Op::Sql(Sql::Query(_, q) | Sql::Into(q, _)) => {
+                    for (name, indicator) in &q.params {
+                        h.field(name, None);
+                        if let Some(k) = indicator {
+                            h.field(k, Some(Kind::Int));
+                        }
+                    }
                     if q.sources.len() > 64 || q.projections.len() > 256 {
                         return Err("generation schema limit".into());
                     }
@@ -256,7 +268,10 @@ impl Hints {
         for s in &p.body {
             if let Op::Sql(Sql::Fetch(_, targets) | Sql::Into(_, targets)) = &s.op {
                 for k in targets {
-                    h.field(k, None);
+                    h.field(&k.name, None);
+                    if let Some(ind) = &k.indicator {
+                        h.field(ind, None);
+                    }
                 }
             }
         }

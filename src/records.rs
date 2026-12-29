@@ -53,6 +53,14 @@ impl Machine<'_> {
         if write.is_some() && t.readonly {
             return Err("read-only null indicator".into());
         }
+        if t.depth == 0
+            && let Some(flag) = self.db.null_flags.get(&t.key)
+        {
+            if write.is_some() {
+                return Err("read-only input null indicator".into());
+            }
+            return Ok(*flag);
+        }
         let map = if t.depth == 0 {
             &mut self.nulls
         } else {
