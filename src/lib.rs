@@ -34,6 +34,7 @@ pub use files::{Access, FileSpec, Search};
 pub use host::*;
 pub use query::Query;
 pub use sql::Sql;
+mod document;
 mod heap;
 mod layout;
 mod parser;
@@ -195,6 +196,7 @@ pub enum Op {
     OnExit(Option<String>),
     Device(String, Expr, bool),
     Post(String),
+    Document(String, String, Expr),
     EndMon,
 }
 #[derive(Debug)]
@@ -1407,6 +1409,7 @@ impl Machine<'_> {
             },
             OnExit(_) => return Err("ON-EXIT outside procedure".into()),
             Device(file, expr, acquire) => self.device(file, expr, *acquire)?,
+            Document(format, record, document) => self.document(record, document, format)?,
             Post(file) => self.post(file)?,
             Workstation(k, lists, _) => self.open_station(k, lists)?,
             Exfmt(k) => self.display_format(k, true)?,

@@ -271,3 +271,7 @@ check language::translations special *ALTSEQ *FTRANS *EQUATE
 check language::output_control special *PLACE
 check language::output_control operation EXCEPT FORCE NEXT
 check language::migration_review legacy DEBUG FREE EXCPT FORCE NEXT
+run language::documents operation DATA-GEN DATA-INTO XML-INTO
+run language::documents function %DATA %GEN %PARSER %XML
+run language::document_roundtrip operation DATA-GEN DATA-INTO
+run stateful::optional special *NOPASS

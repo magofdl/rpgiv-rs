@@ -1026,6 +1026,27 @@ impl Tokens {
             Op::Correspond(dest, self.field_name()?)
         } else if self.eat("SORTA") {
             Op::Sort(self.field_name()?)
+        } else if matches!(self.peek(), "DATA-INTO" | "DATA-GEN" | "XML-INTO") {
+            let op = self.get()?;
+            let record = self.name()?;
+            let xml = op == "XML-INTO";
+            self.need(if xml { "%XML" } else { "%DATA" })?;
+            self.need("(")?;
+            let doc = if op == "DATA-GEN" {
+                Expr::Var(self.field_name()?)
+            } else {
+                self.expr(0)?
+            };
+            self.need(")")?;
+            if !xml {
+                self.need(if op == "DATA-GEN" { "%GEN" } else { "%PARSER" })?;
+                self.need("(")?;
+                if !self.get()?.eq_ignore_ascii_case("'ROWJSON") {
+                    return Err("expected literal ROWJSON adapter".into());
+                }
+                self.need(")")?;
+            }
+            Op::Document(op, record, doc)
         } else if self.eat("SND-MSG") {
             let escape = self.eat("*ESCAPE");
             if !escape {
@@ -1431,6 +1452,17 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
             }
             if tok == ";" {
                 let mut tokens = Tokens(std::mem::take(&mut buf));
+                if decl.block.is_none()
+                    && tokens.0.get(1).is_some_and(|sep| sep == "-")
+                    && matches!(
+                        (tokens.peek(), tokens.0.get(2).map(String::as_str)),
+                        ("DATA", Some("GEN" | "INTO")) | ("XML", Some("INTO"))
+                    )
+                {
+                    let op = format!("{}-{}", tokens.peek(), tokens.0[2]);
+                    tokens.0.drain(..3);
+                    tokens.0.push_front(op);
+                }
                 let marker = match decl.block.as_ref() {
                     Some(Declaration::Interface(..) | Declaration::Prototype(..)) => {
                         Some("DCL-PARM")

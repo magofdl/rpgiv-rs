@@ -257,6 +257,10 @@ impl Program {
                     out.operation(if *acquire { "acq" } else { "rel" }, file);
                     out.expr(e, f)
                 }
+                Document(op, record, doc) => {
+                    out.operation(&op.to_ascii_lowercase(), record);
+                    out.expr(doc, f)
+                }
                 Post(file) => out.operation("post", file),
                 Access(a) | Receive(a, _) => {
                     out.operation(&a.op.to_ascii_lowercase(), &a.file);

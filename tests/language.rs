@@ -1071,3 +1071,68 @@ fn migration_review() {
         assert!(!json.contains(name))
     }
 }
+
+#[test]
+fn documents() {
+    let header =
+        "dcl-ds product qualified; sku char(2); cost packed(7:2); end-ds; dcl-s doc varchar(128);";
+    let src = format!(
+        "{header} xml-into product %xml('<PRODUCT><COST>12.34</COST><SKU>AB</SKU></PRODUCT>'); data-gen product %data(doc) %gen('ROWJSON'); dsply doc; clear product; data-into product %data(doc) %parser('ROWJSON'); dsply product.sku; dsply product.cost;"
+    );
+    assert_eq!(
+        run(&src).output(),
+        [r#"{"COST":"12.34","SKU":"AB"}"#, "AB", "12.34"]
+    );
+    for bad in [
+        r#"{"SKU":"AB","COST":"bad"}"#,
+        r#"{"SKU":"AB","COST":"1","SKU":"ZZ"}"#,
+        r#"{"SKU":"ABC","COST":"1"}"#,
+        r#"{"SKU":"A","EXTRA":"99"}"#,
+    ] {
+        let p = parse(&format!(
+            "**free\n{header} data-into product %data('{bad}') %parser('ROWJSON');"
+        ))
+        .unwrap();
+        assert!(p.run(&Fixture::default()).error.is_some());
+    }
+    for bad in [
+        "<OTHER/>",
+        "<PRODUCT><SKU>AB</SKU></PRODUCT>",
+        "<PRODUCT><SKU>AB</COST><COST>1</COST></PRODUCT>",
+        "<PRODUCT><SKU>&x;</SKU><COST>1</COST></PRODUCT>",
+    ] {
+        let p = parse(&format!("**free\n{header} xml-into product %xml('{bad}');")).unwrap();
+        assert!(p.run(&Fixture::default()).error.is_some());
+    }
+    assert!(
+        parse(&format!(
+            "**free\n{header} data-gen product %data(doc) %gen('OTHER');"
+        ))
+        .is_err()
+    );
+    let short = src.replace("varchar(128)", "char(4)");
+    assert!(
+        parse(&format!("**free\n{short}"))
+            .unwrap()
+            .run(&Fixture::default())
+            .error
+            .is_some()
+    );
+}
+
+proptest::proptest! {
+ #[test]
+ fn document_roundtrip(n in -99999i32..=99999, sku in "[A-Z]{1,6}"){
+ let source=format!("dcl-ds item qualified; sku varchar(6); n int(10); end-ds; dcl-s data varchar(128); item.sku='{sku}'; item.n={n}; data-gen item %data(data) %gen('ROWJSON'); clear item; data-into item %data(data) %parser('ROWJSON'); dsply item.sku; dsply item.n;");
+ let r=run(&source);
+ proptest::prop_assert_eq!(r.output(),[sku,n.to_string()]);
+ }
+}
+
+#[test]
+fn document_names_allow_subtraction() {
+    assert_eq!(
+        run("dcl-s data int(10) inz(12); dcl-s xml int(10) inz(3); dsply data-xml;").output(),
+        ["9"]
+    );
+}

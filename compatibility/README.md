@@ -382,7 +382,7 @@ otherwise. This affects the width diagnostic for TEST(D).
   PGM, LIB, OBJ, OBJTYPE, MODULE, ACTGRP, JOB, USER or JOBTYPE.
 - The checker validates /OVERLOAD and /CHARCOUNT operands, page field
   decimal places and selected document helper argument counts and positions.
-  It does not parse XML documents, call generators, load Java classes or
+  It does not run external document processors, load Java classes or
   implement graphic conversion, listing generation or printer pagination.
 
 ## Interpreting the remaining evidence
@@ -412,3 +412,31 @@ without a passing execution example, even if every inventory row has a
 static, migration or listing test. The inventory is a finite selection of
 language concepts. One successful scenario does not establish support for
 all variants of an entry.
+
+## In-memory documents
+
+The local `ROWJSON` adapter represents a flat qualified structure as a JSON
+object with uppercase keys and string values. This preserves exact decimal
+text without converting through floating point. The generator emits sorted
+keys. Missing, duplicate or extra keys, nested structures, arrays and
+oversized text cause errors. No plugin is loaded and no file is opened.
+
+```rpgle
+**free
+dcl-ds product qualified;
+  sku char(2);
+  cost packed(7:2);
+end-ds;
+dcl-s doc varchar(128);
+xml-into product %xml('<PRODUCT><SKU>AB</SKU><COST>12.34</COST></PRODUCT>');
+data-gen product %data(doc) %gen('ROWJSON');
+clear product;
+data-into product %data(doc) %parser('ROWJSON');
+dsply product.cost;
+```
+
+XML-INTO accepts a matching uppercase root with plain ASCII child elements.
+Inputs are limited to 65,535 bytes. Options, namespaces, attributes, empty
+element shorthand, entities, DTDs and nested elements are rejected. The
+document helper diagnostics above cover additional forms such as XML-SAX,
+which still lack an execution adapter.
