@@ -324,3 +324,106 @@ fn temporal_cards() {
     );
     assert_eq!(calendar(&s), ["29.02.2028", "19:23:59"]);
 }
+
+#[test]
+fn messages() {
+    use rpgiv_rs::Effect;
+    let r = run(
+        "snd-msg 'start'; monitor; snd-msg *escape 'stop'; dsply 'skipped'; on-excp 'CPF9898'; snd-msg *info 'recovered'; endmon;",
+    );
+    assert_eq!(
+        r.effects,
+        vec![
+            Effect::Message {
+                escape: false,
+                text: "start".into()
+            },
+            Effect::Message {
+                escape: true,
+                text: "stop".into()
+            },
+            Effect::Message {
+                escape: false,
+                text: "recovered".into()
+            }
+        ]
+    );
+    let r = parse("**free\nsnd-msg *escape 'halt'; dsply 'bad';")
+        .unwrap()
+        .run(&Fixture::default());
+    assert!(r.error.unwrap().contains("CPF9898"));
+}
+#[test]
+fn dumps() {
+    use rpgiv_rs::Effect;
+    let f = Fixture {
+        observe: vec!["N".into()],
+        ..Default::default()
+    };
+    for (debug, count) in [("*no", 1), ("*yes", 2)] {
+        let p=parse(&format!("**free\nctl-opt debug({debug}); dcl-s n int(10) inz(1); dcl-s hidden char(1); dump; n=2; dump(a); n=3;")).unwrap();
+        let r = p.run(&f);
+        assert_eq!(r.error, None);
+        assert_eq!(r.effects.len(), count);
+        assert_eq!(
+            r.effects[count - 1],
+            Effect::Dump([("N".into(), "2".into())].into())
+        );
+        assert_eq!(r.observed["N"], "3");
+    }
+}
+#[test]
+fn legacy_dump() {
+    let src = format!(
+        "     C           {:10}Z-ADD{:10}{:6}  30\n     C           {:10}DUMP",
+        "", "5", "N", ""
+    );
+    assert!(
+        parse_rpg3(&src)
+            .unwrap()
+            .run(&Fixture::default())
+            .effects
+            .is_empty()
+    );
+    let r = parse_rpg3(&format!("     H        1\n{src}"))
+        .unwrap()
+        .run(&Fixture {
+            observe: vec!["N".into()],
+            ..Default::default()
+        });
+    assert_eq!(
+        r.effects,
+        [rpgiv_rs::Effect::Dump([("N".into(), "5".into())].into())]
+    );
+}
+#[test]
+fn template_keywords() {
+    use rpgiv_rs::check::{Catalog, Options, check};
+    let resolve = |_: &str, _: &str| None;
+    for keyword in [
+        "DEVID(dev)",
+        "EXTIND(*in01)",
+        "INDDS(flags)",
+        "INFSR(recover)",
+        "OFLIND(*in02)",
+        "PLIST(params)",
+        "PRTCTL(ctrl)",
+        "RECNO(rrn)",
+        "SAVEDS(saved)",
+        "SAVEIND(1)",
+        "SLN(1)",
+    ] {
+        let u = check(
+            "test.rpgle",
+            &format!("**free\ndcl-f stock template {keyword};"),
+            &resolve,
+            &Catalog::default(),
+            &Options::default(),
+        );
+        assert!(
+            u.findings.iter().any(|x| x.rule == "template-file-keyword"
+                && x.message.contains(keyword.split('(').next().unwrap())),
+            "{keyword}"
+        );
+    }
+}

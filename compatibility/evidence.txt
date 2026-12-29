@@ -231,3 +231,7 @@ run language::procptr definition PROCPTR
 run language::exception operation ON-EXCP
 run language::defaults directive /SET /RESTORE
 run language::temporal_cards definition DATFMT TIMFMT
+run language::messages operation SND-MSG
+run language::dumps operation DUMP
+run language::legacy_dump legacy DUMP
+check language::template_keywords file DEVID EXTIND INDDS INFSR OFLIND PLIST PRTCTL RECNO SAVEDS SAVEIND SLN

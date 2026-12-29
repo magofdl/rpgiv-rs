@@ -149,6 +149,7 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                 {
                     format!("{op} {}", col(36, 80))
                 }
+                "DUMP" | "DUMP(A)" if a.is_empty() && col(36, 80).is_empty() => op.clone(),
                 "OCCUR"
                     if !b.is_empty()
                         && (!a.is_empty() || !r.is_empty())

@@ -479,11 +479,16 @@ impl Draft {
             && !self.header
             && self.files.is_empty()
             && self.code.is_empty()
-            && col(7, 18).is_empty()
+            && col(7, 14).is_empty()
+            && matches!(col(15, 15), "" | "1")
+            && col(16, 18).is_empty()
             && col(20, 74).is_empty()
             && matches!(col(19, 19), "" | "Y" | "M" | "D")
         {
             self.header = true;
+            if col(15, 15) == "1" {
+                self.files.push((line, "ctl-opt debug(*yes);".into()));
+            }
             self.date_order = col(19, 19).into();
             if !col(19, 19).is_empty() {
                 self.files.push((
@@ -1251,6 +1256,7 @@ impl Draft {
             "ENDSR" if name(a) && b.is_empty() && r.is_empty() => format!("r3 tag {a}; endsr;"),
             "CLEAR" if a.is_empty() && b.is_empty() && name(r) => format!("clear {r};"),
             "UPDAT" if a.is_empty() && name(b) && r.is_empty() => format!("update {b};"),
+            "DUMP" if a.is_empty() && b.is_empty() && r.is_empty() => "dump;".into(),
             "DSPLY" if operand(a) && b.is_empty() && r.is_empty() => format!("dsply {a};"),
             "EXSR" if a.is_empty() && name(b) && r.is_empty() => format!("exsr {b};"),
             "BEGSR" if name(a) && b.is_empty() && r.is_empty() => format!("begsr {a};"),

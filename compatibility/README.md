@@ -306,3 +306,20 @@ on D fields and TIMFMT on T fields. Assign %DATE() and %TIME() using
 the scenario date and TIME context. These scalar fields carry formatted
 text images. Native calendar arithmetic, custom separators and arbitrary
 temporal conversions are outside this subset.
+
+## Local messages, snapshots and file diagnostics
+
+SND-MSG with plain character text records an ordered message effect.
+The default and *INFO continue execution. *ESCAPE raises CPF9898, which
+ON-EXCP can catch alongside the two RNX IDs above. No host job log,
+message file, queue, routing or substitution service is used.
+
+DUMP records only the fields selected in the fixture's observe list at
+that statement. DEBUG(*YES) enables ordinary ILE dumps. DUMP(A) forces
+one even with DEBUG(*NO). RPG/400 DUMP requires 1 in H column 15.
+Snapshots participate in diff and consume the run's work and storage
+budgets. They do not create a spool file or include a host memory image.
+
+The template keyword tests check forbidden file options on TEMPLATE
+declarations. They provide static evidence only. They do not establish
+workstation, printer or device behavior.

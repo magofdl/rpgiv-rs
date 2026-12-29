@@ -33,6 +33,11 @@ pub enum Effect {
         file: String,
         row: Row,
     },
+    Message {
+        escape: bool,
+        text: String,
+    },
+    Dump(Row),
     Display(String),
     Input {
         format: String,

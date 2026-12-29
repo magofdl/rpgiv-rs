@@ -366,6 +366,7 @@ impl Program {
                 Declare(_, _, Some(e))
                 | Like(_, _, Some(e))
                 | Set(_, e)
+                | Message(_, e)
                 | Display(e)
                 | ForEach(_, e, _)
                 | Selector(_, e)

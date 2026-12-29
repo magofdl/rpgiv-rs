@@ -761,7 +761,7 @@ impl Tokens {
                     .strip_prefix(char::from(39))
                     .ok_or("expected message literal")?
                     .to_ascii_uppercase();
-                if !matches!(id.as_str(), "RNX0100" | "RNX0112") || ids.contains(&id) {
+                if !matches!(id.as_str(), "RNX0100" | "RNX0112" | "CPF9898") || ids.contains(&id) {
                     return Err("unsupported or duplicate exception ID".into());
                 }
                 ids.push(id);
@@ -952,6 +952,19 @@ impl Tokens {
             Op::Correspond(dest, self.field_name()?)
         } else if self.eat("SORTA") {
             Op::Sort(self.field_name()?)
+        } else if self.eat("SND-MSG") {
+            let escape = self.eat("*ESCAPE");
+            if !escape {
+                self.eat("*INFO");
+            }
+            Op::Message(escape, self.expr(0)?)
+        } else if self.eat("DUMP") {
+            let forced = self.eat("(");
+            if forced {
+                self.need("A")?;
+                self.need(")")?
+            }
+            Op::Dump(forced)
         } else if self.eat("DSPLY") {
             Op::Display(self.expr(0)?)
         } else {
@@ -1040,6 +1053,7 @@ fn lex(line: &str) -> Res<Vec<String>> {
                                 | "DCL-PI"
                                 | "RETURN"
                                 | "DSPLY"
+                                | "SND-MSG"
                                 | "IF"
                                 | "ELSEIF"
                                 | "WHEN"
@@ -1076,6 +1090,7 @@ fn lex(line: &str) -> Res<Vec<String>> {
                     || s.eq_ignore_ascii_case("dcl")
                     || s.eq_ignore_ascii_case("end")
                     || s.eq_ignore_ascii_case("on")
+                    || s.eq_ignore_ascii_case("snd")
                     || s.eq_ignore_ascii_case("assert")
                     || s.eq_ignore_ascii_case("for")
                     || s.eq_ignore_ascii_case("when")
@@ -1154,6 +1169,7 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
     let mut exports = std::collections::BTreeSet::new();
     let mut edit = scalar::EditOptions::default();
     let mut warn_assert = None;
+    let mut debug = None;
     let mut entry = None;
     let mut selections = Vec::new();
     let mut chains: Vec<usize> = vec![];
@@ -1450,7 +1466,7 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                         return Err("late CTL-OPT".into());
                     }
                     tokens
-                        .control(&mut entry, &mut warn_assert, &mut edit)
+                        .control(&mut entry, &mut warn_assert, &mut debug, &mut edit)
                         .map_err(|e| format!("line {line}: {e}"))?;
                     continue;
                 }
@@ -1507,6 +1523,9 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                     .statement(tokens)
                     .map_err(|e| format!("line {line}: {e}"))?
                 {
+                    if let Op::Dump(enabled) = &mut op {
+                        *enabled |= debug.unwrap_or(false)
+                    }
                     if let Op::Assert { warn, .. } = &mut op {
                         *warn &= warn_assert.unwrap_or(false)
                     }
@@ -2135,6 +2154,7 @@ impl Tokens {
         &mut self,
         entry: &mut Option<Option<String>>,
         warn_assert: &mut Option<bool>,
+        debug: &mut Option<bool>,
         edit: &mut scalar::EditOptions,
     ) -> Res<()> {
         if self.0.is_empty() {
@@ -2178,7 +2198,16 @@ impl Tokens {
                     self.need(")")?
                 }
                 "NOMAIN" if entry.is_none() => *entry = Some(None),
-                "OPTION" | "DEBUG" => {
+                "DEBUG" if debug.is_none() => {
+                    self.need("(")?;
+                    *debug = Some(match self.get()?.as_str() {
+                        "*YES" => true,
+                        "*NO" => false,
+                        _ => return Err("expected DEBUG(*YES) or DEBUG(*NO)".into()),
+                    });
+                    self.need(")")?
+                }
+                "OPTION" => {
                     self.need("(")?;
                     loop {
                         if !matches!(

@@ -114,6 +114,8 @@ pub enum Op {
     SetClock(String),
     LayoutOnlyIo(String),
     Correspond(String, String),
+    Message(bool, Expr),
+    Dump(bool),
     Display(Expr),
     Like(String, String, Option<Expr>),
     For(String, Expr, Expr, Expr, bool, usize),
@@ -1252,6 +1254,32 @@ impl Machine<'_> {
                 };
                 self.assign(k, v)?
             }
+            Message(escape, e) => {
+                let Value::Text(text) = self.eval(e)? else {
+                    return Err("SND-MSG requires text".into());
+                };
+                self.charge(text.len() + 64)?;
+                self.report.effects.push(Effect::Message {
+                    escape: *escape,
+                    text,
+                });
+                if *escape {
+                    return Err("CPF9898 escape message".into());
+                }
+            }
+            Dump(enabled) => {
+                if *enabled {
+                    let mut fields = Row::new();
+                    self.charge(64)?;
+                    for key in &self.fixture.observe {
+                        self.tick()?;
+                        let value = self.field(&key.to_uppercase())?.1.render();
+                        self.charge(key.len() + value.len() + 64)?;
+                        fields.insert(key.clone(), value);
+                    }
+                    self.report.effects.push(Effect::Dump(fields));
+                }
+            }
             Display(e) => {
                 let s = self.eval(e)?.render();
                 self.charge(s.len())?;
@@ -1548,6 +1576,7 @@ impl Program {
                 error,
                 "no updatable record"
                     | "division by zero"
+                    | "CPF9898 escape message"
                     | "occurrence out of bounds"
                     | "unsigned overflow"
                     | "decimal overflow"
@@ -1566,6 +1595,7 @@ impl Program {
             Op::Monitor(handler) if pc < handler - 1 => {
                 if let Op::OnException(ids, next) = &self.body[handler - 1].op {
                     let id = match error {
+                        "CPF9898 escape message" => "CPF9898",
                         functions::SUBSTRING_BOUNDS => "RNX0100",
                         functions::INVALID_DATE => "RNX0112",
                         _ => "",
