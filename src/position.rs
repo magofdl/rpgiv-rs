@@ -2,6 +2,7 @@
 use super::*;
 #[derive(Default)]
 pub(super) struct Views {
+    pub(super) occurrences: Map<String, (usize, Vec<Value>)>,
     pub(super) owner: Map<String, usize>,
     pub(super) incomplete: std::collections::BTreeSet<String>,
     // External layouts are sequential. Mirror a shared field into each backing
@@ -127,6 +128,39 @@ impl Machine<'_> {
                 self.views.incomplete.insert(key.clone());
             }
         }
+        Ok(())
+    }
+}
+
+impl Machine<'_> {
+    pub(super) fn create_occurrences(&mut self, k: &str, count: usize) -> Res<()> {
+        let image = self.field(k)?.1.clone();
+        let width = image.bytes()?.len();
+        self.charge((width + std::mem::size_of::<Value>()) * count)?;
+        self.remaining = self.remaining.checked_sub(count).ok_or("step limit")?;
+        self.views
+            .occurrences
+            .insert(k.into(), (1, vec![image; count]));
+        Ok(())
+    }
+    pub(super) fn select_occurrence(&mut self, k: &str, index: usize) -> Res<()> {
+        let (current, images) = self
+            .views
+            .occurrences
+            .get(k)
+            .ok_or("expected multiple occurrence DS")?;
+        if index == *current {
+            return Ok(());
+        }
+        let next = images
+            .get(index - 1)
+            .ok_or("occurrence out of bounds")?
+            .clone();
+        let previous = self.field(k)?.1.clone();
+        self.write_view(k, next)?;
+        let (current, images) = self.views.occurrences.get_mut(k).unwrap();
+        images[*current - 1] = previous;
+        *current = index;
         Ok(())
     }
 }

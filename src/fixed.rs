@@ -64,6 +64,15 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
             }
         }
         "I" | "O" => Err("fixed I/O cycle specifications unsupported".into()),
+        "D" if col(22, 23).is_empty()
+            && col(24, 25).eq_ignore_ascii_case("S")
+            && col(26, 39).is_empty()
+            && col(40, 40) == "*"
+            && col(41, 43).is_empty()
+            && col(44, 80).eq_ignore_ascii_case("PROCPTR") =>
+        {
+            Ok(format!("dcl-s {} pointer(*proc);", col(7, 21)))
+        }
         "D" if col(24, 25).eq_ignore_ascii_case("DS")
             && col(22, 23).is_empty()
             && col(26, 43).is_empty()
@@ -122,6 +131,20 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                     if a.is_empty() =>
                 {
                     format!("{op} {}", col(36, 80))
+                }
+                "OCCUR"
+                    if !b.is_empty()
+                        && (!a.is_empty() || !r.is_empty())
+                        && col(64, 80).is_empty() =>
+                {
+                    let mut stmts = vec![];
+                    if !a.is_empty() {
+                        stmts.push(format!("%occur({b})={a}"))
+                    }
+                    if !r.is_empty() {
+                        stmts.push(format!("{r}=%occur({b})"))
+                    }
+                    stmts.join("; ")
                 }
                 "ALLOC"
                     if a.is_empty() && !b.is_empty() && !r.is_empty() && col(64, 80).is_empty() =>

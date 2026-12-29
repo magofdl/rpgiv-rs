@@ -212,3 +212,61 @@ fn invalid_views_and_tables() {
             .contains("alternate table")
     );
 }
+
+#[test]
+fn occurrences() {
+    let src = "dcl-ds rec len(3) occurs(2); tag char(3) pos(1); end-ds; tag='one'; %occur(rec)=2; tag='two'; monitor; %occur(rec)=3; on-error; dsply %occur(rec); endmon; dsply tag; %occur(rec)=1; dsply tag; dsply %elem(rec);";
+    assert_eq!(run(src).output(), ["2", "two", "one", "2"]);
+    assert!(parse("**free\ndcl-ds r len(3) occurs(0); t char(3) pos(1); end-ds;").is_err());
+}
+#[test]
+fn fixed_occurrence() {
+    let src = format!(
+        "      /free\n       dcl-ds rec len(3) occurs(2); tag char(3) pos(1); end-ds;\n       dcl-s n int(10); tag='one';\n      /end-free\n     C     {:14}{:10}{:14}N\n      /free\n       dsply n; tag='two'; %occur(rec)=1; dsply tag;\n      /end-free",
+        "2", "OCCUR", "REC"
+    );
+    let r = parse(&src).unwrap().run(&Fixture::default());
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["2", "one"]);
+}
+#[test]
+fn old_occurrence() {
+    let src = format!(
+        "     I{:12}DS{:23}{:4}{:4}\n     I{:37}{:4}{:4} TAG\n     C           {:10}OCUR {:10}{:6}  30\n     C           {:10}DSPLY",
+        "REC", "", 2, 3, "", 1, 3, "2", "REC", "N", "N"
+    );
+    let r = parse_rpg3(&src).unwrap().run(&Fixture::default());
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["2"]);
+}
+
+#[test]
+fn exception() {
+    for (src, result) in [
+        ("dsply %subst('a':2:1);", "bounds"),
+        ("dsply (1/0);", "other"),
+        ("dsply 'normal';", "normal"),
+    ] {
+        let p=parse(&format!("**free\nmonitor; {src} on-excp 'RNX0100'; dsply 'bounds'; on-error; dsply 'other'; endmon;")).unwrap();
+        let mut c = p.coverage();
+        let r = c.run(&Fixture::default());
+        assert_eq!(r.error, None);
+        assert_eq!(r.output(), [result]);
+        assert_eq!(
+            c.report().branches[0].true_hits,
+            u64::from(result != "normal")
+        );
+    }
+    let p = parse("**free\nmonitor; dsply (1/0); on-excp 'RNX0112'; dsply 'bad'; endmon;").unwrap();
+    assert!(p.run(&Fixture::default()).error.is_some());
+}
+#[test]
+fn procptr() {
+    let src = format!(
+        "     D{:17}S{:15}*   PROCPTR\n      /free\n       dcl-pr via int(10) extproc(p); end-pr; p=%paddr(num); dsply via();\n       dcl-proc num export; dcl-pi *n int(10); end-pi; return 7; end-proc;\n      /end-free",
+        "P", ""
+    );
+    let r = parse(&src).unwrap().run(&Fixture::default());
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["7"]);
+}

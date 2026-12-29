@@ -753,12 +753,39 @@ impl Tokens {
             }
         } else if self.eat("MONITOR") {
             Op::Monitor(0)
+        } else if self.eat("ON-EXCP") {
+            let mut ids = vec![];
+            loop {
+                let raw = self.get()?;
+                let id = raw
+                    .strip_prefix(char::from(39))
+                    .ok_or("expected message literal")?
+                    .to_ascii_uppercase();
+                if !matches!(id.as_str(), "RNX0100" | "RNX0112") || ids.contains(&id) {
+                    return Err("unsupported or duplicate exception ID".into());
+                }
+                ids.push(id);
+                if !self.eat(":") {
+                    break;
+                }
+            }
+            Op::OnException(ids, 0)
         } else if self.eat("ON-ERROR") {
             Op::OnError(0)
         } else if self.eat("ENDMON") {
             Op::EndMon
         } else if self.eat("ITER") {
             Op::Iter(0)
+        } else if self.peek() == "%OCCUR"
+            || self.peek() == "EVAL" && self.0.get(1).is_some_and(|s| s == "%OCCUR")
+        {
+            self.eat("EVAL");
+            self.need("%OCCUR")?;
+            self.need("(")?;
+            let key = self.name()?;
+            self.need(")")?;
+            self.need("=")?;
+            Op::ChooseOccurrence(key, self.expr(0)?)
         } else if self.eat("%SUBST") {
             self.need("(")?;
             let key = self.field_name()?;
@@ -1489,7 +1516,11 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                             op: Op::Entry(entry.take().unwrap()),
                         })
                     }
-                    let binding = if let Some(key) = area {
+                    let binding = if let Op::Positioned(k, ..) = &op {
+                        decl.occurrences
+                            .take()
+                            .map(|n| Op::Occurrences(k.clone(), n))
+                    } else if let Some(key) = area {
                         let Op::Declare(
                             name,
                             Kind::Char(_) | Kind::Packed(..) | Kind::Decimal(..),
@@ -1655,15 +1686,17 @@ pub(super) fn link(
                 };
             }
             Monitor(..) | If(..) | While(..) | Until(..) | For(..) | ForEach(..) => stack.push(i),
-            OnError(_) | EndMon | Else(_) | EndIf | EndDo(_) | EndFor(_) | End(_) => {
+            OnException(..) | OnError(_) | EndMon | Else(_) | EndIf | EndDo(_) | EndFor(_)
+            | End(_) => {
                 let start = stack.pop().ok_or_else(bad)?;
                 let (before, after) = body.split_at_mut(i);
                 match (&mut before[start].op, &mut after[0].op) {
-                    (Monitor(t), OnError(_)) => {
+                    (Monitor(t), OnError(_) | OnException(..))
+                    | (OnException(_, t), OnError(_)) => {
                         *t = i + 1;
                         stack.push(i)
                     }
-                    (OnError(t), EndMon) => *t = i + 1,
+                    (OnError(t) | OnException(_, t), EndMon) => *t = i + 1,
                     (If(_, target), Else(_)) => {
                         *target = i + 1;
                         stack.push(i)
@@ -1766,6 +1799,7 @@ enum Declaration {
 #[derive(Default)]
 struct Declarations {
     next_overlay: Map<String, usize>,
+    occurrences: Option<usize>,
     block: Option<Declaration>,
     templates: Layouts,
     external: std::collections::BTreeSet<String>,
@@ -1945,6 +1979,15 @@ impl Declarations {
                     t.need("(")?;
                     let len = t.size()? as usize;
                     t.need(")")?;
+                    if t.eat("OCCURS") {
+                        t.need("(")?;
+                        let count = t.size()? as usize;
+                        t.need(")")?;
+                        if !(1..=65535).contains(&count) {
+                            return Err("invalid OCCURS".into());
+                        }
+                        self.occurrences = Some(count);
+                    }
                     self.next_overlay.clear();
                     self.block = Some(Positioned(name, len, vec![]));
                     None

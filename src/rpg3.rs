@@ -49,6 +49,7 @@ struct Call {
     guard: String,
 }
 struct Structure {
+    occurs: Option<usize>,
     name: String,
     line: usize,
     len: Option<usize>,
@@ -241,7 +242,7 @@ impl Draft {
     fn finish_structure(&mut self) -> Res<()> {
         if let Some(st) = self.structure.take() {
             let len = st.len.unwrap_or(st.end);
-            if len > 0 && st.fields.is_empty() {
+            if len > 0 && st.fields.is_empty() && st.occurs.is_none() {
                 self.fields
                     .push((st.line, format!("dcl-s {} char({len});", st.name)));
                 return Ok(());
@@ -249,8 +250,16 @@ impl Draft {
             if len == 0 || st.end > len || st.fields.is_empty() {
                 return Err("invalid positional structure".into());
             }
-            self.fields
-                .push((st.line, format!("dcl-ds {} len({len});", st.name)));
+            self.fields.push((
+                st.line,
+                format!(
+                    "dcl-ds {} len({len}){};",
+                    st.name,
+                    st.occurs
+                        .map(|n| format!(" occurs({n})"))
+                        .unwrap_or_default()
+                ),
+            ));
             self.fields.extend(st.fields);
             self.fields.push((st.line, "end-ds;".into()));
         }
@@ -430,7 +439,7 @@ impl Draft {
             && (col(7, 14).is_empty() || name(col(7, 14)))
             && col(15, 18).is_empty()
             && col(19, 20) == "DS"
-            && col(21, 47).is_empty()
+            && col(21, 43).is_empty()
             && col(52, 74).is_empty()
         {
             let len = if col(48, 51).is_empty() {
@@ -447,7 +456,17 @@ impl Draft {
             } else {
                 col(7, 14).to_owned()
             };
+            let occurs = if col(44, 47).is_empty() {
+                None
+            } else {
+                Some(
+                    col(44, 47)
+                        .parse::<usize>()
+                        .map_err(|_| "invalid DS occurrences")?,
+                )
+            };
             self.structure = Some(Structure {
+                occurs,
                 name: id,
                 len,
                 line,
@@ -794,6 +813,7 @@ impl Draft {
                     | "SQRT"
                     | "MVR"
                     | "XFOOT"
+                    | "OCUR"
                     | "TIME"
                     | "MOVE"
                     | "MOVEL"
@@ -1183,6 +1203,21 @@ impl Draft {
             }
             "Z-SUB" if a.is_empty() && operand(b) && name(r) => format!("{r} = 0 - {b};"),
             "SORTA" if a.is_empty() && b.is_empty() && name(r) => format!("sorta {r};"),
+            "OCUR"
+                if name(b)
+                    && (a.is_empty() || operand(a))
+                    && (r.is_empty() || name(r))
+                    && (!a.is_empty() || !r.is_empty()) =>
+            {
+                let mut s = String::new();
+                if !a.is_empty() {
+                    s += &format!("%occur({b})={a};")
+                }
+                if !r.is_empty() {
+                    s += &format!("{r}=%occur({b});")
+                }
+                s
+            }
             "XFOOT" if a.is_empty() && name(b) && name(r) => format!("{r} = %xfoot({b});"),
             "CHECK" | "CHEKR" | "SCAN" if operand(a) && operand(b) && name(r) => {
                 let f = if op == "CHEKR" { "CHECKR" } else { op };

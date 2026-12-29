@@ -278,3 +278,20 @@ CC03
 These examples do not establish support for full IBM i collating sequences,
 CCSID conversion, activation groups, native pointer interoperation or
 arbitrary externally loaded table formats.
+
+## Selecting record occurrences and handling exceptions
+
+Declare a global positional structure with `dcl-ds rec len(3) occurs(2);`
+and define subfields with POS. Each occurrence has a separate image.
+`%occur(rec) = 2;` switches images, `%occur(rec)` reads the current index
+and `%elem(rec)` returns the count. The initial index is 1. An invalid
+index leaves all images intact. Fixed OCCUR and RPG/400 OCUR accept a
+numeric selector or a result field. RPG/400 I cards specify the count in
+columns 44 through 47. The runtime storage and step budgets apply to
+initialization. External, qualified and local DS occurrences are unsupported.
+
+Fixed standalone D cards accept a pointer type with PROCPTR. A MONITOR
+block can have one ON-EXCP clause for literal RNX0100 or RNX0112 message
+IDs, followed by an optional ON-ERROR fallback. Other IDs, patterns and
+message queues are unsupported. Branch coverage records whether the
+monitor caught an error, regardless of which clause handled it.

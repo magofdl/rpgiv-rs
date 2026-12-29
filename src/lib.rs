@@ -106,6 +106,8 @@ pub enum Op {
     Declare(String, Kind, Option<Expr>),
     Constant(String, Kind, Value),
     ResultField(String, Kind),
+    Occurrences(String, usize),
+    ChooseOccurrence(String, Expr),
     Positioned(String, usize, Vec<(String, Kind, usize)>),
     Set(String, Expr),
     BindData(String, String),
@@ -182,6 +184,7 @@ pub enum Op {
     RightAdjust(String, Expr),
     Leave(usize),
     Monitor(usize),
+    OnException(Vec<String>, usize),
     OnError(usize),
     EndMon,
 }
@@ -803,6 +806,9 @@ impl Machine<'_> {
             }
             Expr::Size(k) => decimal(&self.size(k)?.to_string()),
             Expr::Elem(k) => {
+                if let Some((_, images)) = self.views.occurrences.get(k) {
+                    return decimal(&images.len().to_string());
+                }
                 let mut n = 0;
                 while n < 65535 && self.field(&format!("{k}({})", n + 1)).is_ok() {
                     self.tick()?;
@@ -996,6 +1002,12 @@ impl Machine<'_> {
             Branch(_, target) => return Ok(*target),
             Label(_) => (),
             Legacy(op, args) => self.legacy(op, args)?,
+            Occurrences(k, count) => self.create_occurrences(k, *count)?,
+            ChooseOccurrence(k, e) => {
+                let value = self.eval(e)?;
+                let idx = functions::positive(value).map_err(|_| "occurrence out of bounds")?;
+                self.select_occurrence(k, idx)?
+            }
             Positioned(name, len, fields) => self.positioned(name, *len, fields, None)?,
             Declare(k, Kind::Record(layout), None) => {
                 self.declare_record(k, &Kind::Record(self.layout_name(layout)), 0)?
@@ -1120,6 +1132,13 @@ impl Machine<'_> {
                 }
             }
             Leave(to) => return Ok(*to),
+            OnException(_, to) => {
+                self.hit(pc, false);
+                if let Op::OnError(end) = p.body[*to - 1].op {
+                    return Ok(end);
+                }
+                return Ok(*to);
+            }
             OnError(to) => {
                 self.hit(pc, false);
                 return Ok(*to);
@@ -1522,13 +1541,15 @@ impl Machine<'_> {
     }
 }
 impl Program {
-    fn handler(&self, pc: usize, error: &str) -> Option<usize> {
+    fn handler(&self, pc: usize, error: &str) -> Option<(usize, usize)> {
         if !error.starts_with("00461 assertion failed")
             && !error.starts_with("permission denied ")
             && !matches!(
                 error,
                 "no updatable record"
                     | "division by zero"
+                    | "occurrence out of bounds"
+                    | "unsigned overflow"
                     | "decimal overflow"
                     | functions::INVALID_DATE
                     | functions::SUBSTRING_BOUNDS
@@ -1542,7 +1563,20 @@ impl Program {
             return None;
         }
         self.body[..pc].iter().rev().find_map(|s| match s.op {
-            Op::Monitor(handler) if pc < handler - 1 => Some(handler),
+            Op::Monitor(handler) if pc < handler - 1 => {
+                if let Op::OnException(ids, next) = &self.body[handler - 1].op {
+                    let id = match error {
+                        functions::SUBSTRING_BOUNDS => "RNX0100",
+                        functions::INVALID_DATE => "RNX0112",
+                        _ => "",
+                    };
+                    if !ids.iter().any(|s| s == id) {
+                        return matches!(self.body[next - 1].op, Op::OnError(_))
+                            .then_some((*next, handler - 1));
+                    }
+                }
+                Some((handler, handler - 1))
+            }
             _ => None,
         })
     }

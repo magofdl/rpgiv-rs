@@ -8,7 +8,7 @@ pub(super) fn arity(k: &str) -> Option<std::ops::RangeInclusive<usize>> {
         "%TLOOKUP" | "%TLOOKUPGE" | "%TLOOKUPGT" | "%TLOOKUPLE" | "%TLOOKUPLT" | "%TLOOKUPNE" => {
             2..=3
         }
-        "%ALLOC" => 1..=1,
+        "%OCCUR" | "%ALLOC" => 1..=1,
         "%REALLOC" => 2..=2,
         "%STR" => 1..=2,
         "%OMITTED" | "%PARMNUM" | "%PASSED" | "%HIVAL" | "%LOVAL" | "%OPEN" | "%ABS" | "%INT"
@@ -142,6 +142,18 @@ impl Machine<'_> {
         Ok(out)
     }
     pub(super) fn builtin_scalar(&mut self, k: &str, args: &[Expr]) -> Res<Value> {
+        if k == "%OCCUR" {
+            let Expr::Var(key) = &args[0] else {
+                return Err("expected multiple occurrence DS".into());
+            };
+            return Ok(integer(
+                self.views
+                    .occurrences
+                    .get(key)
+                    .ok_or("expected multiple occurrence DS")?
+                    .0,
+            ));
+        }
         if matches!(k, "%ALLOC" | "%REALLOC" | "%STR") {
             return self.heap_builtin(k, args);
         }

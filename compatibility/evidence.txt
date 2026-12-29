@@ -223,3 +223,9 @@ run language::nesting control COPYNEST
 run language::unsigned definition UNS
 run language::legacy_lookup legacy LOKUP
 run language::branch operation CAB
+run language::occurrences definition OCCURS
+run language::occurrences function %OCCUR
+run language::fixed_occurrence operation OCCUR
+run language::old_occurrence legacy OCUR
+run language::procptr definition PROCPTR
+run language::exception operation ON-EXCP
