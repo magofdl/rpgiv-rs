@@ -1475,3 +1475,49 @@ fn signed_length() {
         );
     }
 }
+
+#[test]
+fn binary_cells() {
+    let r = run(
+        "dcl-ds buf len(18); small bindec(4:2) pos(1); large bindec(5) pos(3); single float(4) pos(7); wide float(8) pos(11); end-ds; small=-1.23; large=40000; single=1.5; wide=-2; dsply buf; dsply small; dsply large; dsply single; dsply wide; dsply %size(small); dsply %size(large); dsply %len(small); dsply %decpos(small);",
+    );
+    assert_eq!(
+        r.output(),
+        [
+            "hex:FF8500009C403FC00000C000000000000000",
+            "-1.23",
+            "40000",
+            "1.5",
+            "-2",
+            "2",
+            "4",
+            "4",
+            "2"
+        ]
+    );
+    let r = run("dcl-s a float(4); dcl-s b float(8); a=16777217; b=16777217; dsply a; dsply b;");
+    assert_eq!(r.output(), ["16777216", "16777217"]);
+    for ty in ["bindec(10)", "bindec(3:4)", "float(2)", "float(4:0)"] {
+        assert!(parse(&format!("**free\ndcl-s k {ty};")).is_err())
+    }
+    for stmt in [
+        "dcl-s n bindec(4:2); n=100;",
+        "dcl-ds d len(4); n float(4) pos(1); end-ds; d=*allx'7f800000';",
+    ] {
+        let r = parse(&format!("**free\n{stmt}"))
+            .unwrap()
+            .run(&Fixture::default());
+        assert!(r.error.is_some())
+    }
+}
+#[test]
+fn packeven() {
+    let cards=[print_card(&[(6,"DREC"),(24,"DS")]),print_card(&[(6,"DAMT"),(32,"1"),(39,"4P 2"),(44,"PACKEVEN")]),print_card(&[(6,"DOTHER"),(32,"5"),(39,"8P 0")]),"      /free\n       amt=-1234.56; other=1234567; dsply %len(amt); dsply %len(other); dsply rec;\n      /end-free".into()];
+    let src = cards.join("\n");
+    let r = parse(&src).unwrap().run(&Fixture::default());
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["6", "7", "hex:0123456D1234567F"]);
+    for bad in ["4S 2", "1P 2", "4A 2"] {
+        assert!(parse(&src.replace("4P 2", bad)).is_err())
+    }
+}

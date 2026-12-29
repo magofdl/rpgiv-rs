@@ -502,3 +502,14 @@ A nonzero return stops parsing. Plain ASCII tags and empty elements are
 supported to depth 64. Unsupported content and malformed documents raise
 local errors. There is no DTD, entity, attribute, namespace, external I/O,
 CCSID conversion or native XML exception handler.
+
+## Additional binary fields
+
+BINDEC(p:s) stores a signed, scaled big-endian integer in two bytes up
+to precision four and four bytes up to precision nine. FLOAT(4) and
+FLOAT(8) round at assignment and store finite IEEE values in big-endian
+order. Arithmetic between assignments remains rational. Negative zero
+normalizes to zero. Special floating values are rejected. Contiguous
+fixed D subfields with explicit From and To positions can use PACKEVEN
+for a packed precision of twice the byte width minus two. Unsupported
+subfield options are rejected.

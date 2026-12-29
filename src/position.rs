@@ -32,7 +32,15 @@ impl Machine<'_> {
             if *start == 0 || start - 1 + w > len {
                 return Err("field exceeds positional layout".into());
             }
-            if matches!(ty, Kind::Decimal(..) | Kind::Packed(..) | Kind::Unsigned(_)) {
+            if matches!(
+                ty,
+                Kind::Int20
+                    | Kind::Float(_)
+                    | Kind::BinaryDecimal(..)
+                    | Kind::Decimal(..)
+                    | Kind::Packed(..)
+                    | Kind::Unsigned(_)
+            ) {
                 bytes[start - 1..start - 1 + w].copy_from_slice(&layout::encode(ty, &ty.init())?);
             }
             // A legacy external DS can also bind an existing display field.

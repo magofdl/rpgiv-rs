@@ -120,7 +120,11 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                     };
                     return Ok(format!("dcl-s {name} {name_type}{format};"));
                 }
-                "I" if len == "10" && matches!(d, "" | "0") => "int(10)".into(),
+                "I" if matches!(len, "3" | "10" | "20") && matches!(d, "" | "0") => {
+                    format!("int({len})")
+                }
+                "F" if d.is_empty() => format!("float({len})"),
+                "B" => format!("bindec({len}:{})", if d.is_empty() { "0" } else { d }),
                 "" if len.is_empty()
                     && d.is_empty()
                     && col(44, 80).to_ascii_uppercase().starts_with("LIKE(") =>
@@ -641,4 +645,98 @@ pub(super) fn comparison(card: &str) -> Option<(&'static str, &'static str)> {
         }
     }
     None
+}
+
+/// A sequence of explicit From/To subfields determines the DS extent.
+/// Leave name-only structures and implicit-position layouts to normalize.
+pub(super) fn from_to<'a>(
+    header: &str,
+    lines: &mut std::iter::Peekable<impl Iterator<Item = (usize, &'a str)>>,
+) -> Res<Option<String>> {
+    if !header.is_ascii()
+        || !header
+            .get(23..25)
+            .is_some_and(|d| d.eq_ignore_ascii_case("DS"))
+        || !header[21..23].trim().is_empty()
+        || !header[25..].trim().is_empty()
+    {
+        return Ok(None);
+    }
+    let mut fields = String::new();
+    let mut extent = 0;
+    while let Some(&(i, raw)) = lines.peek() {
+        if !raw.is_ascii()
+            || !raw.get(5..6).is_some_and(|d| d.eq_ignore_ascii_case("D"))
+            || !raw.get(21..25).is_some_and(|s| s.trim().is_empty())
+            || raw.get(25..32).is_none_or(|s| s.trim().is_empty())
+        {
+            break;
+        }
+        let invalid = || format!("invalid From/To subfield at line {}", i + 1);
+        if raw.contains('\t') || raw.len() > 80 {
+            return Err(invalid());
+        }
+        let padded = format!("{raw:80}");
+        let name = padded[6..21].trim();
+        let start = padded[25..32]
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| invalid())?;
+        let end = padded[32..39]
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| invalid())?;
+        let d = padded[40..42].trim();
+        let extra = padded[42..].trim().to_ascii_uppercase();
+        if start == 0
+            || end < start
+            || end > 65535
+            || name.is_empty()
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_#@$".contains(&c))
+        {
+            return Err(invalid());
+        }
+        let n = end - start + 1;
+        let scale = if d.is_empty() {
+            0
+        } else {
+            d.parse::<usize>().map_err(|_| invalid())?
+        };
+        let ty = match (padded.as_bytes()[39].to_ascii_uppercase(), extra.as_str()) {
+            (b'A' | b' ', "") if d.is_empty() => format!("char({n})"),
+            (b'P', "" | "PACKEVEN") => {
+                let digits = 2 * n - 1 - usize::from(!extra.is_empty());
+                if !(1..=63).contains(&digits) || scale > digits {
+                    return Err(invalid());
+                }
+                format!("packed({digits}:{scale})")
+            }
+            (b'S' | b' ', "") => format!("zoned({n}:{scale})"),
+            (b'B', "") if matches!(n, 2 | 4) => {
+                format!("bindec({}:{scale})", if n == 2 { 4 } else { 9 })
+            }
+            (b'F', "") if d.is_empty() => format!("float({n})"),
+            _ => return Err(invalid()),
+        };
+        extent = extent.max(end);
+        fields += &format!("{name} {ty} pos({start});");
+        if fields.len() > 65535 {
+            return Err("fixed subfield limit".into());
+        }
+        lines.next();
+    }
+    if extent == 0 {
+        return Ok(None);
+    }
+    let name = header[6..21].trim();
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_#@$".contains(&c))
+    {
+        return Err("expected named From/To DS".into());
+    }
+    Ok(Some(format!("dcl-ds {name} len({extent});{fields}end-ds;")))
 }

@@ -68,7 +68,12 @@ fn sample(ty: &Kind, i: usize) -> String {
         Kind::Decimal(w, d) | Kind::Packed(w, d) if w == d => "0".into(),
         Kind::Decimal(w, d) | Kind::Packed(w, d) if w - d == 1 => (i % 10).to_string(),
         Kind::Int3 => (i % 127 + 1).to_string(),
-        Kind::Int20 | Kind::Int | Kind::Decimal(..) | Kind::Packed(..) => (i + 1).to_string(),
+        Kind::BinaryDecimal(..)
+        | Kind::Float(_)
+        | Kind::Int20
+        | Kind::Int
+        | Kind::Decimal(..)
+        | Kind::Packed(..) => (i + 1).to_string(),
         Kind::Ind => "0".into(),
         _ => char::from(b'A' + (i % 26) as u8).to_string(),
     }

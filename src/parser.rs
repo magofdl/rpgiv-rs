@@ -194,13 +194,15 @@ impl Tokens {
         }
         self.need("(")?;
         let p = self.size()?;
-        let scale = if t != "CHAR" && self.eat(":") {
+        let scale = if t != "CHAR" && t != "FLOAT" && self.eat(":") {
             self.size()?
         } else {
             0
         };
         self.need(")")?;
         match t.as_str() {
+            "FLOAT" if matches!(p, 4 | 8) => Ok(Kind::Float(p)),
+            "BINDEC" if (1..=9).contains(&p) && scale <= p => Ok(Kind::BinaryDecimal(p, scale)),
             "PACKED" | "ZONED" if (1..=63).contains(&p) && scale <= p => Ok(if t == "PACKED" {
                 Kind::Packed(p, scale)
             } else {
@@ -1442,6 +1444,11 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                 sql = Some(String::new());
                 continue;
             } else if card.starts_with(['D', 'd'])
+                && let Some(ds) = crate::fixed::from_to(raw, &mut lines)?
+            {
+                in_ds = false;
+                fixed = ds;
+            } else if card.starts_with(['D', 'd'])
                 && raw
                     .get(23..25)
                     .is_some_and(|s| s.eq_ignore_ascii_case("PI") || s.eq_ignore_ascii_case("PR"))
@@ -2668,6 +2675,9 @@ fn lower_select(
     if stack.last().is_some_and(|s| s.arms == 0) && !matches!(first, "WHEN" | "WHEN-IS" | "WHEN-IN")
     {
         return Err(bad());
+    }
+    if first == "OTHER" && t.0.get(1).is_some_and(|v| v == "=") {
+        return Ok(false);
     }
     let key = body.len();
     let mut push = |op| body.push(Statement { line, op });

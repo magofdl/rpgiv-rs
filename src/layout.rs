@@ -73,7 +73,10 @@ impl Machine<'_> {
             (Kind::Int20, "*LOVAL") => decimal("-9223372036854775808"),
             (Kind::Int3, "*HIVAL") => decimal("127"),
             (Kind::Int3, "*LOVAL") => decimal("-128"),
-            (Kind::Decimal(p, scale) | Kind::Packed(p, scale), "*HIVAL" | "*LOVAL") => {
+            (
+                Kind::BinaryDecimal(p, scale) | Kind::Decimal(p, scale) | Kind::Packed(p, scale),
+                "*HIVAL" | "*LOVAL",
+            ) => {
                 let n = pow(*p) - BigInt::from(1);
                 Ok(Value::Num(Number::new(
                     if s == "*LOVAL" { -n } else { n },
@@ -203,6 +206,9 @@ impl Kind {
         match self {
             Self::Char(w) => Some(*w),
             Self::Unsigned(_) => self.unsigned_max().map(|n| (n.count_ones() / 8) as usize),
+            Self::Float(n @ (4 | 8)) => Some(*n as usize),
+            Self::BinaryDecimal(1..=4, _) => Some(2),
+            Self::BinaryDecimal(5..=9, _) => Some(4),
             Self::Int20 => Some(8),
             Self::Ind | Self::Int3 => Some(1),
             Self::Decimal(p, _) => Some(*p as usize),
@@ -256,6 +262,15 @@ pub(super) fn encode(ty: &Kind, value: &Value) -> Res<Vec<u8>> {
                 .map_err(|_| "expected UNS")?;
             Ok(n.to_be_bytes()[8 - ty.storage_width().ok_or("invalid UNS")?..].to_vec())
         }
+        Kind::Float(n) => float_bytes(*n, value.clone()),
+        Kind::BinaryDecimal(_, scale) => {
+            let Value::Small(n) = ty.cast(value.clone())? else {
+                return Err("expected BINDEC".into());
+            };
+            let raw = i32::try_from((n.rational() * pow(*scale)).to_integer())
+                .map_err(|_| "BINDEC overflow")?;
+            Ok(raw.to_be_bytes()[4 - ty.storage_width().ok_or("invalid BINDEC")?..].to_vec())
+        }
         Kind::Int20 => Ok(ty
             .cast(value.clone())?
             .render()
@@ -282,6 +297,16 @@ pub(super) fn decode(ty: &Kind, key: &str, b: &[u8]) -> Res<Value> {
         return Ok(Value::image(b.to_vec()));
     }
     let raw = match ty {
+        Kind::Float(n) => return float_value(*n, b),
+        Kind::BinaryDecimal(_, scale) => {
+            if Some(b.len()) != ty.storage_width() {
+                return Err("invalid BINDEC width".into());
+            }
+            return ty.cast(Value::Num(Number::new(
+                BigInt::from_signed_bytes_be(b),
+                pow(*scale),
+            )));
+        }
         Kind::Unsigned(_) => {
             if Some(b.len()) != ty.storage_width() {
                 return Err("invalid UNS width".into());
@@ -404,4 +429,55 @@ pub(super) fn decode_decimal(raw: &mut String, scale: u32) -> Res<()> {
     }
 
     Ok(())
+}
+
+pub(super) fn float_bytes(width: u32, value: Value) -> Res<Vec<u8>> {
+    use num_traits::ToPrimitive;
+    let Value::Num(n) = value.promote() else {
+        return Err("expected numeric FLOAT".into());
+    };
+    let n = n
+        .to_f64()
+        .filter(|x| x.is_finite())
+        .ok_or("FLOAT overflow")?;
+    match width {
+        4 if (n as f32).is_finite() => Ok((n as f32).to_be_bytes().to_vec()),
+        8 => Ok(n.to_be_bytes().to_vec()),
+        _ => Err("invalid FLOAT size or overflow".into()),
+    }
+}
+pub(super) fn float_value(width: u32, b: &[u8]) -> Res<Value> {
+    let value = match width {
+        4 => f32::from_be_bytes(b.try_into().map_err(|_| "invalid FLOAT(4) width")?) as f64,
+        8 => f64::from_be_bytes(b.try_into().map_err(|_| "invalid FLOAT(8) width")?),
+        _ => return Err("invalid FLOAT width".into()),
+    };
+    Ok(Value::Num(
+        Number::from_float(value).ok_or("non-finite FLOAT")?,
+    ))
+}
+
+#[cfg(test)]
+mod binary_tests {
+    use super::*;
+    use proptest::prelude::*;
+    proptest! {
+    #[test]
+    fn scaled_storage(n in -9999i32..=9999, scale in 0..=4u32, precision in prop_oneof![Just(4u32),Just(5u32),Just(9u32)]){
+    let t=Kind::BinaryDecimal(precision,scale);
+    let v=Value::Num(Number::new(n.into(),pow(scale)));
+    let raw=encode(&t,&v).unwrap();
+    prop_assert_eq!(&raw[..],&n.to_be_bytes()[if precision<=4{2}else{0}..]);
+    prop_assert_eq!(decode(&t,"N",&raw).unwrap().promote().render(),v.render());
+    }
+    #[test]
+    fn finite_binary32(bits in any::<u32>()){
+    let n=f32::from_bits(bits); let b=bits.to_be_bytes();
+    if n.is_finite(){
+    let value=float_value(4,&b).unwrap();
+    let expected=if n==0.0{[0;4]}else{b};
+    prop_assert_eq!(float_bytes(4,value).unwrap(),expected.to_vec());
+    }else{prop_assert!(float_value(4,&b).is_err())}
+    }
+    }
 }

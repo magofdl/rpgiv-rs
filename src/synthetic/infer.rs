@@ -21,6 +21,8 @@ pub(super) fn numeric(kind: &Kind) -> bool {
             | Kind::Unsigned(_)
             | Kind::Int
             | Kind::Int3
+            | Kind::BinaryDecimal(..)
+            | Kind::Float(_)
             | Kind::Int20
     )
 }

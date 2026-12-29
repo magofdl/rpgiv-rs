@@ -62,6 +62,8 @@ pub enum Kind {
     Int,
     Int3,
     Int20,
+    BinaryDecimal(u32, u32),
+    Float(u32),
     Unsigned(u32),
     Void,
     Decimal(u32, u32),
@@ -309,7 +311,8 @@ impl Kind {
     fn init(&self) -> Value {
         match self {
             Self::Record(_) | Self::Void => Value::Unit,
-            Self::Packed(p, s) => Self::Decimal(*p, *s).init(),
+            Self::Float(_) => Value::Num(Number::zero()),
+            Self::BinaryDecimal(p, s) | Self::Packed(p, s) => Self::Decimal(*p, *s).init(),
             Self::Int | Self::Int3 | Self::Int20 | Self::Unsigned(_) => Value::Small(Compact::ZERO),
             Self::Decimal(_, s) if *s <= 18 => Value::Small(Compact::from_parts(0, *s).unwrap()),
             Self::Decimal(..) => Value::Num(Number::zero()),
@@ -323,7 +326,11 @@ impl Kind {
     }
     fn cast(&self, v: Value) -> Res<Value> {
         match (self, v) {
-            (Self::Packed(p, s), v) => Self::Decimal(*p, *s).cast(v),
+            (Self::Float(bytes), v) => {
+                let bits = layout::float_bytes(*bytes, v)?;
+                layout::float_value(*bytes, &bits)
+            }
+            (Self::BinaryDecimal(p, s) | Self::Packed(p, s), v) => Self::Decimal(*p, *s).cast(v),
             (Self::Char(w), Value::Bytes(mut b)) => {
                 b.resize(*w, b' ');
                 Ok(Value::image(b))
@@ -1253,6 +1260,8 @@ impl Machine<'_> {
                         | Kind::Decimal(..)
                         | Kind::Int
                         | Kind::Int3
+                        | Kind::BinaryDecimal(..)
+                        | Kind::Float(_)
                         | Kind::Int20
                         | Kind::Unsigned(_)
                 ) {

@@ -150,6 +150,8 @@ impl Machine<'_> {
             Kind::Void | Kind::Record(_) => return Err("expected scalar".into()),
             Kind::Unsigned(_)
             | Kind::Int3
+            | Kind::BinaryDecimal(..)
+            | Kind::Float(_)
             | Kind::Int20
             | Kind::Int
             | Kind::Decimal(..)

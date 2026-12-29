@@ -429,7 +429,7 @@ impl Machine<'_> {
             && let Expr::Var(name) = &args[0]
         {
             match self.slot(name)?.0 {
-                Kind::Decimal(p, s) | Kind::Packed(p, s) => {
+                Kind::BinaryDecimal(p, s) | Kind::Decimal(p, s) | Kind::Packed(p, s) => {
                     return Ok(integer(if k == "%LEN" { p } else { s } as usize));
                 }
                 Kind::Unsigned(p) => return Ok(integer(if k == "%LEN" { p as usize } else { 0 })),
