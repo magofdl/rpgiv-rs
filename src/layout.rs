@@ -59,7 +59,9 @@ impl Machine<'_> {
             }
             (Kind::Char(w), _) if s.starts_with("*ALLX") => {
                 let bytes = s.as_bytes()[5..]
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|pair| {
                         u8::from_str_radix(
                             std::str::from_utf8(pair).map_err(|_| "invalid hex")?,

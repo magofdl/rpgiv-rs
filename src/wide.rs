@@ -66,8 +66,11 @@ impl Wide {
         };
         let s = if self.encoding == Encoding::Utf16 {
             let u: Vec<_> = text
-                .chunks_exact(2)
-                .map(|p| u16::from_be_bytes([p[0], p[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .copied()
+                .map(u16::from_be_bytes)
                 .collect();
             String::from_utf16(&u).map_err(|_| "invalid UTF-16 sequence")?
         } else {
@@ -77,9 +80,11 @@ impl Wide {
     }
 }
 fn units(b: &[u8]) -> Res<String> {
-    b.chunks_exact(2)
+    b.as_chunks::<2>()
+        .0
+        .iter()
         .map(|p| {
-            char::from_u32(u16::from_be_bytes([p[0], p[1]]) as u32)
+            char::from_u32(u16::from_be_bytes(*p) as u32)
                 .ok_or_else(|| "invalid UCS-2 surrogate".into())
         })
         .collect()

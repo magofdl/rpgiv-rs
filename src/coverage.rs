@@ -62,7 +62,11 @@ impl Coverage<'_> {
         BranchReport {
             covered,
             total: branches.len() * 2,
-            percent: (!branches.is_empty()).then(|| 50.0 * covered as f64 / branches.len() as f64),
+            percent: if branches.is_empty() {
+                None
+            } else {
+                Some(50.0 * covered as f64 / branches.len() as f64)
+            },
             branches,
         }
     }
