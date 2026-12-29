@@ -1,3 +1,6 @@
+import contextlib
+import csv
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -46,3 +49,17 @@ test another ... ok
             self.assertFalse(rows["ILE RPG", "file", "PREFIX"]["native"])
             report.apply(rows, [line], set(), {key})
             self.assertEqual(rows["ILE RPG", "file", "PREFIX"]["native"], [key])
+
+    def test_check_only_and_unmapped_rows_stay_visible(self):
+        rows = report.inventory()
+        report.apply(rows, ["check check::x operation READ", "run run::x legacy READ"],
+                     {"check::x", "run::x"}, set())
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
+            report.write(list(rows.values()), Path(d), set())
+            with (Path(d) / "without-execution.csv").open(encoding="utf8") as stream:
+                untested = list(csv.DictReader(stream))
+            self.assertEqual(len(untested), 652)
+            self.assertEqual([r["dialect"] for r in untested if r["name"] == "READ"], ["ILE RPG"])
+            text = (Path(d) / "summary.md").read_text(encoding="utf8")
+            self.assertIn("651 entries have no mapped evidence", text)
+            self.assertIn("652 entries lack an execution example", text)

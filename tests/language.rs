@@ -958,3 +958,116 @@ fn post() {
     f.feedback.clear();
     assert!(p.run(&f).error.is_some());
 }
+
+#[test]
+fn edit_word() {
+    assert_eq!(run("dcl-s n packed(4:0) inz(156); dsply %editw(n:'0    '); dsply %editw(n:'0   '); n=-42; dsply %editw(n:' 0  CR'); dsply %editw(n:' *  -');").output(),[" 0156"," 156","  42CR","**42-"]);
+    assert_eq!(
+        run("dcl-s n zoned(5:2) inz(1.25); dsply %editw(n:'   .  ');").output(),
+        ["  1.25"]
+    );
+    for edit in ["   ", "$   "] {
+        assert!(
+            parse(&format!(
+                "**free\ndcl-s n packed(4:0); dsply %editw(n:'{edit}');"
+            ))
+            .unwrap()
+            .run(&Fixture::default())
+            .error
+            .is_some()
+        );
+    }
+}
+#[test]
+fn special_literals() {
+    for (ok, bad) in [
+        ("*allu'0041'", "*allu'004'"),
+        ("*allu'00410042'", "*allu'00qz'"),
+        ("*allg'\x0eAB\x0f'", "*allg'AB'"),
+        ("*allg'\x0eABCD\x0f'", "*allg'\x0eA\x0f'"),
+    ] {
+        for (s, invalid) in [(ok, false), (bad, true)] {
+            assert_eq!(
+                diagnostic(&format!("**free\nx = {s};"), "operation-operand"),
+                invalid,
+                "{s}"
+            )
+        }
+    }
+}
+#[test]
+fn translations() {
+    for (header, valid, bad) in [
+        ("**ALTSEQ", "ALTSEQ    C181", "ALTSEQ    C18"),
+        ("**FTRANS", "ITEM      8141", "ITEM      814G"),
+        (
+            "**FTRANS\n*EQUATE   ONE,TWO",
+            "*EQUATE   8182",
+            "*EQUATE   818",
+        ),
+    ] {
+        for (card, invalid) in [(valid, false), (bad, true)] {
+            assert_eq!(
+                diagnostic(&format!("**free\n{header}\n{card}"), "directive"),
+                invalid,
+                "{card}"
+            )
+        }
+    }
+    assert!(!diagnostic(
+        "**free\n**CTDATA ARR\nALTSEQ    BAD",
+        "directive"
+    ));
+}
+#[test]
+fn output_control() {
+    for (good, bad) in [
+        ("except detail", "except a b"),
+        ("force stock", "force"),
+        ("next 'TERM' panel", "next panel"),
+    ] {
+        for (s, invalid) in [(good, false), (bad, true)] {
+            assert_eq!(
+                diagnostic(&format!("**free\n{s};"), "operation-operand"),
+                invalid,
+                "{s}"
+            )
+        }
+    }
+    for (end, invalid) in [("40", false), ("+3", true), ("", true)] {
+        let src = format!("     O{:23}{:16}{end:>6}", "", "*PLACE");
+        assert_eq!(diagnostic(&src, "structure"), invalid, "{src}");
+    }
+}
+#[test]
+fn migration_review() {
+    let text = "     FSTOCK   IP  E                    DISK\n     FPANEL   CF  E                    WORKSTN\n     C                     DEBUG\n     C                     FREE 'DEMO'\n     C                     EXCPTGROUP\n     C                     FORCESTOCK\n     C           'TERM'    NEXT PANEL\n     C                     FORCEUNKNOWN\n     C           'TERM'    NEXT STOCK\n     C*                    FREE 'OTHER'\n**\n     C                     DEBUG";
+    let r = rpgiv_rs::inspect_rpg3(text).unwrap();
+    assert!(!r.parses);
+    assert_eq!(
+        r.migration
+            .iter()
+            .map(|x| (x.line, x.operation))
+            .collect::<Vec<_>>(),
+        [
+            (3, "DEBUG"),
+            (4, "FREE"),
+            (5, "EXCPT"),
+            (6, "FORCE"),
+            (7, "NEXT"),
+            (8, "FORCE"),
+            (9, "NEXT")
+        ]
+    );
+    assert!(r.migration[3].reason.starts_with("Requires cycle"));
+    assert!(r.migration[4].reason.starts_with("Requires multiple"));
+    assert!(
+        r.migration[5..]
+            .iter()
+            .all(|x| x.reason.starts_with("No matching"))
+    );
+    let json = serde_json::to_string(&r).unwrap();
+    for name in ["STOCK", "PANEL", "DEMO", "GROUP", "TERM", "UNKNOWN"] {
+        assert!(!json.contains(name))
+    }
+}

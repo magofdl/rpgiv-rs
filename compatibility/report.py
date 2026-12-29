@@ -113,18 +113,26 @@ def write(rows, output, native):
     registered = {test for r in rows for test in r["native"]}
     require(native == registered, "Unmapped native case. Review the bundle and register its digest")
     missing = sum(not any(r[s] for s in STAGES) for r in rows)
-    data = {"native_cases": len(native), "unmapped": missing, "summary": totals, "features": rows}
+    no_run = [row for row in rows if not row["run"]]
+    data = {"without_execution": len(no_run), "native_cases": len(native), "unmapped": missing, "summary": totals, "features": rows}
     (output / "matrix.json").write_text(json.dumps(data, indent=2) + "\n", encoding="utf8")
     with (output / "matrix.csv").open("w", encoding="utf8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=rows[0], lineterminator="\n")
         writer.writeheader()
         for row in rows:
             writer.writerow({k: " ".join(v) if isinstance(v, list) else v for k, v in row.items()})
+    with (output / "without-execution.csv").open("w", encoding="utf8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=rows[0], lineterminator="\n")
+        writer.writeheader()
+        for row in no_run:
+            writer.writerow({k: " ".join(v) if isinstance(v, list) else v for k, v in row.items()})
     lines = ["# RPG evidence by inventory entry", "",
              "Counts indicate at least one mapped passing example. Blank evidence means unverified.",
              f"{missing} entries have no mapped evidence in this run.",
+             f"{len(no_run)} entries lack an execution example. See `without-execution.csv`.",
+             "Static diagnostics and migration warnings do not establish runtime support.",
              f"Replayed {len(native)} listing-derived cases. Native comparisons cover diagnostics or layouts only.",
-             "", "| Group | Entries | Parsed | Executed | Static checks | IBM i comparison | Known gaps |",
+             "", "| Group | Entries | Parsed | Executed | Static checks | IBM i comparison | Explicit gap tests |",
              "|---|---:|---:|---:|---:|---:|---:|"]
     for key, group in totals.items():
         n = group["entries"]

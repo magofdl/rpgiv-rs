@@ -265,3 +265,9 @@ check language::listing_options directive /CHARCOUNT /OVERLOAD
 check language::document_operands operation DATA-INTO DATA-GEN XML-INTO XML-SAX
 check language::document_operands function %DATA %XML %GEN %HANDLER %PARSER %TARGET %THIS %UCS2 %GRAPH
 check language::pages special PAGE PAGE1 PAGE2 PAGE3 PAGE4 PAGE5 PAGE6 PAGE7
+run language::edit_word function %EDITW
+check language::special_literals special *ALLG *ALLU
+check language::translations special *ALTSEQ *FTRANS *EQUATE
+check language::output_control special *PLACE
+check language::output_control operation EXCEPT FORCE NEXT
+check language::migration_review legacy DEBUG FREE EXCPT FORCE NEXT

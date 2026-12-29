@@ -8,6 +8,7 @@ pub(super) fn arity(k: &str) -> Option<std::ops::RangeInclusive<usize>> {
         "%TLOOKUP" | "%TLOOKUPGE" | "%TLOOKUPGT" | "%TLOOKUPLE" | "%TLOOKUPLT" | "%TLOOKUPNE" => {
             2..=3
         }
+        "%EDITW" => 2..=2,
         "%FLOAT" | "%EDITFLT" | "%NULLIND" | "%OCCUR" | "%ALLOC" => 1..=1,
         "%REALLOC" => 2..=2,
         "%STR" => 1..=2,
@@ -196,6 +197,9 @@ impl Machine<'_> {
                 return Err("invalid %INFO context".into());
             }
             return Ok(Value::Text(value.clone()));
+        }
+        if k == "%EDITW" {
+            return self.edit_word(args);
         }
         if k == "%NULLIND" {
             let [Expr::Var(key)] = args else {
@@ -783,6 +787,59 @@ pub(super) struct EditOptions {
     pub currency: Option<char>,
 }
 impl Machine<'_> {
+    /// Literal edit words for fixed-precision decimal fields.
+    fn edit_word(&self, args: &[Expr]) -> Res<Value> {
+        let [Expr::Var(key), Expr::Lit(Value::Text(mask))] = args else {
+            return Err("expected field and literal edit word".into());
+        };
+        let (kind, value) = self.field(key)?;
+        let (Kind::Packed(precision, scale) | Kind::Decimal(precision, scale)) = kind else {
+            return Err("expected packed or zoned edit field".into());
+        };
+        let (body, sign) = if let Some(b) = mask.strip_suffix("CR") {
+            (b, "CR")
+        } else if let Some(b) = mask.strip_suffix('-') {
+            (b, "-")
+        } else {
+            (mask.as_str(), "")
+        };
+        if !body.bytes().all(|c| b" 0*.,&/".contains(&c)) {
+            return Err("unsupported edit word character".into());
+        }
+        let stop = body.find(['0', '*']);
+        let count = body.bytes().filter(|&ch| ch == b' ').count() + usize::from(stop.is_some());
+        if count < *precision as usize {
+            return Err("edit word has too few digit positions".into());
+        }
+        let n = (number(value.clone())? * pow(*scale)).to_integer();
+        let digits = format!("{:0count$}", n.abs());
+        let mut digits = digits.chars();
+        let fill = if stop.is_some_and(|i| body.as_bytes()[i] == b'*') {
+            '*'
+        } else {
+            ' '
+        };
+        let mut significant = false;
+        let mut out = String::with_capacity(mask.len());
+        for (i, c) in body.char_indices() {
+            if c == ' ' || stop == Some(i) {
+                let d = digits.next().ok_or("missing edit digit")?;
+                significant |= d != '0';
+                out.push(if significant { d } else { fill });
+                significant |= stop == Some(i);
+            } else if c == '&' {
+                out.push(' ')
+            } else {
+                out.push(if significant { c } else { fill })
+            }
+        }
+        if n.is_negative() {
+            out.push_str(sign)
+        } else {
+            out.push_str(&" ".repeat(sign.len()))
+        }
+        Ok(Value::Text(out))
+    }
     fn edit_decimal(&mut self, args: &[Expr]) -> Res<Value> {
         let [
             Expr::Var(field),

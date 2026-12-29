@@ -1446,6 +1446,17 @@ pub struct Inspection {
     pub call_sites: usize,
     pub first_rejected_card: Option<usize>,
     pub rejected_cards: Map<&'static str, usize>,
+    /// Migration risks even when an earlier declaration blocks execution.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub migration: Vec<Migration>,
+}
+
+/// One-based line and a public diagnostic. No program identifiers are retained.
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub struct Migration {
+    pub line: usize,
+    pub operation: &'static str,
+    pub reason: &'static str,
 }
 
 /// Count card-level obstacles independently of the full parse. A rejected
@@ -1461,9 +1472,12 @@ pub fn inspect_rpg3(src: &str) -> Res<Inspection> {
         call_sites: 0,
         first_rejected_card: None,
         rejected_cards: Map::new(),
+        migration: vec![],
     };
     let mut draft = Draft::default();
     let mut data = false;
+    let mut devices = std::collections::BTreeSet::new();
+    let mut cycle = std::collections::BTreeSet::new();
     for (i, s) in src.lines().enumerate() {
         result.lines += 1;
         if s.starts_with("**") {
@@ -1471,6 +1485,76 @@ pub fn inspect_rpg3(src: &str) -> Res<Inspection> {
         }
         let spec = s.as_bytes().get(5).map(u8::to_ascii_uppercase);
         if !data && s.as_bytes().get(6) != Some(&b'*') {
+            // Read only ASCII card positions. Never retain source text in the report.
+            if s.is_ascii() {
+                let col = |start: usize, end: usize| {
+                    s.get(start - 1..end.min(s.len()))
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_uppercase()
+                };
+                if spec == Some(b'F') {
+                    let file = col(7, 14);
+                    if !file.is_empty() {
+                        if col(40, 46) == "WORKSTN" {
+                            devices.insert(file.clone());
+                        }
+                        if matches!(col(16, 16).as_str(), "P" | "S") {
+                            cycle.insert(file);
+                        }
+                    }
+                } else if spec == Some(b'C') {
+                    let mut issue = |operation, reason| {
+                        result.migration.push(Migration {
+                            line: i + 1,
+                            operation,
+                            reason,
+                        })
+                    };
+                    let target = col(33, 42);
+                    match col(28, 32).as_str() {
+                        "DEBUG" => issue(
+                            "DEBUG",
+                            "Replace the OPM debugging operation before ILE conversion.",
+                        ),
+                        "FREE" => issue(
+                            "FREE",
+                            if target.is_empty() {
+                                "Missing program operand."
+                            } else {
+                                "Review program reinitialization and resource release before ILE conversion."
+                            },
+                        ),
+                        "EXCPT" => issue(
+                            "EXCPT",
+                            if target.is_empty() {
+                                "Review unnamed exception output records."
+                            } else {
+                                "Resolve the named exception output group before converting to EXCEPT."
+                            },
+                        ),
+                        "NEXT" => issue(
+                            "NEXT",
+                            if col(18, 27).is_empty() {
+                                "Missing program device."
+                            } else if !devices.contains(&target) {
+                                "No matching WORKSTN declaration in this source."
+                            } else {
+                                "Requires multiple-device input routing."
+                            },
+                        ),
+                        "FORCE" => issue(
+                            "FORCE",
+                            if cycle.contains(&target) {
+                                "Requires cycle file selection."
+                            } else {
+                                "No matching primary or secondary file in this source."
+                            },
+                        ),
+                        _ => (),
+                    }
+                }
+            }
             if spec == Some(b'F') && s.get(18..19) == Some("E") {
                 result.external_files += 1
             }

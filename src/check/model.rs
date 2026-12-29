@@ -980,6 +980,19 @@ pub(super) fn build(e: &Expanded) -> Model {
                 b.calc(toks);
             }
             'I' | 'O' => {
+                if spec == 'O'
+                    && columns(card, 30, 43).eq_ignore_ascii_case("*PLACE")
+                    && (!columns(card, 44, 45).is_empty()
+                        || !columns(card, 52, 80).is_empty()
+                        || !columns(card, 46, 51).parse::<usize>().is_ok_and(|n| n > 0)
+                        || columns(card, 46, 51).starts_with('+'))
+                {
+                    b.problem(
+                        "*PLACE requires an absolute end position and no editing.".into(),
+                        at,
+                        30,
+                    )
+                }
                 if spec == 'O' && columns(card, 7, 16).is_empty() {
                     let name = columns(card, 30, 43).to_ascii_uppercase();
                     if matches!(

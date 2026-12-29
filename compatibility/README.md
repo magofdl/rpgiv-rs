@@ -384,3 +384,31 @@ otherwise. This affects the width diagnostic for TEST(D).
   decimal places and selected document helper argument counts and positions.
   It does not parse XML documents, call generators, load Java classes or
   implement graphic conversion, listing generation or printer pagination.
+
+## Interpreting the remaining evidence
+
+A row with only a static check does **not** have verified execution.
+`inspect-rpg3` reports line numbers and migration risks for DEBUG, FREE,
+EXCPT, FORCE and NEXT. It checks cycle and workstation declarations in
+the supplied source. The report omits user-defined names and values.
+These operations remain unsupported for RPG/400 execution. In particular
+FREE cannot be replaced safely with a no-op because subsequent calls may
+depend on program reinitialization. See the [IBM ILE RPG Programmer's
+Guide, section on converting unsupported RPG III features](https://www.ibm.com/docs/hu/ssw_ibm_i_74/pdf/sc092507.pdf).
+
+`check` checks selected operands for EXCEPT, FORCE, NEXT and *PLACE,
+the byte delimiters for *ALLG and hexadecimal groups for *ALLU. It also
+checks hexadecimal pairs in named **ALTSEQ and **FTRANS sections, including
+*EQUATE records. The table checks are structural. They do not translate
+files, compare EBCDIC sort keys or validate the target CCSID.
+
+`%EDITW` runs on a declared PACKED or ZONED field and a literal edit word.
+Supported masks use digit spaces, zero or asterisk suppression stops,
+periods, commas, slashes, ampersands and a trailing minus or CR. Currency
+symbols, arbitrary text and computed numeric expressions are unsupported.
+
+Each report includes `without-execution.csv`. This file retains all entries
+without a passing execution example, even if every inventory row has a
+static, migration or listing test. The inventory is a finite selection of
+language concepts. One successful scenario does not establish support for
+all variants of an entry.

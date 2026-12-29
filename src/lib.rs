@@ -22,7 +22,7 @@ mod fixed;
 mod legacy;
 mod rpg3;
 pub use rpg3::{
-    Inspection, convert_rpg3, convert_rpg3_with_members, inspect_rpg3, parse_rpg3,
+    Inspection, Migration, convert_rpg3, convert_rpg3_with_members, inspect_rpg3, parse_rpg3,
     parse_rpg3_with_members,
 };
 mod host;
