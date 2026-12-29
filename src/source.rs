@@ -156,6 +156,9 @@ pub fn link_modules(main: &str, modules: &[&str], members: &Row) -> Res<Program>
     for (unit, src) in modules.iter().enumerate() {
         let mut p = parser::parse_unit(&expand_members(src, members)?, Some(members), unit + 1)
             .map_err(|e| format!("module {}: {e}", unit + 1))?;
+        if p.edit != root.edit {
+            return Err("mixed module edit options unsupported".into());
+        }
         let mut duplicate = std::collections::BTreeSet::new();
         for (k, binding) in &p.shared.views {
             if root.shared.views.get(k) == Some(binding)
@@ -258,6 +261,7 @@ pub fn link_modules(main: &str, modules: &[&str], members: &Row) -> Res<Program>
         }
     }
     let mut p = parser::link(body, root.templates, root.exports)?;
+    p.edit = root.edit;
     p.shared = root.shared;
     p.owners = owners;
     Ok(p)

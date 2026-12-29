@@ -34,6 +34,7 @@ pub use files::{Access, FileSpec, Search};
 pub use host::*;
 pub use query::Query;
 pub use sql::Sql;
+mod heap;
 mod layout;
 mod parser;
 mod position;
@@ -48,6 +49,7 @@ pub enum Value {
     Text(String),
     Bytes(Vec<u8>),
     Flag(bool),
+    Heap(usize),
     Proc(String),
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -61,6 +63,8 @@ pub enum Kind {
     Char(usize),
     VarChar(usize),
     Ind,
+    Timestamp,
+    HeapPointer,
     Pointer,
 }
 #[derive(Debug, Clone)]
@@ -135,10 +139,19 @@ pub enum Op {
         warn: bool,
     },
     Selector(usize, Expr),
+    Enroll(String),
+    Transaction(bool),
+    Area(String, String),
+    DataIo(String, String, bool),
+    StoreString(Vec<Expr>, Expr),
+    Release(String, bool),
+    TestDate(String),
+    Restore(String),
     InitiallyClosed(String),
     FileState(String, bool),
     QualifiedFile(FileSpec),
     Receive(Access, String),
+    LikeRecord(String, String, bool),
     ExternalDs(String, String, bool, bool),
     Access(Access),
     Sql(Sql),
@@ -177,6 +190,7 @@ pub struct Statement {
 pub type Block = Vec<Statement>;
 #[derive(Debug)]
 pub struct Program {
+    edit: scalar::EditOptions,
     cycle: bool,
     shared: parser::shared::Shared,
     primary_format: Option<(String, String)>,
@@ -240,6 +254,7 @@ impl Value {
                 b.iter().map(|v| format!("{v:02X}")).collect::<String>()
             ),
             Self::Unit => String::new(),
+            Self::Heap(id) => format!("heap:{id}"),
             Self::Proc(s) => s.clone(),
             Self::Text(s) => s.clone(),
             Self::Flag(b) => u8::from(*b).to_string(),
@@ -261,6 +276,8 @@ impl Kind {
             Self::Decimal(..) => Value::Num(Number::zero()),
             Self::VarChar(_) => Value::Text(String::new()),
             Self::Char(w) => Value::Text(" ".repeat(*w)),
+            Self::Timestamp => Value::Text("0001-01-01-00.00.00.000000".into()),
+            Self::HeapPointer => Value::Heap(0),
             Self::Pointer => Value::Proc(String::new()),
             Self::Ind => Value::Flag(false),
         }
@@ -317,6 +334,9 @@ impl Kind {
                 t.truncate(*w);
                 Ok(Value::Text(format!("{t:w$}")))
             }
+            (Self::Timestamp, Value::Text(s)) => calendar::shift(&s, "%DAYS", 0, true),
+            (Self::HeapPointer, Value::Heap(id)) => Ok(Value::Heap(id)),
+            (Self::HeapPointer, Value::Proc(p)) if p.is_empty() => Ok(Value::Heap(0)),
             (Self::Pointer, Value::Proc(p)) => Ok(Value::Proc(p)),
             (Self::Ind, Value::Flag(b)) => Ok(Value::Flag(b)),
             _ => Err("type mismatch".into()),
@@ -343,6 +363,9 @@ fn binary(op: &str, l: Value, r: Value) -> Res<Value> {
                 a.cmp(&b)
             }
             (Text(a), Text(b)) => a.trim_end_matches(' ').cmp(b.trim_end_matches(' ')),
+            (Heap(a), Heap(b)) if matches!(op, "=" | "<>") => a.cmp(b),
+            (Heap(a), Proc(b)) if b.is_empty() && matches!(op, "=" | "<>") => a.cmp(&0),
+            (Proc(a), Heap(b)) if a.is_empty() && matches!(op, "=" | "<>") => 0.cmp(b),
             (Proc(a), Proc(b)) => a.cmp(b),
             (Flag(a), Text(b)) if matches!(b.as_str(), "0" | "1") => a.cmp(&(b == "1")),
             (Text(a), Flag(b)) if matches!(a.as_str(), "0" | "1") => (a == "1").cmp(b),
@@ -391,6 +414,29 @@ pub enum Mode {
     Value,
     Const,
     Ref,
+    Optional {
+        constant: bool,
+        omit: bool,
+        nopass: bool,
+    },
+}
+impl Mode {
+    fn nopass(&self) -> bool {
+        matches!(self, Self::Optional { nopass: true, .. })
+    }
+    fn constant(&self) -> bool {
+        matches!(self, Self::Const | Self::Optional { constant: true, .. })
+    }
+    fn reference(&self) -> bool {
+        matches!(
+            self,
+            Self::Ref
+                | Self::Optional {
+                    constant: false,
+                    ..
+                }
+        )
+    }
 }
 #[derive(Clone, Debug)]
 pub struct Parameter {
@@ -401,11 +447,13 @@ pub struct Parameter {
 type Prototypes = Map<String, (Kind, String, Vec<Parameter>)>;
 #[derive(Default)]
 struct Frame {
+    initial: Map<String, Value>,
     iterations: Map<usize, std::vec::IntoIter<Value>>,
     selections: Map<usize, Value>,
     invalid_decimal: std::collections::BTreeSet<String>,
     procedure: String,
     passed: usize,
+    omitted: std::collections::BTreeSet<usize>,
     unit: usize,
     aliases: Map<String, records::Target>,
     prototypes: Prototypes,
@@ -435,10 +483,14 @@ struct Machine<'a> {
     cursors: Map<String, usize>,
     eof: Map<String, bool>,
     found: Map<String, bool>,
+    program_status: Option<usize>,
     io_error: bool,
     vars: Fields,
     iterations: Map<usize, std::vec::IntoIter<Value>>,
     globals_selected: Map<usize, Value>,
+    initial: Map<String, Value>,
+    reset_targets: std::collections::BTreeSet<&'a str>,
+    heap: heap::Heap,
     frames: Vec<Frame>,
     report: Report,
     bytes: usize,
@@ -502,6 +554,14 @@ impl Machine<'_> {
         if let Some(target) = self.resolve(k) {
             return self.bound(&target);
         }
+        if self
+            .frames
+            .last()
+            .and_then(|f| f.locals.as_ref()?.get(k))
+            .is_some_and(|(t, _)| *t == Kind::Void)
+        {
+            return Err(format!("unavailable parameter {k}"));
+        }
         self.frames
             .last()
             .and_then(|f| f.locals.as_ref()?.get(k))
@@ -521,6 +581,18 @@ impl Machine<'_> {
         self.global_constants.contains(k)
     }
     #[inline]
+    fn remember_initial(&mut self, k: &str, v: &Value) -> Res<()> {
+        if self.reset_targets.contains(k) {
+            self.charge(64 + v.render().len())?;
+            self.frames
+                .last_mut()
+                .filter(|f| f.locals.is_some())
+                .map(|f| &mut f.initial)
+                .unwrap_or(&mut self.initial)
+                .insert(k.to_owned(), v.clone());
+        }
+        Ok(())
+    }
     fn assign(&mut self, k: &str, v: Value) -> Res<()> {
         if self.readonly(k) {
             return Err(format!("assignment to CONST {k}"));
@@ -917,6 +989,7 @@ impl Machine<'_> {
                 } else {
                     t.init()
                 };
+                self.remember_initial(k, &v)?;
                 self.declare(k.clone(), &t, v)?
             }
             ResultField(k, t) => {
@@ -927,6 +1000,9 @@ impl Machine<'_> {
                         return Err(format!("incompatible result field {k}"));
                     }
                 } else {
+                    if self.reset_targets.contains(k.as_str()) {
+                        self.initial.insert(k.clone(), t.init());
+                    }
                     self.declare(k.clone(), t, t.init())?;
                 }
             }
@@ -944,6 +1020,7 @@ impl Machine<'_> {
                 } else {
                     t.init()
                 };
+                self.remember_initial(k, &v)?;
                 self.declare(k.clone(), t, v)?
             }
             Entry(key) => {
@@ -1171,6 +1248,7 @@ impl Machine<'_> {
             Workstation(k, lists, _) => self.open_station(k, lists)?,
             Exfmt(k) => self.display_format(k, true)?,
             Delete(k) => self.release_record(k, true)?,
+            Unlock(k) if self.db.areas.contains_key(k) => self.data_io("UNLOCK", k, false)?,
             Unlock(k) => self.release_record(k, false)?,
             ReadChanged(k) => self.fetch_subfile(k, None)?,
             Write(k) if self.terminal.contains(k) => self.display_format(k, false)?,
@@ -1219,6 +1297,40 @@ impl Machine<'_> {
                     .unwrap_or(&mut self.globals_selected)
                     .insert(*key, v);
             }
+            Enroll(k) => self.enroll(k)?,
+            Transaction(commit) => self.transaction(*commit)?,
+            Area(name, key) => {
+                if !self.frames.is_empty() {
+                    return Err("expected global data area".into());
+                }
+                self.db.areas.insert(name.clone(), key.clone());
+            }
+            DataIo(op, k, lock) => self.data_io(op, k, *lock)?,
+            StoreString(args, rhs) => self.store_string(args, rhs)?,
+            Release(k, null) => self.release_heap(k, *null)?,
+            TestDate(k) => {
+                self.io_error = match &self.field(k)?.1 {
+                    Value::Text(text) => functions::components(text.trim_end_matches(' ')).is_err(),
+                    n @ (Value::Small(_) | Value::Num(_)) => {
+                        functions::numeric_iso(n.clone()).is_err()
+                    }
+                    _ => return Err("expected ISO date field".into()),
+                };
+                self.program_status = Some(if self.io_error { 112 } else { 0 });
+            }
+            Restore(k) => {
+                let local = self.frames.last().filter(|f| {
+                    f.locals.as_ref().is_some_and(|l| l.contains_key(k))
+                        || f.aliases.contains_key(k)
+                });
+                let v = local
+                    .map(|f| &f.initial)
+                    .unwrap_or(&self.initial)
+                    .get(k)
+                    .ok_or("RESET requires an initialized standalone field")?
+                    .clone();
+                self.assign(k, v)?
+            }
             InitiallyClosed(k) => {
                 self.db.closed.insert(k.clone());
             }
@@ -1226,6 +1338,11 @@ impl Machine<'_> {
             File(spec) => self.open_file(spec, false)?,
             QualifiedFile(spec) => self.open_file(spec, true)?,
             Receive(a, k) => self.access_into(a, Some(k))?,
+            LikeRecord(name, _, template) => {
+                if !template {
+                    self.declare_record(name, &Kind::Record(self.layout_name(name)), 0)?
+                }
+            }
             ExternalDs(name, id, qualified, template) => {
                 let layout = self.layout_name(name);
                 if !template {
@@ -1425,10 +1542,24 @@ impl Program {
             cursors: Map::new(),
             eof: Map::new(),
             found: Map::new(),
+            program_status: Some(0),
             io_error: false,
             vars: Map::new(),
             iterations: Map::new(),
             globals_selected: Map::new(),
+            initial: Map::new(),
+            reset_targets: self
+                .body
+                .iter()
+                .filter_map(|s| {
+                    if let Op::Restore(k) = &s.op {
+                        Some(k.as_str())
+                    } else {
+                        None
+                    }
+                })
+                .collect(),
+            heap: Default::default(),
             frames: vec![],
             report: Report::default(),
             bytes: 0,

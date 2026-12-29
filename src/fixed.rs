@@ -120,6 +120,32 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                 {
                     format!("{op} {}", col(36, 80))
                 }
+                "ALLOC"
+                    if a.is_empty() && !b.is_empty() && !r.is_empty() && col(64, 80).is_empty() =>
+                {
+                    format!("{r}=%alloc({b})")
+                }
+                "REALLOC"
+                    if a.is_empty() && !b.is_empty() && !r.is_empty() && col(64, 80).is_empty() =>
+                {
+                    format!("{r}=%realloc({r}:{b})")
+                }
+                "DEALLOC" | "DEALLOC(N)"
+                    if a.is_empty() && b.is_empty() && !r.is_empty() && col(64, 80).is_empty() =>
+                {
+                    format!("{op} {r}")
+                }
+                "COMMIT" | "ROLBK" if a.is_empty() && col(36, 80).is_empty() => op.clone(),
+                "RESET"
+                    if a.is_empty() && b.is_empty() && !r.is_empty() && col(64, 80).is_empty() =>
+                {
+                    format!("reset {r}")
+                }
+                "IN" | "OUT"
+                    if matches!(a, "" | "*LOCK") && !b.is_empty() && col(50, 80).is_empty() =>
+                {
+                    format!("{op} {a} {b}")
+                }
                 "SHTDN"
                     if a.is_empty()
                         && col(36, 70).is_empty()
@@ -128,6 +154,20 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                         && matches!(col(71, 72).parse::<u8>(), Ok(1..=99)) =>
                 {
                     format!("*in{}=%shtdn", col(71, 72))
+                }
+                "TESTZ"
+                    if a.is_empty()
+                        && b.is_empty()
+                        && !r.is_empty()
+                        && col(64, 70).is_empty()
+                        && !col(71, 76).is_empty()
+                        && col(77, 80).is_empty() =>
+                {
+                    let flags = &line[70..76];
+                    if !flags.bytes().all(|v| v.is_ascii_digit() || v == b' ') {
+                        return Err("invalid indicators".into());
+                    }
+                    format!("r3 testz({r}:'{flags}')")
                 }
                 "TESTB"
                     if a.is_empty()

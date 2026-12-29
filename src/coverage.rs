@@ -76,6 +76,14 @@ impl Machine<'_> {
         outcome
     }
     pub(super) fn catch(&mut self, pc: usize, error: &str) -> Option<usize> {
+        self.program_status = match error {
+            functions::INVALID_DATE => Some(112),
+            functions::SUBSTRING_BOUNDS => Some(100),
+            "division by zero" => Some(102),
+            "invalid decimal" => Some(105),
+            e if e.starts_with("00461 assertion failed") => Some(461),
+            _ => None,
+        };
         let handler = self.program.handler(pc, error)?;
         if error == functions::INVALID_DATE {
             *self.report.diagnostics.entry("RNX0112".into()).or_default() += 1;

@@ -187,3 +187,27 @@ run inventory_more::context_and_bytes legacy SHTDN
 run inventory_more::assertions operation ASSERT-T ASSERT-F
 run inventory_more::assertions control ASSERT
 run inventory_more::assertions function %MSG
+run stateful::areas definition DTAARA
+run stateful::areas operation IN OUT
+run stateful::transactions operation COMMIT ROLBK
+run stateful::isolated_files file COMMIT
+run stateful::legacy_state legacy OUT RESET
+run stateful::legacy_commit legacy COMIT ROLBK
+run stateful::reset operation RESET
+run stateful::heap function %ALLOC %REALLOC %STR
+run stateful::fixed_heap operation ALLOC REALLOC DEALLOC
+run stateful::zones operation TESTZ
+run stateful::zones legacy TESTZ
+run stateful::status operation TEST
+run stateful::status function %STATUS
+run stateful::edited control DECEDIT CURSYM
+run stateful::edited function %EDITC
+run stateful::endpoints special *START *END
+run stateful::like_record definition LIKEREC
+run stateful::timestamp definition TIMESTAMP
+check native_storage::native_listing_controls control DFTACTGRP ACTGRP USRPRF
+check mixed_checks::parenthesized_numeric_keys_allow_conversion_unless_strict control EXPROPTS
+check check::catalog_checks_fields_and_formats definition LIKEREC
+run stateful::optional definition OPTIONS
+run stateful::optional function %OMITTED
+run stateful::optional special *OMIT

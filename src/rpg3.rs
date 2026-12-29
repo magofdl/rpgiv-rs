@@ -506,6 +506,20 @@ impl Draft {
             self.detail.push((line, stmt));
             return Ok(());
         }
+        if spec == "F"
+            && col(7, 52).is_empty()
+            && col(53, 53) == "K"
+            && col(54, 74).eq_ignore_ascii_case("COMIT")
+        {
+            let (_, stmt) = self
+                .files
+                .last_mut()
+                .filter(|(_, s)| s.starts_with("dcl-f ") && !s.contains(" commit"))
+                .ok_or("missing file or duplicate COMIT")?;
+            stmt.pop();
+            stmt.push_str(" commit;");
+            return Ok(());
+        }
         if spec == "F" {
             if col(7, 52).is_empty()
                 && col(53, 53) == "K"
@@ -683,6 +697,7 @@ impl Draft {
                 "SETON"
                     | "SETOF"
                     | "TESTB"
+                    | "TESTZ"
                     | "TESTN"
                     | "SHTDN"
                     | "READC"
@@ -820,17 +835,18 @@ impl Draft {
                 {
                     return Err("duplicate named data area".into());
                 }
+                self.likes.push((line, format!("r3 area({r}:'{b}');")));
                 return Ok(());
             }
-            "IN" if a.is_empty() && r.is_empty() => {
+            "IN" | "OUT" if matches!(a, "" | "*LOCK") && r.is_empty() => {
                 let mut inputs = String::new();
                 self.area_expansion += self.areas.len();
                 if self.area_expansion > 32768 {
                     return Err("area expansion limit".into());
                 }
-                for (k, area) in &self.areas {
+                for k in self.areas.keys() {
                     if b == "*NAMVAR" || b.eq_ignore_ascii_case(k) {
-                        inputs += &format!("r3 input({k}:'DTAARA:{area}');")
+                        inputs += &format!("{op} {a} {k};")
                     }
                 }
                 if inputs.is_empty() {
@@ -847,15 +863,20 @@ impl Draft {
                 let op = if op == "BITOF" { "BITOFF" } else { op };
                 format!("r3 {op}({r}:{b});")
             }
+            "RESET" if a.is_empty() && b.is_empty() && name(r) => format!("reset {r};"),
+            "COMIT" if empty => "commit;".into(),
+            "ROLBK" if empty => "rolbk;".into(),
             "SHTDN" if empty && flags[1].is_empty() && flags[2].is_empty() => {
                 format!("{}=%shtdn;", indicator(flags[0])?)
             }
-            "TESTN" if a.is_empty() && b.is_empty() && name(r) && !col(54, 59).is_empty() => {
+            "TESTZ" | "TESTN"
+                if a.is_empty() && b.is_empty() && name(r) && !col(54, 59).is_empty() =>
+            {
                 let flags = &padded[53..59];
                 if !flags.bytes().all(|v| v.is_ascii_digit() || v == b' ') {
                     return Err("invalid indicators".into());
                 }
-                format!("r3 testn({r}:'{flags}');")
+                format!("r3 {op}({r}:'{flags}');")
             }
             "TESTB" if a.is_empty() && operand(b) && name(r) && !col(54, 59).is_empty() => {
                 let flags = &padded[53..59];

@@ -243,7 +243,7 @@ impl Machine<'_> {
             Op::Signature(ret, params) => (ret, params.as_slice(), 1),
             _ => (&Kind::Void, &[][..], 0),
         };
-        if args.len() != params.len() {
+        if args.len() > params.len() || params[args.len()..].iter().any(|p| !p.mode.nopass()) {
             return Err("wrong argument count".into());
         }
         if self.frames.len() >= 16 {
@@ -280,7 +280,7 @@ impl Machine<'_> {
             locals: Some(Map::new()),
             ..Frame::default()
         };
-        for (index, (param, arg)) in params.iter().zip(args).enumerate() {
+        for (index, param) in params.iter().enumerate() {
             let Parameter {
                 name,
                 kind: ty,
@@ -289,6 +289,18 @@ impl Machine<'_> {
             let locals = frame.locals.as_mut().unwrap();
             if locals.contains_key(name) || frame.aliases.contains_key(name) {
                 return Err("duplicate parameter".into());
+            }
+            let Some(arg) = args.get(index) else {
+                locals.insert(name.clone(), (Kind::Void, Value::Unit));
+                continue;
+            };
+            if matches!(arg,Expr::Fill(s) if s=="*OMIT") {
+                if !matches!(mode, Mode::Optional { omit: true, .. }) {
+                    return Err(format!("*OMIT not permitted for {name}"));
+                }
+                frame.omitted.insert(index);
+                locals.insert(name.clone(), (Kind::Void, Value::Unit));
+                continue;
             }
             if let Some((_, _, formal)) = implicit
                 && formal[index].kind != *ty
@@ -299,7 +311,7 @@ impl Machine<'_> {
                 locals.insert(name.clone(), (ty.clone(), ty.init()));
                 continue;
             }
-            if *mode == Mode::Ref || matches!(ty, Kind::Record(_)) {
+            if mode.reference() || matches!(ty, Kind::Record(_)) {
                 if *mode == Mode::Value {
                     let Expr::Var(src) = arg else {
                         return Err("record VALUE requires field".into());
@@ -314,7 +326,7 @@ impl Machine<'_> {
                     .aliases
                     .insert(name.clone(), self.reference(arg, param)?);
             } else {
-                if *mode == Mode::Const {
+                if mode.constant() {
                     frame.constants.push(name.clone())
                 }
                 let value = ty.cast(self.eval(arg)?)?;

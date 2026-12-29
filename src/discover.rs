@@ -329,6 +329,10 @@ impl Program {
                     }
                     out.args(args, f)
                 }
+                Area(_, name) => {
+                    let key = format!("DTAARA:{name}");
+                    out.require("context", &key, f.context.contains_key(&key))
+                }
                 Legacy(op, args) => {
                     match op.as_str() {
                         "INPUT" => out.context(&args[1], f),
@@ -385,6 +389,10 @@ impl Program {
                     out.expr(b, f);
                     out.expr(c, f)
                 }
+                StoreString(args, rhs) => {
+                    out.args(args, f);
+                    out.expr(rhs, f)
+                }
                 Substring(_, args) => out.args(args.as_slice(), f),
                 SetIndex(_, a, b) => {
                     out.expr(a, f);
@@ -416,7 +424,7 @@ impl Program {
             out.require("calls", k, response.is_some());
             let slots = out.response_slots.entry(k.into()).or_default();
             for (i, param) in params.iter().enumerate() {
-                if param.mode == Mode::Ref {
+                if param.mode.reference() {
                     slots.insert(format!("${}", i + 1));
                 }
             }

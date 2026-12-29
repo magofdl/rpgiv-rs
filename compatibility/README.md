@@ -181,3 +181,56 @@ assert-f count in %range(3:9);
 Review individual tests and the unmapped rows before relying on a feature.
 The listing bundles compare diagnostics and layouts only. Use a target
 system for native runtime confirmation.
+
+## Stateful local scenarios
+
+The examples in `tests/stateful.rs` use invented records. Run them with
+`cargo test --locked --test stateful`. Each program run owns its data areas,
+file snapshots and heap. Reusing a fixture starts a fresh run.
+
+- Declare an independent disk file with `DCL-F bins KEYED USAGE(*UPDATE) COMMIT`.
+  COMMIT saves all enrolled file images and positions. ROLBK restores the last
+  saved images and positions, initially those at declaration. Both release
+  the current records. The ordered effect log retains attempted changes and
+  includes explicit commit and rollback boundaries. An update in this log
+  can have been rolled back. RPG/400 supports the KCOMIT continuation and
+  COMIT and ROLBK cards. Read views and injected concurrent changes on these
+  files are rejected. The simulator has no journaling or cross-job locks.
+- `DCL-S tag CHAR(3) DTAARA('SHELF')` reads its initial external value from
+  `context["DTAARA:SHELF"]` on IN. Use `IN *LOCK tag` before OUT. Plain OUT
+  releases the lock, OUT *LOCK retains it, and UNLOCK discards the lock.
+  OUT records a data-area effect. The fixture remains unchanged. Use global
+  CHAR or decimal declarations. RPG/400 uses DEFN *NAMVAR.
+- RESET restores the declaration value of a standalone scalar or a legacy
+  result field. A local declaration shadows its global namesake. Changes in
+  an initialization subroutine are outside this model.
+- LIKEREC accepts a previously declared, unambiguous disk record format,
+  optionally qualified by its file, with default or *INPUT fields. A
+  TEMPLATE can supply a layout to LIKEDS. Other field subsets are rejected.
+  SETLL *START and *END position for forward and reverse reads.
+- A standalone POINTER can hold a local allocation. %ALLOC and %REALLOC
+  use positive byte counts. %STR writes reserve one byte for the terminator.
+  Reallocation preserves the common prefix and invalidates old aliases.
+  Uninitialized reads and released handles produce errors. DEALLOC(N) also
+  nulls the named variable. Allocation consumes the cumulative run budget.
+  Host addresses, pointer arithmetic and arbitrary BASED views are unsupported.
+- TIMESTAMP uses ISO text with six fractional digits. TEST(DE) *ISO checks
+  dates and sets %ERROR. Parameterless %STATUS covers this test and selected
+  monitored exceptions, including division by zero and assertion failures.
+  File-specific status codes are outside this subset.
+- %EDITC accepts declared PACKED and ZONED fields with combination codes
+  1–4, A–D, J–M and N–Q, Z and nonnegative X. DECEDIT accepts period or
+  comma with an optional leading zero. CURSYM supplies the optional floating
+  currency symbol. Linked units must agree on these options. TESTZ tests
+  the first byte using ASCII overpunch equivalents or raw C and D zones.
+
+The inventory counts a passing example once per dialect and category.
+Static evidence for ACTGRP, DFTACTGRP, USRPRF and EXPROPTS covers compiler
+diagnostics only. It does not simulate activation groups or user profiles.
+
+Local scalar reference and CONST parameters can specify `OPTIONS(*OMIT)`,
+`OPTIONS(*NOPASS)` or both. All parameters after a *NOPASS parameter must
+also allow *NOPASS. %PARMS counts explicit *OMIT arguments. %OMITTED is
+true only for an explicit *OMIT, and %PASSED is true only for a supplied
+value. Reading an absent argument fails even if a global has the same name.
+External call doubles, VALUE and record parameters reject these options.

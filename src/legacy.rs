@@ -15,7 +15,7 @@ pub(super) fn validate(op: &str, args: &[Expr]) -> Res<()> {
                 "MHHZO" | "MHLZO" | "MLHZO" | "MLLZO" | "BITON" | "BITOFF",
                 [Expr::Var(_), _]
             )
-            | ("TESTN", [Expr::Var(_), Expr::Lit(Value::Text(_))])
+            | ("TESTZ" | "TESTN", [Expr::Var(_), Expr::Lit(Value::Text(_))])
             | ("TESTB", [Expr::Var(_), _, Expr::Lit(Value::Text(_))])
             | ("DIV", [Expr::Var(_), _, _])
             | (
@@ -112,6 +112,16 @@ impl Machine<'_> {
     pub(super) fn legacy(&mut self, op: &str, args: &[Expr]) -> Res<()> {
         let k = field(&args[0])?;
         match op {
+            "TESTZ" => {
+                if !matches!(self.field(k)?.0, Kind::Char(_)) {
+                    return Err("TESTZ requires fixed character".into());
+                }
+                let bytes = self.field(k)?.1.bytes()?;
+                let b = *bytes.first().ok_or("empty TESTZ operand")?;
+                let plus = matches!(b,b'&'|b'A'..=b'I'|b'{'|0xc0..=0xcf);
+                let minus = matches!(b,b'-'|b'J'..=b'R'|b'}'|0xd0..=0xdf);
+                self.test_flags(&args[1], [plus, minus, !plus && !minus])
+            }
             "TESTN" => {
                 if !matches!(self.field(k)?.0, Kind::Char(_)) {
                     return Err("TESTN requires fixed character".into());

@@ -5,8 +5,11 @@ use num_traits::Signed;
 
 pub(super) fn arity(k: &str) -> Option<std::ops::RangeInclusive<usize>> {
     Some(match k {
-        "%PARMNUM" | "%PASSED" | "%HIVAL" | "%LOVAL" | "%OPEN" | "%ABS" | "%INT" | "%INTH"
-        | "%UNS" | "%UNSH" | "%LEN" | "%DECPOS" | "%BITNOT" | "%XFOOT" => 1..=1,
+        "%ALLOC" => 1..=1,
+        "%REALLOC" => 2..=2,
+        "%STR" => 1..=2,
+        "%OMITTED" | "%PARMNUM" | "%PASSED" | "%HIVAL" | "%LOVAL" | "%OPEN" | "%ABS" | "%INT"
+        | "%INTH" | "%UNS" | "%UNSH" | "%LEN" | "%DECPOS" | "%BITNOT" | "%XFOOT" => 1..=1,
         "%CHARCOUNT" | "%SQRT" | "%TIMESTAMP" => 1..=1,
         "%CONCAT" => 3..=64,
         "%LEFT" | "%RIGHT" | "%CONCATARR" => 2..=2,
@@ -136,6 +139,9 @@ impl Machine<'_> {
         Ok(out)
     }
     pub(super) fn builtin_scalar(&mut self, k: &str, args: &[Expr]) -> Res<Value> {
+        if matches!(k, "%ALLOC" | "%REALLOC" | "%STR") {
+            return self.heap_builtin(k, args);
+        }
         if matches!(k, "%DATECHAR" | "%DATEDEC") {
             let value = self.eval(&args[0])?;
             let Expr::Lit(Value::Text(fmt)) = &args[1] else {
@@ -212,6 +218,15 @@ impl Machine<'_> {
                 _ => Err("expected SHTDN context 0 or 1".into()),
             };
         }
+        if k == "%EDITC" {
+            return self.edit_decimal(args);
+        }
+        if k == "%STATUS" {
+            return self
+                .program_status
+                .map(integer)
+                .ok_or("unmapped program status".into());
+        }
         if k == "%PROC" {
             return self
                 .frames
@@ -221,7 +236,7 @@ impl Machine<'_> {
                 .map(|f| Value::Text(f.procedure.clone()))
                 .ok_or("expected named procedure".into());
         }
-        if matches!(k, "%PARMS" | "%PARMNUM" | "%PASSED") {
+        if matches!(k, "%PARMS" | "%OMITTED" | "%PARMNUM" | "%PASSED") {
             let frame = self
                 .frames
                 .last()
@@ -251,7 +266,11 @@ impl Machine<'_> {
             return Ok(if k == "%PARMNUM" {
                 integer(index + 1)
             } else {
-                Value::Flag(index < frame.passed)
+                Value::Flag(if k == "%OMITTED" {
+                    frame.omitted.contains(&index)
+                } else {
+                    index < frame.passed && !frame.omitted.contains(&index)
+                })
             });
         }
         if args.is_empty() {
@@ -648,5 +667,92 @@ impl Machine<'_> {
             }
         }
         Ok(integer(result))
+    }
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct EditOptions {
+    pub decimal: Option<(char, bool)>,
+    pub currency: Option<char>,
+}
+impl Machine<'_> {
+    fn edit_decimal(&mut self, args: &[Expr]) -> Res<Value> {
+        let [
+            Expr::Var(field),
+            Expr::Lit(Value::Text(code)),
+            Expr::Lit(Value::Flag(currency)),
+        ] = args
+        else {
+            return Err("expected declared decimal field for %EDITC".into());
+        };
+        let (ty, value) = self.field(field)?;
+        let (Kind::Decimal(p, s) | Kind::Packed(p, s)) = ty else {
+            return Err("expected packed or zoned field".into());
+        };
+        let (p, s) = (*p as usize, *s as usize);
+        let n = number(value.clone())?;
+        let raw = (n * pow(s as u32)).to_integer();
+        let neg = raw.is_negative();
+        let digits = format!("{:0>p$}", raw.magnitude());
+        if !*currency {
+            match code.as_str() {
+                "X" if !neg => return Ok(Value::Text(digits)),
+                "Z" => {
+                    return Ok(Value::Text(format!(
+                        "{:>p$}",
+                        digits.trim_start_matches('0')
+                    )));
+                }
+                _ => (),
+            }
+        }
+        let (family, style) = ["1234", "ABCD", "JKLM", "NOPQ"]
+            .iter()
+            .enumerate()
+            .find_map(|(family, codes)| codes.find(code).map(|style| (family, style)))
+            .ok_or("unsupported edit code or sign")?;
+        let (decimal, zero) = self.program.edit.decimal.unwrap_or(('.', false));
+        let group = if decimal == '.' { ',' } else { '.' };
+        let whole = p - s;
+        let grouping = style < 2;
+        let width = p
+            + usize::from(s > 0)
+            + if grouping {
+                whole.saturating_sub(1) / 3
+            } else {
+                0
+            }
+            + [0, 2, 1, 1][family]
+            + usize::from(*currency);
+        if style % 2 == 1 && digits.bytes().all(|b| b == b'0') {
+            return Ok(Value::Text(" ".repeat(width)));
+        }
+        let mut result = String::new();
+        if family == 3 && neg {
+            result.push('-')
+        }
+        if *currency {
+            result.push(self.program.edit.currency.unwrap_or('$'))
+        }
+        let major = digits[..whole].trim_start_matches('0');
+        if major.is_empty() && (s == 0 || zero && whole > 0) {
+            result.push('0')
+        }
+        for (i, c) in major.chars().enumerate() {
+            if grouping && i > 0 && (major.len() - i).is_multiple_of(3) {
+                result.push(group)
+            }
+            result.push(c);
+        }
+        if s > 0 {
+            result.push(decimal);
+            result.push_str(&digits[whole..]);
+        }
+        match family {
+            1 => result.push_str(if neg { "CR" } else { "  " }),
+            2 => result.push(if neg { '-' } else { ' ' }),
+            _ => (),
+        }
+        Ok(Value::Text(format!("{result:>width$}")))
     }
 }

@@ -602,7 +602,12 @@ impl Program {
 fn scalar_fields(h: &Hints) -> Columns {
     h.declared
         .iter()
-        .filter(|(_, t)| !matches!(t, Kind::Record(_) | Kind::Pointer | Kind::Void))
+        .filter(|(_, t)| {
+            !matches!(
+                t,
+                Kind::Record(_) | Kind::HeapPointer | Kind::Pointer | Kind::Void
+            )
+        })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
 }

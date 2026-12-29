@@ -57,7 +57,7 @@ impl Tokens {
     fn size(&mut self) -> Res<u32> {
         self.get()?.parse().map_err(|_| "invalid size".into())
     }
-    fn parameter(&mut self) -> Res<Parameter> {
+    fn parameter(&mut self, previous: &[Parameter]) -> Res<Parameter> {
         let name = self.name()?;
         let kind = self.kind()?;
         let mode = if self.eat("CONST") {
@@ -67,6 +67,34 @@ impl Tokens {
         } else {
             Mode::Ref
         };
+        let mode = if self.eat("OPTIONS") {
+            self.need("(")?;
+            if mode == Mode::Value || matches!(kind, Kind::Record(_)) {
+                return Err("OPTIONS requires scalar reference".into());
+            }
+            let (mut omit, mut nopass) = (false, false);
+            loop {
+                match self.get()?.as_str() {
+                    "*NOPASS" if !nopass => nopass = true,
+                    "*OMIT" if !omit => omit = true,
+                    _ => return Err("unsupported or duplicate parameter option".into()),
+                }
+                if !self.eat(":") {
+                    break;
+                }
+            }
+            self.need(")")?;
+            Mode::Optional {
+                constant: mode == Mode::Const,
+                omit,
+                nopass,
+            }
+        } else {
+            mode
+        };
+        if previous.last().is_some_and(|p| p.mode.nopass()) && !mode.nopass() {
+            return Err("required parameter after *NOPASS".into());
+        }
         Ok(Parameter { name, kind, mode })
     }
     fn kind(&mut self) -> Res<Kind> {
@@ -86,6 +114,16 @@ impl Tokens {
             };
             self.need(")")?;
             return Ok(ty);
+        }
+        if t == "TIMESTAMP" {
+            if self.eat("(") {
+                self.need("6")?;
+                self.need(")")?
+            }
+            return Ok(Kind::Timestamp);
+        }
+        if t == "POINTER" && self.peek() != "(" {
+            return Ok(Kind::HeapPointer);
         }
         if t == "POINTER" {
             self.need("(")?;
@@ -177,6 +215,7 @@ impl Tokens {
             "UDATE" | "UDAY" | "UMONTH" | "UYEAR" | "*DATE" | "*DAY" | "*MONTH" | "*YEAR" => {
                 Apply(format!("%{}", self.get()?), vec![])
             }
+            "*OMIT" => Fill(self.get()?),
             "*HIVAL" | "*LOVAL" => Fill(self.get()?),
             "*ALL" => {
                 self.get()?;
@@ -198,7 +237,7 @@ impl Tokens {
                 }
                 Fill(format!("*ALLX{}", &hex[1..]))
             }
-            "%PROC" | "%SHTDN" | "%PARMS" => {
+            "%STATUS" | "%PROC" | "%SHTDN" | "%PARMS" => {
                 let name = self.get()?;
                 if self.eat("(") {
                     self.need(")")?
@@ -385,6 +424,29 @@ impl Tokens {
                     }
                 }
             }
+            "%EDITC" => {
+                self.get()?;
+                self.need("(")?;
+                let value = self.expr(0)?;
+                self.need(":")?;
+                let code = self.get()?;
+                if !code.starts_with(char::from(39)) || code.len() != 2 {
+                    return Err("expected single edit code".into());
+                }
+                let currency = self.eat(":");
+                if currency {
+                    self.need("*CURSYM")?
+                }
+                self.need(")")?;
+                Apply(
+                    "%EDITC".into(),
+                    vec![
+                        value,
+                        Lit(Value::Text(code[1..].to_ascii_uppercase())),
+                        Lit(Value::Flag(currency)),
+                    ],
+                )
+            }
             "%XLATE" => {
                 self.get()?;
                 self.need("(")?;
@@ -483,6 +545,14 @@ impl Tokens {
                         return Err("invalid RPG III result type".into());
                     }
                     Op::ResultField(name, ty)
+                }
+                "AREA" => {
+                    self.need("(")?;
+                    let field = self.name()?;
+                    self.need(":")?;
+                    let key = self.literal_name()?;
+                    self.need(")")?;
+                    Op::Area(field, key)
                 }
                 "RETRN" => Op::ExitProgram,
                 "TAG" => Op::Label(self.name()?),
@@ -629,6 +699,29 @@ impl Tokens {
             self.need(")")?;
             self.need("=")?;
             Op::Substring(key, Box::new([start, len, self.expr(0)?]))
+        } else if matches!(self.peek(), "COMMIT" | "ROLBK") && self.0.len() == 1 {
+            Op::Transaction(self.get()? == "COMMIT")
+        } else if matches!(self.peek(), "IN" | "OUT") && self.0.get(1).is_some_and(|v| v != "=") {
+            let op = self.get()?;
+            let lock = self.eat("*LOCK");
+            Op::DataIo(op, self.field_name()?, lock)
+        } else if self.peek() == "TEST" && self.0.get(1).is_some_and(|s| s == "(") {
+            self.get()?;
+            self.need("(")?;
+            self.need("DE")?;
+            self.need(")")?;
+            self.need("*")?;
+            self.need("ISO")?;
+            Op::TestDate(self.field_name()?)
+        } else if self.eat("DEALLOC") {
+            let null = self.eat("(");
+            if null {
+                self.need("N")?;
+                self.need(")")?
+            }
+            Op::Release(self.field_name()?, null)
+        } else if self.eat("RESET") {
+            Op::Restore(self.field_name()?)
         } else if self.eat("CLEAR") {
             Op::Clear(self.field_name()?)
         } else if self.eat("LEAVE") {
@@ -766,6 +859,19 @@ impl Tokens {
             Op::Display(self.expr(0)?)
         } else {
             self.eat("EVAL");
+            if self.eat("%STR") {
+                self.need("(")?;
+                let args = self.args()?;
+                if args.len() != 2 {
+                    return Err("expected %STR(pointer:length)".into());
+                }
+                self.need("=")?;
+                let value = self.expr(0)?;
+                if !self.0.is_empty() {
+                    return Err("unexpected %STR operands".into());
+                }
+                return Ok(Op::StoreString(args, value));
+            }
             let k = self.field_name()?;
             if self.eat("(") {
                 let mut args = self.args()?;
@@ -844,6 +950,8 @@ fn lex(line: &str) -> Res<Vec<String>> {
                                 | "ASSERT-F(A)"
                                 | "ASSERT-T"
                                 | "ASSERT-F"
+                                | "IN"
+                                | "OUT"
                                 | "WHEN-IS"
                                 | "DOW"
                                 | "DOU"
@@ -942,6 +1050,7 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
         .is_some_and(|l| l.trim().eq_ignore_ascii_case("**free"));
     let mut free = full;
     let mut exports = std::collections::BTreeSet::new();
+    let mut edit = scalar::EditOptions::default();
     let mut warn_assert = None;
     let mut entry = None;
     let mut selections = Vec::new();
@@ -1212,7 +1321,7 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                         return Err("late CTL-OPT".into());
                     }
                     tokens
-                        .control(&mut entry, &mut warn_assert)
+                        .control(&mut entry, &mut warn_assert, &mut edit)
                         .map_err(|e| format!("line {line}: {e}"))?;
                     continue;
                 }
@@ -1225,6 +1334,34 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                 }
                 if tokens.peek() == "DCL-PROC" && tokens.0.get(2).is_some_and(|x| x == "EXPORT") {
                     exports.insert(tokens.0[1].clone());
+                }
+                let mut area = None;
+                if tokens.peek() == "DCL-S"
+                    && let Some(idx) =
+                        tokens.0.iter().enumerate().skip(3).find_map(|(i, t)| {
+                            (t == "DTAARA" && tokens.0[i - 1] != "(").then_some(i)
+                        })
+                {
+                    let mut option = Tokens(tokens.0.split_off(idx));
+                    option.need("DTAARA")?;
+                    area = Some(if option.eat("(") {
+                        let id = option.literal_name()?;
+                        option.need(")")?;
+                        id
+                    } else {
+                        tokens.0[1].clone()
+                    });
+                    tokens.0.extend(option.0);
+                }
+                let mut enroll = None;
+                if tokens.peek() == "DCL-F"
+                    && let Some(idx) =
+                        tokens.0.iter().enumerate().skip(2).find_map(|(i, t)| {
+                            (t == "COMMIT" && tokens.0[i - 1] != "(").then_some(i)
+                        })
+                {
+                    tokens.0.remove(idx);
+                    enroll = Some(tokens.0[1].clone());
                 }
                 let mut manual = false;
                 if tokens.peek() == "DCL-F"
@@ -1264,6 +1401,7 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                                 | Op::Positioned(..)
                                 | Op::Workstation(..)
                                 | Op::File(..)
+                                | Op::LikeRecord(..)
                                 | Op::ExternalDs(..)
                         )
                     {
@@ -1275,6 +1413,24 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                             op: Op::Entry(entry.take().unwrap()),
                         })
                     }
+                    let binding = if let Some(key) = area {
+                        let Op::Declare(
+                            name,
+                            Kind::Char(_) | Kind::Packed(..) | Kind::Decimal(..),
+                            None,
+                        ) = &op
+                        else {
+                            return Err("expected CHAR or decimal DTAARA without INZ".into());
+                        };
+                        Some(Op::Area(name.clone(), key))
+                    } else if let Some(k) = enroll {
+                        if !matches!(op, Op::File(_) | Op::QualifiedFile(_)) {
+                            return Err("expected disk file for COMMIT".into());
+                        }
+                        Some(Op::Enroll(k))
+                    } else {
+                        None
+                    };
                     let closed = if manual {
                         let (Op::File(spec) | Op::QualifiedFile(spec)) = &op else {
                             return Err("USROPN requires disk file".into());
@@ -1284,6 +1440,9 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                         None
                     };
                     body.push(Statement { line, op });
+                    if let Some(op) = binding {
+                        body.push(Statement { line, op })
+                    }
                     if let Some(k) = closed {
                         body.push(Statement {
                             line,
@@ -1353,6 +1512,7 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
     }
     let mut result = link(body, decl.templates, exports)?;
     state.collect(&mut result.body, unit)?;
+    result.edit = edit;
     result.shared = state.finish()?;
     Ok(result)
 }
@@ -1464,7 +1624,7 @@ pub(super) fn link(
                 return Err(format!("line {line}: expected global declaration"));
             }
             Declare(..) | Constant(..) | Like(..) | Array(..) | OrderedArray(..)
-            | ExternalDs(..)
+            | LikeRecord(..) | ExternalDs(..)
                 if !(stack.is_empty()
                     || stack.len() == 1 && matches!(body[stack[0]].op, Begin(_, true, _))) =>
             {
@@ -1497,6 +1657,7 @@ pub(super) fn link(
         }
     }
     Ok(Program {
+        edit: Default::default(),
         cycle: !body.iter().any(|s| matches!(s.op, Op::Entry(_))),
         shared: Default::default(),
         primary_format: None,
@@ -1625,7 +1786,7 @@ impl Declarations {
                 if t.eat("END-PI") {
                     Some(Op::Signature(result, params))
                 } else {
-                    params.push(t.parameter()?);
+                    params.push(t.parameter(&params)?);
                     self.block = Some(Interface(result, params));
                     None
                 }
@@ -1637,7 +1798,7 @@ impl Declarations {
                     if t.peek() == "*N" {
                         t.0[0] = format!("ARG{}", params.len() + 1);
                     }
-                    let param = t.parameter()?;
+                    let param = t.parameter(&params)?;
                     if ptr.starts_with("PGM:") && param.mode == Mode::Value {
                         return Err("EXTPGM VALUE unsupported".into());
                     }
@@ -1654,6 +1815,18 @@ impl Declarations {
                     t.need(")")?;
                     self.block = Some(Positioned(name, len, vec![]));
                     None
+                } else if t.eat("LIKEREC") {
+                    t.need("(")?;
+                    let format = t.field_name()?;
+                    if t.eat(":") {
+                        t.need("*INPUT")?
+                    }
+                    t.need(")")?;
+                    let template = t.eat("TEMPLATE");
+                    if !template {
+                        t.eat("INZ");
+                    }
+                    Some(Op::LikeRecord(name, format, template))
                 } else if t.peek() == "LIKEDS" {
                     let ty = t.kind()?;
                     t.eat("INZ");
@@ -1759,12 +1932,34 @@ impl Tokens {
         &mut self,
         entry: &mut Option<Option<String>>,
         warn_assert: &mut Option<bool>,
+        edit: &mut scalar::EditOptions,
     ) -> Res<()> {
         if self.0.is_empty() {
             return Err("empty CTL-OPT".into());
         }
         while !self.0.is_empty() {
             match self.get()?.as_str() {
+                "DECEDIT" if edit.decimal.is_none() => {
+                    self.need("(")?;
+                    let raw = self.get()?;
+                    edit.decimal = Some(match raw.as_str() {
+                        "'." => ('.', false),
+                        "'," => (',', false),
+                        "'0." => ('.', true),
+                        "'0," => (',', true),
+                        _ => return Err("unsupported DECEDIT".into()),
+                    });
+                    self.need(")")?
+                }
+                "CURSYM" if edit.currency.is_none() => {
+                    self.need("(")?;
+                    let raw = self.get()?;
+                    if raw.len() != 2 || !raw.starts_with(char::from(39)) || !raw.is_ascii() {
+                        return Err("expected one currency symbol".into());
+                    }
+                    edit.currency = Some(raw.as_bytes()[1] as char);
+                    self.need(")")?
+                }
                 "ASSERT" if warn_assert.is_none() => {
                     self.need("(")?;
                     *warn_assert = Some(match self.get()?.as_str() {
@@ -1982,9 +2177,11 @@ impl Tokens {
                 return Err("unsupported extender".into());
             }
         }
-        let special = if op.starts_with("SET") && self.eat("*LOVAL") {
+        let special = if op == "SETLL" && self.eat("*START")
+            || op.starts_with("SET") && self.eat("*LOVAL")
+        {
             Some(Search::Low)
-        } else if op.starts_with("SET") && self.eat("*HIVAL") {
+        } else if op == "SETLL" && self.eat("*END") || op.starts_with("SET") && self.eat("*HIVAL") {
             Some(Search::High)
         } else if !matches!(op.as_str(), "READ" | "READP") && self.eat("%KDS") {
             self.need("(")?;

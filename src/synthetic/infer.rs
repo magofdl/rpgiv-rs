@@ -105,6 +105,9 @@ impl Hints {
             .collect();
         for s in &p.body {
             match &s.op {
+                Op::Area(k, name) => {
+                    h.input.insert(format!("DTAARA:{name}"), k.clone());
+                }
                 Op::Constant(k, ty, value) => {
                     h.declared.insert(k.clone(), ty.clone());
                     h.values.insert(k.clone(), value.render());

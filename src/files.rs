@@ -46,6 +46,10 @@ pub(super) struct Database {
     pub(super) unqualified_fields: Map<String, BTreeSet<String>>,
     globals: Vec<(String, Kind)>,
     pub files: Map<String, File>,
+    pub(super) areas: Row,
+    area_values: Row,
+    locks: BTreeSet<String>,
+    committed: Map<String, File>,
     pub(super) closed: BTreeSet<String>,
     pub equal: Map<String, bool>,
     aliases: Map<String, String>,
@@ -55,6 +59,7 @@ impl Database {
         self.aliases.get(name).map_or(name, String::as_str)
     }
 }
+#[derive(Clone)]
 pub(super) struct File {
     prefix: String,
     keys: Vec<String>,
@@ -81,6 +86,7 @@ pub(super) fn prepare(p: &Program, f: &Fixture) -> Res<(Database, Layouts)> {
         }
     }
     let mut budget = 1_000_000usize;
+    let mut records = Map::<String, Option<String>>::new();
     let mut procedure = None;
     for s in &p.body {
         let id = match &s.op {
@@ -92,10 +98,16 @@ pub(super) fn prepare(p: &Program, f: &Fixture) -> Res<(Database, Layouts)> {
                 procedure = None;
                 continue;
             }
+            Op::LikeRecord(_, format, _) => records
+                .get(format)
+                .and_then(Option::as_ref)
+                .ok_or_else(|| format!("unknown or ambiguous record format {format}"))?,
             Op::ExternalDs(_, id, ..) => id,
             Op::File(spec) | Op::QualifiedFile(spec) => &spec.name,
             _ => continue,
         };
+        let id = id.clone();
+        let id = &id;
         if let Some(text) = f.members.get(&format!("DDS:{id}"))
             && !used.contains(id)
         {
@@ -109,7 +121,18 @@ pub(super) fn prepare(p: &Program, f: &Fixture) -> Res<(Database, Layouts)> {
             .get(id)
             .ok_or_else(|| format!("line {}: missing DDS format {id}", s.line))?;
         used.insert(id.clone());
-        if let Op::ExternalDs(name, ..) = &s.op {
+        if matches!(s.op, Op::File(_) | Op::QualifiedFile(_)) {
+            let key = if matches!(s.op, Op::QualifiedFile(_)) {
+                format!("{id}.{}", fmt.name)
+            } else {
+                fmt.name.clone()
+            };
+            records
+                .entry(key)
+                .and_modify(|value| *value = None)
+                .or_insert_with(|| Some(id.clone()));
+        }
+        if let Op::ExternalDs(name, ..) | Op::LikeRecord(name, ..) = &s.op {
             budget = budget
                 .checked_sub(fmt.fields.len() * 64)
                 .ok_or("layout storage limit")?;
@@ -425,6 +448,9 @@ impl<'a> Machine<'a> {
     }
     pub(super) fn concurrent_change(&mut self, change: &ConcurrentChange) -> Res<()> {
         let k = &change.file;
+        if self.db.committed.contains_key(k) {
+            return Err("concurrent change under commitment control unsupported".into());
+        }
         let file = self.db.files.get(k).ok_or("unknown concurrent file")?;
         if !file.update
             || file.current.is_some()
@@ -939,6 +965,106 @@ impl Machine<'_> {
             {
                 return Err(format!("unused INFDS events {k}"));
             }
+        }
+        Ok(())
+    }
+}
+
+impl Machine<'_> {
+    pub(super) fn data_io(&mut self, op: &str, k: &str, lock: bool) -> Res<()> {
+        let key = self.db.areas.get(k).ok_or("undeclared data area")?.clone();
+        self.permit(op, &key)?;
+        let held = self.db.locks.contains(&key);
+        match op {
+            "IN" => {
+                let raw = self
+                    .db
+                    .area_values
+                    .get(&key)
+                    .or_else(|| self.fixture.context.get(&format!("DTAARA:{key}")))
+                    .ok_or("missing data area")?;
+                self.assign(k, self.convert(k, raw)?)?;
+                if lock {
+                    self.db.locks.insert(key);
+                }
+            }
+            "OUT" if held => {
+                let value = self.formatted(k)?;
+                self.charge(128 + key.len() * 2 + value.len() * 2)?;
+                self.db.area_values.insert(key.clone(), value.clone());
+                if !lock {
+                    self.db.locks.remove(&key);
+                }
+                self.report
+                    .effects
+                    .push(Effect::DataArea { name: key, value })
+            }
+            "UNLOCK" if held => {
+                self.db.locks.remove(&key);
+            }
+            _ => return Err("data area not locked".into()),
+        }
+        Ok(())
+    }
+    fn file_snapshot(&mut self, k: &str, live: bool) -> Res<File> {
+        let f = if live {
+            &self.db.files[k]
+        } else {
+            &self.db.committed[k]
+        };
+        let size = 256
+            + f.order.len() * 8
+            + f.appended
+                .iter()
+                .chain(f.changes.values())
+                .map(|r| 128 + r.iter().map(|(k, v)| k.len() + v.len() + 80).sum::<usize>())
+                .sum::<usize>();
+        self.charge(size)?;
+        Ok(if live {
+            self.db.files[k].clone()
+        } else {
+            self.db.committed[k].clone()
+        })
+    }
+    pub(super) fn enroll(&mut self, k: &str) -> Res<()> {
+        if !self.db.files.contains_key(k)
+            || self
+                .fixture
+                .read_views
+                .iter()
+                .any(|(a, b)| a == k || b == k)
+        {
+            return Err("COMMIT requires an independent disk file".into());
+        }
+        let snapshot = self.file_snapshot(k, true)?;
+        self.db.committed.insert(k.into(), snapshot);
+        Ok(())
+    }
+    pub(super) fn transaction(&mut self, commit: bool) -> Res<()> {
+        let files: Vec<_> = self.db.committed.keys().cloned().collect();
+        if files.is_empty() {
+            return Err("no files under commitment control".into());
+        }
+        let mut next = Map::new();
+        for k in &files {
+            self.tick()?;
+            self.permit(if commit { "COMMIT" } else { "ROLBK" }, k)?;
+            let mut f = self.file_snapshot(k, commit)?;
+            f.current = None;
+            next.insert(k.clone(), f);
+        }
+        if commit {
+            for k in &files {
+                self.db.files.get_mut(k).unwrap().current = None;
+            }
+            self.db.committed = next;
+            self.report.effects.push(Effect::Commit(files))
+        } else {
+            for (k, f) in next {
+                self.flags(&k, false, false, Some(false));
+                self.db.files.insert(k, f);
+            }
+            self.report.effects.push(Effect::Rollback(files))
         }
         Ok(())
     }

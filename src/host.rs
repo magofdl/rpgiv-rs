@@ -59,6 +59,12 @@ pub enum Effect {
         name: String,
         args: Vec<String>,
     },
+    DataArea {
+        name: String,
+        value: String,
+    },
+    Commit(Vec<String>),
+    Rollback(Vec<String>),
     Send(Vec<String>),
 }
 #[derive(Debug, Default, Serialize)]
@@ -117,7 +123,8 @@ impl Machine<'_> {
     }
     pub(super) fn convert_as(t: &Kind, k: &str, raw: &str) -> Res<Value> {
         let v = match t {
-            Kind::Pointer => return Err("cannot load pointer".into()),
+            Kind::Timestamp => Value::Text(raw.to_owned()),
+            Kind::HeapPointer | Kind::Pointer => return Err("cannot load pointer".into()),
             Kind::Char(_) | Kind::VarChar(_) => Value::Text(raw.to_owned()),
             Kind::Void | Kind::Record(_) => return Err("expected scalar".into()),
             Kind::Int3 | Kind::Int | Kind::Decimal(..) | Kind::Packed(..) => decimal(raw)?,
@@ -255,6 +262,13 @@ impl Machine<'_> {
         ret: &Kind,
     ) -> Res<Value> {
         self.permit("CALL", name)?;
+        if params.is_some_and(|params| {
+            params
+                .iter()
+                .any(|p| matches!(p.mode, Mode::Optional { .. }))
+        }) {
+            return Err("optional external parameters unsupported".into());
+        }
         if params.is_some_and(|p| p.len() != args.len()) {
             return Err("wrong argument count".into());
         }
