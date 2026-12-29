@@ -1324,6 +1324,8 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
     if src.len() > 1_000_000 {
         return Err("expected source <= 1 MB".into());
     }
+    let mut module = ModuleInfo::default();
+    let src = module.arrays.split(src)?;
     let (src, mut data) = ctdata::Data::split(src)?;
     let mut body: Block = vec![];
     let mut buf = VecDeque::new();
@@ -1334,7 +1336,7 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
         .is_some_and(|l| l.trim().eq_ignore_ascii_case("**free"));
     let mut free = full;
     let mut exports = std::collections::BTreeSet::new();
-    let mut module = ModuleInfo::default();
+
     let mut edit = scalar::EditOptions::default();
     let mut user_nulls = false;
     let mut warn_assert = None;
@@ -1763,6 +1765,16 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                 if !user_nulls && tokens.0.iter().any(|s| s == "*NULLIND" || s == "%NULLIND") {
                     return Err("null indicators require ALWNULL(*USRCTL)".into());
                 }
+                if tokens.peek() == "DCL-S"
+                    && tokens.0.iter().any(|s| s == "DIM")
+                    && tokens
+                        .0
+                        .iter()
+                        .skip(3)
+                        .any(|s| matches!(s.as_str(), "FROMFILE" | "TOFILE"))
+                {
+                    tokens.array_transfer(&mut module.arrays)?;
+                }
                 data.options(&mut tokens)?;
                 let mut area = None;
                 if tokens.peek() == "DCL-S"
@@ -1957,6 +1969,11 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
     data.load(&mut body)?;
     let mut result = link(body, decl.templates, exports)?;
     state.collect(&mut result.body, unit)?;
+    let translation = module.first("FTRANS").map(str::to_owned);
+    if unit != 0 && !module.arrays.specs.is_empty() {
+        return Err("file arrays require entry module".into());
+    }
+    module.arrays.bind(&result.body, translation.as_deref())?;
     module.finish(&result)?;
     result.modules.push(module);
     result.edit = edit;
@@ -2619,9 +2636,9 @@ impl Tokens {
                     }
                     self.need(")")?
                 }
-                key @ ("GENLVL" | "PGMINFO" | "REQPREXP" | "THREAD" | "DFTNAME" | "OPTIMIZE"
-                | "PRFDTA" | "STGMDL" | "ALLOC" | "COPYRIGHT" | "TEXT" | "AUT"
-                | "BNDDIR" | "INDENT" | "ENBPFRCOL") => {
+                key @ ("FTRANS" | "GENLVL" | "PGMINFO" | "REQPREXP" | "THREAD" | "DFTNAME"
+                | "OPTIMIZE" | "PRFDTA" | "STGMDL" | "ALLOC" | "COPYRIGHT" | "TEXT"
+                | "AUT" | "BNDDIR" | "INDENT" | "ENBPFRCOL") => {
                     self.need("(")?;
                     let mut raw = vec![];
                     while !self.eat(")") {
@@ -2745,8 +2762,87 @@ impl Tokens {
             self.name()
         }
     }
+    fn array_transfer(&mut self, arrays: &mut array_io::Arrays) -> Res<()> {
+        let mut spec = array_io::Transfer {
+            per: 1,
+            ..Default::default()
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        let mut i = 3;
+        while i < self.0.len() {
+            if self.0[i - 1] == "("
+                || !matches!(
+                    self.0[i].as_str(),
+                    "PERRCD" | "FROMFILE" | "TOFILE" | "EXTFMT"
+                )
+            {
+                i += 1;
+                continue;
+            }
+            let mut opt = Tokens(self.0.split_off(i));
+            let kw = opt.get()?;
+            if !seen.insert(kw.clone()) {
+                return Err("duplicate file array option".into());
+            }
+            opt.need("(")?;
+            match kw.as_str() {
+                "FROMFILE" => spec.from = Some(opt.name()?),
+                "TOFILE" => spec.to = Some(opt.name()?),
+                "EXTFMT" => spec.format = Some(opt.name()?),
+                _ => spec.per = opt.size()? as usize,
+            }
+            opt.need(")")?;
+            self.0.extend(opt.0);
+        }
+        if spec.from.is_none()
+            || spec.per == 0
+            || self
+                .0
+                .iter()
+                .any(|v| matches!(v.as_str(), "CTDATA" | "ALT"))
+            || arrays.specs.insert(self.0[1].clone(), spec).is_some()
+        {
+            return Err("expected single prerun file array".into());
+        }
+        Ok(())
+    }
     fn file_spec(&mut self) -> Res<Op> {
         let name = self.name()?;
+        if matches!(self.peek(), "SEQ" | "DISK")
+            && self.0.get(1).is_some_and(|v| v == "(")
+            && self.0.get(2).is_some_and(|v| v.parse::<usize>().is_ok())
+        {
+            self.get()?;
+            self.need("(")?;
+            let width = self.size()? as usize;
+            self.need(")")?;
+            if !(1..=32766).contains(&width) {
+                return Err("invalid array record width".into());
+            }
+            let (mut input, mut output) = (false, false);
+            if self.eat("USAGE") {
+                self.need("(")?;
+                loop {
+                    match self.get()?.as_str() {
+                        "*INPUT" if !input => input = true,
+                        "*OUTPUT" if !output => output = true,
+                        _ => return Err("unsupported array usage".into()),
+                    }
+                    if !self.eat(":") {
+                        break;
+                    }
+                }
+                self.need(")")?;
+            } else {
+                input = true
+            }
+            return Ok(Op::ArrayDevice(array_io::Device {
+                name,
+                width,
+                input,
+                output,
+            }));
+        }
         if self.eat("PRINTER") {
             self.need("(")?;
             let width = self

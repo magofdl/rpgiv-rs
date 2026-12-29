@@ -1521,3 +1521,76 @@ fn packeven() {
         assert!(parse(&src.replace("4P 2", bad)).is_err())
     }
 }
+
+fn array_rows(rows: &[&str]) -> Fixture {
+    let mut f = Fixture::default();
+    f.tables.insert(
+        "SRC".into(),
+        rows.iter()
+            .map(|s| [("DATA".into(), s.to_string())].into())
+            .collect(),
+    );
+    f
+}
+fn written(r: &Report) -> Vec<&str> {
+    assert_eq!(r.error, None);
+    r.effects
+        .iter()
+        .filter_map(|e| match e {
+            rpgiv_rs::Effect::Write { row, .. } => Some(row["DATA"].as_str()),
+            _ => None,
+        })
+        .collect()
+}
+#[test]
+fn file_arrays() {
+    for (fmt, rows, out) in [
+        ("L", ["-123+456", "+789    "], ["+012+456", "+789    "]),
+        ("R", ["123-456+", "789+    "], ["012+456+", "789+    "]),
+    ] {
+        let src = format!(
+            "**free\ndcl-f src seq(8); dcl-f dest disk(8) usage(*output); dcl-s nums packed(3:1) dim(3) ascend fromfile(src) tofile(dest) extfmt({fmt}) perrcd(2); dsply nums(1); nums(1)=1.2; *inlr=*on;"
+        );
+        let p = parse(&src).unwrap();
+        let mut f = array_rows(&rows);
+        let r = p.run(&f);
+        assert_eq!(written(&r), out);
+        assert_eq!(r.output(), ["-12.3"]);
+        assert!(written(&parse(&src.replace("*on", "*off")).unwrap().run(&f)).is_empty());
+        f.deny.push("WRITE:DEST".into());
+        let r = p.run(&f);
+        assert!(r.error.unwrap().contains("permission denied"));
+        for bad in [
+            &[][..],
+            &["00000000", "0000    "],
+            &["x"],
+            &[rows[1], rows[0]],
+        ] {
+            assert!(p.run(&array_rows(bad)).error.is_some())
+        }
+        assert!(parse(&src.replace("seq(8)", "seq(7)")).is_err());
+    }
+}
+#[test]
+fn translate_arrays() {
+    let src = "**free
+ ctl-opt ftrans(*src);
+ dcl-f src disk(4) usage(*input:*output);
+ dcl-s items char(2) dim(2) fromfile(src) tofile(src) perrcd(2);
+ dsply items(1); items(2)='XY'; *inlr=*on;
+**FTRANS
+*EQUATE   SRC
+*EQUATE   61586259";
+    let f = array_rows(&["ab--"]);
+    for s in [
+        src.to_owned(),
+        src.replace("*EQUATE   SRC\n*EQUATE   ", "SRC       "),
+    ] {
+        let r = parse(&s).unwrap().run(&f);
+        assert_eq!(written(&r), ["abab"]);
+        assert_eq!(r.output(), ["XY"]);
+    }
+    for bad in ["61586258", "6180", "615", "zzzz"] {
+        assert!(parse(&src.replace("61586259", bad)).is_err())
+    }
+}

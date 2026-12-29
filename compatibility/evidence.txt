@@ -293,3 +293,7 @@ run language::sax_events operation XML-SAX
 run language::sax_events function %HANDLER %XML
 run language::binary_cells definition FLOAT BINDEC
 run language::packeven definition PACKEVEN
+run language::file_arrays definition EXTFMT FROMFILE TOFILE
+run language::file_arrays file SEQ
+run language::translate_arrays control FTRANS
+run language::translate_arrays special *FTRANS *EQUATE

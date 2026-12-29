@@ -179,6 +179,15 @@ impl Program {
                     prototypes.insert(alias);
                     continue;
                 }
+                Op::ArrayDevice(dev) => {
+                    if dev.input {
+                        out.require("tables", &dev.name, f.tables.contains_key(&dev.name))
+                    }
+                    if dev.output {
+                        out.operation("write", &dev.name)
+                    }
+                    continue;
+                }
                 Op::Printer(p) => {
                     out.operation("printer", &p.name);
                     continue;

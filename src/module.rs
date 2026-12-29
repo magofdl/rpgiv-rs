@@ -5,6 +5,7 @@ use std::sync::{Mutex, MutexGuard};
 
 #[derive(Debug, Default)]
 pub struct ModuleInfo {
+    pub(crate) arrays: array_io::Arrays,
     pub(crate) attributes: Map<String, Vec<String>>,
     pub(crate) exempt: BTreeSet<String>,
     pub(crate) selected: Map<String, bool>,

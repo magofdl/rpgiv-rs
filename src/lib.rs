@@ -17,6 +17,7 @@ mod dds;
 mod display_dds;
 pub use dds::parse_dds;
 pub use display_dds::parse_display_dds;
+mod array_io;
 mod files;
 mod fixed;
 mod legacy;
@@ -127,6 +128,7 @@ pub enum Op {
     Correspond(String, String),
     RoutedMessage(String, Box<(Expr, Expr, Option<Expr>)>),
     Message(bool, Expr),
+    ArrayDevice(array_io::Device),
     Printer(printer::Printer),
     PrintCard(String),
     Except(String),
@@ -1252,6 +1254,9 @@ impl Machine<'_> {
                 for index in 1..=*n {
                     self.declare(format!("{k}({index})"), t, t.init())?;
                 }
+                if self.frames.is_empty() {
+                    self.load_array_file(k)?
+                }
             }
             Substring(k, parts) => {
                 if matches!(
@@ -1360,7 +1365,7 @@ impl Machine<'_> {
                     return Err("CPF9898 escape message".into());
                 }
             }
-            Printer(_) | PrintCard(_) => (),
+            ArrayDevice(_) | Printer(_) | PrintCard(_) => (),
             Except(group) => self.print_group(group)?,
             Dump(enabled) => {
                 if *enabled {
@@ -1842,6 +1847,7 @@ impl Program {
                 .terminal
                 .finish(fixture)
                 .and_then(|_| m.finish_feedback())
+                .and_then(|_| m.flush_array_files())
                 .err();
         }
         for key in &fixture.observe {

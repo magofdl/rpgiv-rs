@@ -513,3 +513,32 @@ normalizes to zero. Special floating values are rejected. Contiguous
 fixed D subfields with explicit From and To positions can use PACKEVEN
 for a packed precision of twice the byte width minus two. Unsupported
 subfield options are rejected.
+
+## Prerun arrays
+
+Use program-described SEQ or DISK with a numeric record width and a
+global array in the entry unit. The fixture table contains one DATA
+string per row, including padding in the last row. Each input record
+must match the declared width and PERRCD. The adapter requires enough
+records for the full array. For example, with two records containing
+`-123+456` and `+789    `, the first element below is -12.3.
+
+```rpgle
+**free
+dcl-f source seq(8);
+dcl-f result disk(8) usage(*output);
+dcl-s nums packed(3:1) dim(3) fromfile(source) tofile(result)
+      perrcd(2) extfmt(L);
+nums(1) = 1.2;
+*inlr = *on;
+```
+
+With LR on and normal completion, TOFILE emits ordered Write effects with
+one DATA field. A combined input and output device uses
+`usage(*input:*output)`. CHAR arrays and numeric L, R and synthetic ASCII
+zoned S formats are supported. FTRANS(*SRC) accepts an ASCII subset of
+**FTRANS records with file names, *FILES or one *EQUATE group. It maps
+external bytes to internal bytes on read and reverses the explicit pairs
+on write. Unmapped bytes pass through. This applies only to the prerun
+array adapter. CTDATA output, alternate array pairs on disk and arbitrary
+binary file transfers remain outside this subset.

@@ -36,10 +36,9 @@ pub(crate) fn expand_tracking(
             if data.is_none() && depth > 0 && i == 0 && line.trim().eq_ignore_ascii_case("**free") {
                 continue;
             }
-            if line
-                .get(..8)
-                .is_some_and(|s| s.eq_ignore_ascii_case("**CTDATA"))
-                && branches.is_empty()
+            if line.get(..8).is_some_and(|s| {
+                s.eq_ignore_ascii_case("**CTDATA") || s.eq_ignore_ascii_case("**FTRANS")
+            }) && branches.is_empty()
             {
                 *data = Some(true)
             }
