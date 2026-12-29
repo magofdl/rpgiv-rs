@@ -5,6 +5,7 @@ use std::sync::{Mutex, MutexGuard};
 
 #[derive(Debug, Default)]
 pub struct ModuleInfo {
+    pub(crate) field_names: Map<(String, usize), dds::Names>,
     pub(crate) collation: Map<u8, u8>,
     pub(crate) normal: BTreeSet<String>,
     pub(crate) noopt: BTreeSet<String>,
@@ -100,6 +101,9 @@ impl ModuleInfo {
             {
                 return Err("unbound SPECIAL PLIST".into());
             }
+        }
+        if self.first("DFTACTGRP") == Some("*YES") && self.first("ACTGRP").is_some() {
+            return Err("ACTGRP requires DFTACTGRP(*NO)".into());
         }
         self.calls.validate(p)?;
         let mut visible = p.exports.clone();

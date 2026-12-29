@@ -76,6 +76,15 @@ impl Machine<'_> {
     }
     pub(super) fn resolve(&self, k: &str) -> Option<Target> {
         let frame = self.frames.last()?;
+        if let Some((root, field)) = k.split_once('.')
+            && let Some(file) = frame.files.get(root)
+        {
+            return Some(Target {
+                depth: 0,
+                key: format!("{file}.{field}"),
+                readonly: true,
+            });
+        }
         if frame.aliases.is_empty() {
             return None;
         }
@@ -125,7 +134,11 @@ impl Machine<'_> {
         let Expr::Var(k) = expr else {
             return Err("reference requires a field".into());
         };
-        if !self.compatible_fields(&self.field(k)?.0, &param.kind) {
+        if matches!(param.mode, Mode::VarSize(_)) {
+            if !matches!(self.field(k)?.0, Kind::Char(_)) {
+                return Err("*VARSIZE requires fixed character field".into());
+            }
+        } else if !self.compatible_fields(&self.field(k)?.0, &param.kind) {
             return Err(format!("incompatible reference {k}"));
         }
         let mut t = self.resolve(k).unwrap_or_else(|| {

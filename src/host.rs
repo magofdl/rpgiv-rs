@@ -143,7 +143,10 @@ impl Report {
 impl Machine<'_> {
     pub(super) fn permit(&self, action: &str, k: &str) -> Res<()> {
         let request = format!("{action}:{k}");
-        if self.fixture.deny.contains(&request) {
+        let profile = self.program.modules[0].first("USRPRF").unwrap_or("*USER");
+        if self.fixture.deny.contains(&request)
+            || self.fixture.deny.contains(&format!("{profile}:{request}"))
+        {
             Err(format!("permission denied {request}"))
         } else {
             Ok(())
@@ -306,9 +309,12 @@ impl Machine<'_> {
         self.permit("CALL", name)?;
         self.profile_external();
         if params.is_some_and(|params| {
-            params
-                .iter()
-                .any(|p| matches!(p.mode, Mode::NullRef(_) | Mode::Optional { .. }))
+            params.iter().any(|p| {
+                matches!(
+                    p.mode,
+                    Mode::File(_) | Mode::VarSize(_) | Mode::NullRef(_) | Mode::Optional { .. }
+                )
+            })
         }) {
             return Err("optional external parameters unsupported".into());
         }

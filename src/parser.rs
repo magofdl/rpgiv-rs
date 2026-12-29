@@ -59,6 +59,16 @@ impl Tokens {
     }
     fn parameter(&mut self, previous: &[Parameter]) -> Res<Parameter> {
         let name = self.name()?;
+        if self.eat("LIKEFILE") {
+            self.need("(")?;
+            let file = self.name()?;
+            self.need(")")?;
+            return Ok(Parameter {
+                name,
+                kind: Kind::Void,
+                mode: Mode::File(file),
+            });
+        }
         let kind = self.kind()?;
         let mode = if self.eat("CONST") {
             Mode::Const
@@ -69,7 +79,13 @@ impl Tokens {
         };
         let mode = if self.eat("OPTIONS") {
             self.need("(")?;
-            if self.eat("*NULLIND") {
+            if self.eat("*VARSIZE") {
+                if mode == Mode::Value || !matches!(kind, Kind::Char(_)) {
+                    return Err("*VARSIZE requires CHAR by reference".into());
+                }
+                self.need(")")?;
+                Mode::VarSize(mode == Mode::Const)
+            } else if self.eat("*NULLIND") {
                 if mode == Mode::Value || matches!(kind, Kind::Record(_)) {
                     return Err("NULLIND requires a scalar reference".into());
                 }
@@ -1402,6 +1418,7 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
         return Err("expected source <= 1 MB".into());
     }
     let mut module = ModuleInfo::default();
+    let mut file_templates = Map::<String, VecDeque<String>>::new();
     let src = module.collation_cards(src)?;
     let src = module.arrays.split(src)?;
     let (src, mut data) = ctdata::Data::split(src)?;
@@ -2384,6 +2401,55 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                     tokens.0.remove(idx);
                     enroll = Some(tokens.0[1].clone());
                 }
+                let mut inherited = None;
+                if tokens.peek() == "DCL-F" && tokens.0.len() >= 3 {
+                    if let Some(i) =
+                        tokens.0.iter().enumerate().skip(2).find_map(|(i, s)| {
+                            (s == "TEMPLATE" && tokens.0[i - 1] != "(").then_some(i)
+                        })
+                    {
+                        if enroll.is_some()
+                            || decl.in_proc
+                            || decl.block.is_some()
+                            || tokens.0.iter().any(|s| s == "USROPN")
+                        {
+                            return Err("invalid file template".into());
+                        }
+                        tokens.0.remove(i);
+                        tokens.need("DCL-F")?;
+                        let options = tokens.0.iter().skip(1).cloned().collect();
+                        let Op::QualifiedFile(spec) = tokens.file_spec()? else {
+                            return Err("file template requires QUALIFIED".into());
+                        };
+                        if spec.static_file
+                            || spec.update
+                            || spec.add
+                            || spec.table.is_some()
+                            || file_templates.insert(spec.name, options).is_some()
+                        {
+                            return Err("invalid or duplicate input template".into());
+                        }
+                        continue;
+                    }
+                    if tokens.0[2] == "LIKEFILE" {
+                        let mut opts = Tokens(tokens.0.split_off(2));
+                        opts.need("LIKEFILE")?;
+                        opts.need("(")?;
+                        let parent = opts.name()?;
+                        opts.need(")")?;
+                        let base = file_templates.get(&parent).ok_or("unknown file template")?;
+                        if !opts.0.is_empty() && opts.peek() != "EXTFILE" && opts.peek() != "USROPN"
+                        {
+                            return Err("unsupported LIKEFILE override".into());
+                        }
+                        if base.len() + opts.0.len() > 126 {
+                            return Err("file template expansion limit".into());
+                        }
+                        tokens.0.extend(base.iter().cloned());
+                        tokens.0.extend(opts.0);
+                        inherited = Some(parent)
+                    }
+                }
                 let mut manual = false;
                 if tokens.peek() == "DCL-F"
                     && let Some(idx) =
@@ -2394,10 +2460,20 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                     tokens.0.remove(idx);
                     manual = true;
                 }
+                decl.line = line;
                 if let Some(mut op) = decl
                     .statement(tokens)
                     .map_err(|e| format!("line {line}: {e}"))?
                 {
+                    if let Some(parent) = inherited {
+                        let Op::QualifiedFile(spec) = &mut op else {
+                            return Err("expected qualified file".into());
+                        };
+                        if spec.update || spec.add {
+                            return Err("LIKEFILE requires input".into());
+                        }
+                        spec.template = Some(parent)
+                    }
                     if matches!(op, Op::Nullable(..)) && !user_nulls {
                         return Err("NULLIND requires ALWNULL(*USRCTL)".into());
                     }
@@ -2579,6 +2655,7 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
         return Err("file arrays require entry module".into());
     }
     module.arrays.bind(&result.body, translation.as_deref())?;
+    module.field_names = decl.field_names;
     module.finish(&result)?;
     result.modules.push(module);
     result.edit = edit;
@@ -2774,7 +2851,7 @@ pub(super) fn link(
 enum Declaration {
     Enumeration(String, Option<Kind>),
     Typed(String, Kind, Option<Value>, bool),
-    ExternalEnd,
+    ExternalEnd((String, usize)),
     Structure,
     Positioned(String, usize, Vec<(String, Kind, usize)>),
     Template(String, Vec<(String, Kind, u32)>, bool),
@@ -2783,6 +2860,8 @@ enum Declaration {
 }
 #[derive(Default)]
 struct Declarations {
+    line: usize,
+    field_names: Map<(String, usize), dds::Names>,
     enums: Map<String, (Kind, Value)>,
     in_proc: bool,
     next_overlay: Map<String, usize>,
@@ -2881,8 +2960,26 @@ impl Declarations {
                     return Ok(Some(Op::Constant(format!("{prefix}{name}"), kind, value)));
                 }
             }
-            Some(ExternalEnd) => {
-                t.need("END-DS")?;
+            Some(ExternalEnd(key)) => {
+                if !t.eat("END-DS") {
+                    let _ = t.eat("DCL-SUBF");
+                    let local = t.name()?;
+                    t.need("EXTFLD")?;
+                    t.need("(")?;
+                    let src = t.literal_name()?;
+                    t.need(")")?;
+                    if self
+                        .field_names
+                        .get_mut(&key)
+                        .ok_or("missing DS")?
+                        .replacements
+                        .insert(src, local)
+                        .is_some()
+                    {
+                        return Err("duplicate EXTFLD".into());
+                    }
+                    self.block = Some(ExternalEnd(key));
+                }
                 None
             }
             Some(Positioned(name, len, mut fields)) => {
@@ -3056,11 +3153,23 @@ impl Declarations {
                         let mut qualified = false;
                         let mut template = false;
                         let mut external = None;
+                        let mut names = dds::Names::default();
                         while !t.0.is_empty() {
                             if !qualified && t.eat("QUALIFIED") {
                                 qualified = true
                             } else if !template && t.eat("TEMPLATE") {
                                 template = true
+                            } else if !names.alias && t.eat("ALIAS") {
+                                names.alias = true
+                            } else if names.prefix.is_none() && t.eat("PREFIX") {
+                                t.need("(")?;
+                                let prefix = t.literal_name()?;
+                                if prefix.len() > 100 || !prefix.chars().all(name_char) {
+                                    return Err("invalid DS prefix".into());
+                                }
+                                let skip = if t.eat(":") { t.size()? as usize } else { 0 };
+                                t.need(")")?;
+                                names.prefix = Some((prefix, skip))
                             } else if external.is_none() && t.eat("EXTNAME") {
                                 t.need("(")?;
                                 external = Some(t.literal_name()?);
@@ -3070,7 +3179,11 @@ impl Declarations {
                             }
                         }
                         self.external.insert(name.clone());
-                        self.block = Some(ExternalEnd);
+                        let key = (name.clone(), self.line);
+                        if self.field_names.insert(key.clone(), names).is_some() {
+                            return Err("duplicate external DS on line".into());
+                        }
+                        self.block = Some(ExternalEnd(key));
                         return Ok(Some(Op::ExternalDs(
                             name,
                             external.ok_or("missing EXTNAME")?,
@@ -3186,6 +3299,33 @@ impl Tokens {
         }
         while !self.0.is_empty() {
             match self.get()?.as_str() {
+                key @ ("ACTGRP" | "DFTACTGRP" | "USRPRF" | "EXPROPTS") => {
+                    self.need("(")?;
+                    let raw = self.get()?;
+                    self.need(")")?;
+                    let ok = match key {
+                        "DFTACTGRP" => matches!(raw.as_str(), "*YES" | "*NO"),
+                        "ACTGRP" => {
+                            matches!(raw.as_str(), "*CALLER" | "*NEW")
+                                || raw.strip_prefix(char::from(39)).is_some_and(|n| {
+                                    !n.is_empty() && n.len() <= 10 && n.chars().all(name_char)
+                                })
+                        }
+                        "USRPRF" => matches!(raw.as_str(), "*USER" | "*OWNER"),
+                        _ => raw == "*STRICTKEYS",
+                    };
+                    if !ok
+                        || module
+                            .attributes
+                            .insert(
+                                key.into(),
+                                vec![raw.trim_start_matches(char::from(39)).to_ascii_uppercase()],
+                            )
+                            .is_some()
+                    {
+                        return Err(format!("invalid or repeated {key}"));
+                    }
+                }
                 "CCSID" => {
                     self.need("(")?;
                     let family = self.get()?;
@@ -3584,6 +3724,7 @@ impl Tokens {
         let mut formats = None;
         let mut alias = false;
         let mut block = None;
+        let (mut table, mut description, mut rename) = (None, None, None);
         let mut static_file = false;
         let mut external = None;
         let mut on_error = None;
@@ -3593,7 +3734,24 @@ impl Tokens {
         let mut update = false;
         let mut add = false;
         while !self.0.is_empty() {
-            if !static_file && self.eat("STATIC") {
+            if table.is_none() && self.eat("EXTFILE") {
+                self.need("(")?;
+                if !self.peek().starts_with(char::from(39)) {
+                    return Err("expected literal external file".into());
+                }
+                table = Some(self.literal_name()?);
+                self.need(")")?
+            } else if description.is_none() && self.eat("EXTDESC") {
+                self.need("(")?;
+                description = Some(self.literal_name()?);
+                self.need(")")?
+            } else if rename.is_none() && self.eat("RENAME") {
+                self.need("(")?;
+                let src = self.name()?;
+                self.need(":")?;
+                rename = Some((src, self.name()?));
+                self.need(")")?
+            } else if !static_file && self.eat("STATIC") {
                 static_file = true
             } else if external.is_none() && self.eat("EXTIND") {
                 self.need("(")?;
@@ -3689,7 +3847,14 @@ impl Tokens {
         {
             return Err("unsupported local file or adapter options".into());
         }
+        if table.is_some() && (update || add) {
+            return Err("EXTFILE supports input only".into());
+        }
         let spec = FileSpec {
+            table,
+            description,
+            rename,
+            template: None,
             static_file,
             external,
             on_error,

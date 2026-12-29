@@ -2284,3 +2284,105 @@ fn class_card() {
     assert_eq!(r.output(), ["1"]);
     assert!(parse(&src.replace("CLASS", "OTHER")).is_err());
 }
+#[test]
+fn file_parameter() {
+    let f:Fixture=serde_json::from_value(serde_json::json!({"members":{"DDS:WOOD":"     A          R WOODR\n     A            SKU            2A"},"tables":{"BOX":[{"SKU":"AB"},{"SKU":"CD"}]}})).unwrap();
+    let src = "**free\ndcl-f model template qualified extdesc('WOOD') rename(woodr:item); dcl-f stock likefile(model) extfile('BOX'); take(stock); read stock.item; dsply stock.sku; dcl-proc take; dcl-pi *n; input likefile(model); end-pi; read input; dsply input.sku; end-proc;";
+    let p = parse(src).unwrap();
+    let info = p.dependencies(&f).unwrap();
+    assert!(info.missing.is_empty(), "{:?}", info.missing);
+    let r = p.run(&f);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["AB", "CD"]);
+    assert!(
+        parse(&src.replace("woodr:item", "bad:item"))
+            .unwrap()
+            .run(&f)
+            .error
+            .is_some()
+    );
+    let bad = parse(&src.replace("input likefile(model)", "input likefile(other)")).unwrap();
+    assert!(bad.run(&f).error.unwrap().contains("incompatible file"));
+}
+#[test]
+fn external_names() {
+    let mut f = Fixture::default();
+    f.members.insert("DDS:WOOD".into(),format!("     A          R WOODR\n{:<44}ALIAS(LONGNAME)\n     A            XYCODE         2A\n     A            XYNOTE         2A","     A            XYNO           2A"));
+    let src = "**free\ndcl-ds info extname('WOOD') qualified alias prefix(p_:2); local extfld('XYNOTE'); end-ds; info.p_longname='AB'; info.p_code='CD'; info.local='EF'; dsply info.p_longname+info.p_code+info.local;";
+    let r = parse(src).unwrap().run(&f);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["ABCDEF"]);
+    for bad in ["UNKNOWN", "XYCODE"] {
+        assert!(
+            parse(&src.replace("XYNOTE", bad))
+                .unwrap()
+                .run(&f)
+                .error
+                .is_some()
+        )
+    }
+}
+#[test]
+fn var_ref() {
+    let src = "**free\ndcl-s text char(2) inz('AB'); change(text); dsply text; dcl-proc change; dcl-pi *n; arg char(9) options(*varsize); end-pi; arg='XY'; end-proc;";
+    let r = parse(src).unwrap().run(&Fixture::default());
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["XY"]);
+    assert!(
+        parse(&src.replace(" options(*varsize)", ""))
+            .unwrap()
+            .run(&Fixture::default())
+            .error
+            .is_some()
+    )
+}
+#[test]
+fn define_card() {
+    let src = "     D field           S              9P 0\n     C     *LIKE         DEFINE    FIELD         KEYVAL\n     C                   EVAL      keyval = 42\n     C     keyval        DSPLY";
+    let r = parse(src).unwrap().run(&Fixture::default());
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["42"]);
+    assert!(parse(&src.replace("*LIKE", "*BAD ")).is_err());
+}
+#[test]
+fn job_policy() {
+    let mut f = Fixture {
+        observe: vec!["*MODULE.ACTGRP".into()],
+        deny: vec!["*USER:CALL:SEND".into()],
+        ..Default::default()
+    };
+    f.context.insert("ACTGRP".into(), "TEST".into());
+    for (opt, group) in [
+        ("dftactgrp(*no) actgrp(*caller)", "TEST"),
+        ("dftactgrp(*yes)", "*DFTACTGRP"),
+    ] {
+        let src = format!("**free\nctl-opt {opt} usrprf(*owner); callp send('ok');");
+        let r = parse(&src).unwrap().run(&f);
+        assert_eq!(r.error, None);
+        assert_eq!(r.observed["*MODULE.ACTGRP"], group);
+        assert!(
+            parse(&src.replace("*owner", "*user"))
+                .unwrap()
+                .run(&f)
+                .error
+                .unwrap()
+                .contains("permission")
+        );
+    }
+}
+#[test]
+fn strict_keys() {
+    let f:Fixture=serde_json::from_value(serde_json::json!({"members":{"DDS:WOOD":"     A          R WOODR\n     A            ID             3P 0\n     A          K ID"},"tables":{"WOOD":[{"ID":"2"}]}})).unwrap();
+    let src = "**free\nctl-opt expropts(*strictkeys); dcl-f wood keyed; dcl-s id2 packed(3:0) inz(2); chain (id2) wood; dsply id;";
+    let r = parse(src).unwrap().run(&f);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["2"]);
+    assert!(
+        parse(&src.replace("packed(3", "packed(4"))
+            .unwrap()
+            .run(&f)
+            .error
+            .unwrap()
+            .contains("strict key")
+    );
+}

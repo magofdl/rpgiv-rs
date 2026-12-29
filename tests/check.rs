@@ -1496,12 +1496,8 @@ fn runtime_printer_readiness_is_independent_of_compile_status_and_catalog() {
     assert_eq!(printer["opening"], "program_entry");
     assert_eq!(printer["availability"], "unverified");
     assert!(printer["risk"].is_null());
-    assert!(
-        base["units"][0]["interpreter"]
-            .as_str()
-            .unwrap()
-            .contains("unsupported")
-    );
+    assert_eq!(base["units"][0]["interpreter"], "supported");
+    assert!(rpgiv_rs::parse("**free\nctl-opt dftactgrp(*yes) actgrp(*caller);").is_err());
     tmp.write("catalog/empty.json", r#"{"QPRINT":{"OUT":["TEXT"]}}"#);
     assert_eq!(
         cli(&root, &["--catalog", &catalog], 0)["units"][0]["printers"][0],

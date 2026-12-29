@@ -63,3 +63,14 @@ test another ... ok
             text = (Path(d) / "summary.md").read_text(encoding="utf8")
             self.assertIn("651 entries have no mapped evidence", text)
             self.assertIn("652 entries lack an execution example", text)
+
+    def test_execution_gate_rejects_static_only_rows(self):
+        rows = report.inventory()
+        for row in rows.values():
+            row["run"] = ["sample::ok"]
+        report.require_execution(rows)
+        key = ("RPG/400", "operation", "READ")
+        rows[key]["run"] = []
+        rows[key]["check"] = ["sample::check"]
+        with self.assertRaisesRegex(ValueError, "RPG/400 / operation / READ"):
+            report.require_execution(rows)

@@ -160,3 +160,43 @@ pub(super) fn disk_schema(text: &str, spec: &FileSpec, datetime: bool) -> Res<Fo
     }
     selected.ok_or_else(|| "no disk format selected".into())
 }
+
+#[derive(Debug, Default)]
+pub(crate) struct Names {
+    pub alias: bool,
+    pub prefix: Option<(String, usize)>,
+    pub replacements: Row,
+}
+impl Names {
+    pub fn layout(&self, fmt: &Format) -> Res<Vec<(String, Kind, u32)>> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut fields = vec![];
+        let mut used = 0;
+        for (k, ty) in &fmt.fields {
+            let alias = fmt.aliases.get(k).filter(|_| self.alias);
+            let base = alias.unwrap_or(k);
+            let name = if let Some(local) = self.replacements.get(base) {
+                used += 1;
+                local.clone()
+            } else if let Some((prefix, skip)) = &self.prefix {
+                let offset = if alias.is_some() { 0 } else { *skip };
+                format!(
+                    "{prefix}{}",
+                    base.get(offset..)
+                        .filter(|s| !s.is_empty())
+                        .ok_or("invalid prefix replacement")?
+                )
+            } else {
+                base.clone()
+            };
+            if !seen.insert(name.clone()) {
+                return Err("duplicate external field name".into());
+            }
+            fields.push((name, ty.clone(), 0))
+        }
+        if used != self.replacements.len() {
+            return Err("unknown EXTFLD".into());
+        }
+        Ok(fields)
+    }
+}

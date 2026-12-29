@@ -339,3 +339,10 @@ run language::allocation_and_binding control ALLOC BNDDIR
 run language::instance_method definition OBJECT
 run language::instance_method function %THIS
 run language::class_card definition CLASS
+run language::file_parameter file EXTFILE LIKEFILE RENAME TEMPLATE
+run language::file_parameter definition LIKEFILE
+run language::external_names definition ALIAS EXTFLD PREFIX
+run language::job_policy control ACTGRP DFTACTGRP USRPRF
+run language::strict_keys control EXPROPTS
+run language::define_card operation DEFINE
+run language::var_ref special *VARSIZE

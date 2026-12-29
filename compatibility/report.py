@@ -144,6 +144,11 @@ def write(rows, output, native):
     print(report)
 
 
+def require_execution(rows):
+    missing = [" / ".join(key) for key, row in rows.items() if not row["run"]]
+    require(not missing, "Missing execution examples for " + ", ".join(missing))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundle", type=Path, action="append", default=[])
@@ -158,6 +163,7 @@ def main():
     lines = (HERE / "evidence.txt").read_text(encoding="utf8").splitlines()
     apply(rows, lines, passed, native)
     write(list(rows.values()), args.out, native)
+    require_execution(rows)
 
 
 if __name__ == "__main__":

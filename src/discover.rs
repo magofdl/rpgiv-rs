@@ -219,10 +219,7 @@ impl Program {
                 Op::File(spec) | Op::QualifiedFile(spec) => {
                     let k = &spec.name;
                     files.insert(k.clone());
-                    let table = spec
-                        .member
-                        .as_ref()
-                        .map_or_else(|| k.clone(), |m| format!("{k}({m})"));
+                    let table = spec.table_key();
                     out.require("tables", &table, f.tables.contains_key(&table));
                     if let Some(handler) = &spec.handler {
                         out.require("calls", handler, f.calls.contains_key(handler))
@@ -236,7 +233,7 @@ impl Program {
                     if spec.feedback.is_some() {
                         out.require("feedback", k, f.feedback.contains_key(k));
                     }
-                    k
+                    spec.description.as_ref().unwrap_or(k)
                 }
                 Op::ExternalDs(_, id, ..) => id,
                 _ => continue,
@@ -256,10 +253,17 @@ impl Program {
             if let Op::ExternalDs(name, ..) = &s.op {
                 layouts.insert(name, id);
             } else if let Some(fmt) = formats.get(id) {
+                let (file, record) = match &s.op {
+                    Op::File(spec) | Op::QualifiedFile(spec) => (
+                        &spec.name,
+                        spec.rename.as_ref().map_or(&fmt.name, |(_, new)| new),
+                    ),
+                    _ => (id, &fmt.name),
+                };
                 files.insert(if matches!(s.op, Op::QualifiedFile(_)) {
-                    format!("{id}.{}", fmt.name)
+                    format!("{file}.{record}")
                 } else {
-                    fmt.name.clone()
+                    record.clone()
                 });
                 if matches!(&s.op,Op::File(spec)|Op::QualifiedFile(spec) if spec.keyed) {
                     out.require("keys", id, !fmt.keys.is_empty());
@@ -275,13 +279,22 @@ impl Program {
                 out.keys.insert(name.clone(), path.keys.clone());
             }
         }
+        let mut file_args = Set::new();
         for s in &p.body {
             use Op::*;
             match &s.op {
+                Signature(_, args) => {
+                    for param in args {
+                        if matches!(param.mode, Mode::File(_)) {
+                            file_args.insert(param.name.clone());
+                        }
+                    }
+                }
+                End(true) => file_args.clear(),
                 Entry(None) => out.require("entry", "", f.entry.is_some()),
                 Read(k) => {
                     out.operation("read", k);
-                    if !files.contains(k) {
+                    if !files.contains(k) && !file_args.contains(k) {
                         out.require("tables", k, f.tables.contains_key(k))
                     }
                 }

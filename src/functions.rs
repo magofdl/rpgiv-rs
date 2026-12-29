@@ -399,6 +399,17 @@ impl Machine<'_> {
                 locals.insert(name.clone(), (ty.clone(), ty.init()));
                 continue;
             }
+            if let Mode::File(template) = mode {
+                let Expr::Var(source) = arg else {
+                    return Err("LIKEFILE requires a file".into());
+                };
+                let actual = self.disk_name(source);
+                if !self.db.files.contains_key(actual)||!p.body.iter().any(|s|matches!(&s.op,Op::QualifiedFile(spec) if spec.name==actual&&spec.template.as_ref()==Some(template))){return Err("incompatible file argument".into())}
+                if frame.files.insert(name.clone(), actual.into()).is_some() {
+                    return Err("duplicate file argument".into());
+                }
+                continue;
+            }
             self.check_exact(param, arg)?;
             if mode.reference() || matches!(ty, Kind::Record(_)) {
                 if *mode == Mode::Value {

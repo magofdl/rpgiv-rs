@@ -187,6 +187,15 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                 col(50, 63),
             );
             let body = match op.as_str() {
+                "DEFINE"
+                    if a.eq_ignore_ascii_case("*LIKE")
+                        && !b.is_empty()
+                        && !r.is_empty()
+                        && cond.is_empty()
+                        && col(64, 80).is_empty() =>
+                {
+                    format!("dcl-s {r} like({b})")
+                }
                 "FOR" | "RETURN" | "EVALR" | "EVAL-CORR" | "EVAL" | "IF" | "WHEN" | "DOW"
                 | "DOU" | "CALLP"
                     if a.is_empty() =>

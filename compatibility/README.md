@@ -639,3 +639,30 @@ RPG procedure. The fixture substitutes for the Java caller. %THIS returns
 a typed opaque identity in that invocation. Fixed D type O with CLASS and
 free OBJECT support null, assignment and equality for matching classes.
 There is no JVM, JNI, inheritance, static method or constructor dispatch.
+
+### File contracts and job simulation
+
+A qualified input TEMPLATE can supply EXTDESC and RENAME to a LIKEFILE
+instance. EXTFILE selects a literal input table. Supply the DDS in
+`members["DDS:description"]`. A local LIKEFILE parameter borrows the
+same cursor and supports reading qualified fields. The model checks
+the declared template identity and does not infer compatibility between
+unrelated templates. It does not provide a general file-handle ABI.
+For external DS fields, ALIAS selects the DDS alias, an explicit EXTFLD
+overrides PREFIX, and prefix replacement skips characters on non-aliased
+names. Duplicate or unknown mappings are rejected.
+
+The fixed *LIKE DEFINE form derives a standalone field. OPTIONS(*VARSIZE)
+accepts fixed CHAR references of differing widths in local calls and limits
+access to the actual field. EXPROPTS(*STRICTKEYS) checks scalar key fields
+against the file type and rejects untyped expressions. Observe
+`*MODULE.ACTGRP` to inspect a local activation-group label, with context
+`ACTGRP` for *CALLER. DFTACTGRP(*YES) selects the default group. Each run
+remains isolated. USRPRF selects a fixture denial namespace, for example
+`*USER:CALL:SEND`. Unqualified denials always apply. The model does not
+provide adopted authority or persistent IBM i job state.
+
+The report command writes the matrix and then fails if any inventory entry
+has lost all passing execution examples. This protects the example count.
+It does not measure branch coverage, all operand combinations or native
+compatibility.

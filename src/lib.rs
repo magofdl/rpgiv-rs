@@ -514,6 +514,8 @@ type Fields = Map<String, (Kind, Value)>;
 type Layouts = Map<String, Vec<(String, Kind, u32)>>;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mode {
+    VarSize(bool),
+    File(String),
     NullRef(bool),
     CString {
         convert: bool,
@@ -542,6 +544,7 @@ impl Mode {
         matches!(
             self,
             Self::Const
+                | Self::VarSize(true)
                 | Self::NullRef(true)
                 | Self::Adjusted { constant: true, .. }
                 | Self::Optional { constant: true, .. }
@@ -551,6 +554,7 @@ impl Mode {
         matches!(
             self,
             Self::Ref
+                | Self::VarSize(_)
                 | Self::NullRef(_)
                 | Self::Optional {
                     constant: false,
@@ -568,6 +572,7 @@ pub struct Parameter {
 type Prototypes = Map<String, (Kind, String, Vec<Parameter>)>;
 #[derive(Default)]
 struct Frame {
+    files: Row,
     receiver: Option<Value>,
     null_refs: std::collections::BTreeSet<String>,
     nulls: Map<String, records::NullIndicator>,
@@ -1003,7 +1008,7 @@ impl Machine<'_> {
             }
             Expr::Found(file) => Ok(Value::Flag(
                 self.found
-                    .get(self.db.file_name(file.as_deref().unwrap_or("")))
+                    .get(self.disk_name(file.as_deref().unwrap_or("")))
                     .copied()
                     .unwrap_or(false),
             )),
@@ -1065,16 +1070,15 @@ impl Machine<'_> {
             Expr::Equal(k) => Ok(Value::Flag(
                 self.db
                     .equal
-                    .get(self.db.file_name(k))
+                    .get(self.disk_name(k))
                     .copied()
                     .unwrap_or(false),
             )),
-            Expr::Eof(k) => Ok(Value::Flag(
-                *self
-                    .eof
-                    .get(self.db.file_name(k))
-                    .ok_or_else(|| format!("READ required before %EOF({k})"))?,
-            )),
+            Expr::Eof(k) => {
+                Ok(Value::Flag(*self.eof.get(self.disk_name(k)).ok_or_else(
+                    || format!("READ required before %EOF({k})"),
+                )?))
+            }
             Expr::IsoDate(x) => functions::numeric_iso(self.eval(x)?),
             Expr::DiffYears(a, b) => functions::diff_years(self.eval(a)?, self.eval(b)?),
             Expr::Date => Ok(Value::Text(
@@ -1689,7 +1693,7 @@ impl Machine<'_> {
             ExternalCall(k, args) => {
                 self.by_ref(k, args, None, &Kind::Void)?;
             }
-            Chain(key, file, handle) if self.db.files.contains_key(self.db.file_name(file)) => self
+            Chain(key, file, handle) if self.db.files.contains_key(self.disk_name(file)) => self
                 .access(&files::Access {
                     op: "CHAIN".into(),
                     file: file.clone(),
@@ -1710,7 +1714,7 @@ impl Machine<'_> {
                 }
                 return Ok(self.frames.pop().unwrap().resume);
             }
-            Read(k) if self.db.files.contains_key(self.db.file_name(k)) => {
+            Read(k) if self.db.files.contains_key(self.disk_name(k)) => {
                 self.access(&files::Access::read(k))?
             }
             Read(k) if self.fixture.workstations.contains_key(k) => self.read_panel(k)?,
@@ -1954,6 +1958,23 @@ impl Program {
         }
         for key in &fixture.observe {
             let upper = key.to_ascii_uppercase();
+            if upper == "*MODULE.ACTGRP" {
+                let module = &self.modules[0];
+                let group = if module.first("DFTACTGRP") == Some("*YES") {
+                    "*DFTACTGRP"
+                } else {
+                    match module.first("ACTGRP").unwrap_or("*CALLER") {
+                        "*CALLER" => fixture
+                            .context
+                            .get("ACTGRP")
+                            .map(String::as_str)
+                            .unwrap_or("*CALLER"),
+                        v => v,
+                    }
+                };
+                m.report.observed.insert(key.clone(), group.into());
+                continue;
+            }
             if matches!(upper.as_str(), "*MODULE.COPYRIGHT" | "*MODULE.TEXT") {
                 let value = self.modules[0]
                     .attributes

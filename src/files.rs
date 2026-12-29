@@ -4,6 +4,10 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 #[derive(Debug)]
 pub struct FileSpec {
+    pub description: Option<String>,
+    pub table: Option<String>,
+    pub rename: Option<(String, String)>,
+    pub template: Option<String>,
     pub name: String,
     pub keyed: bool,
     pub update: bool,
@@ -132,21 +136,36 @@ pub(super) fn prepare(p: &Program, f: &Fixture) -> Res<(Database, Layouts)> {
         };
         let id = id.clone();
         let id = &id;
-        if let Some(text) = f.members.get(&format!("DDS:{id}"))
+        let description = match &s.op {
+            Op::File(spec) | Op::QualifiedFile(spec) => spec.description.as_ref().unwrap_or(id),
+            _ => id,
+        };
+        if let Some(text) = f.members.get(&format!("DDS:{description}"))
             && !used.contains(id)
         {
             if db.formats.contains_key(id) {
                 return Err(format!("ambiguous DDS format {id}"));
             }
-            let format = match &s.op {
+            let mut format = match &s.op {
                 Op::File(spec) | Op::QualifiedFile(spec) => dds::disk_schema(text, spec, datetime)?,
                 _ => dds::schema_with(text, datetime)?,
             };
+            if let Op::File(spec) | Op::QualifiedFile(spec) = &s.op
+                && let Some((old, new)) = &spec.rename
+            {
+                if format.name != *old {
+                    return Err("unknown record to rename".into());
+                }
+                format.name = new.clone();
+            }
             db.formats.insert(id.clone(), format);
         }
         if let Op::File(spec) | Op::QualifiedFile(spec) = &s.op
-            && (spec.alias || spec.formats.is_some())
-            && !f.members.contains_key(&format!("DDS:{id}"))
+            && (spec.alias
+                || spec.formats.is_some()
+                || spec.description.is_some()
+                || spec.rename.is_some())
+            && !f.members.contains_key(&format!("DDS:{description}"))
         {
             return Err("file selection requires DDS member".into());
         }
@@ -170,11 +189,19 @@ pub(super) fn prepare(p: &Program, f: &Fixture) -> Res<(Database, Layouts)> {
             budget = budget
                 .checked_sub(fmt.fields.len() * 64)
                 .ok_or("layout storage limit")?;
-            let fields = fmt
-                .fields
-                .iter()
-                .map(|(k, t)| (k.clone(), t.clone(), 0))
-                .collect();
+            let owner = procedure
+                .and_then(|proc| p.owners.get(proc))
+                .copied()
+                .unwrap_or(0);
+            let fields =
+                if let Some(names) = p.modules[owner].field_names.get(&(name.clone(), s.line)) {
+                    names.layout(fmt)?
+                } else {
+                    fmt.fields
+                        .iter()
+                        .map(|(k, t)| (k.clone(), t.clone(), 0))
+                        .collect()
+                };
             let key = procedure.map_or_else(|| name.clone(), |proc| format!("@{proc}:{name}"));
             if p.templates.contains_key(&key) || layouts.insert(key, fields).is_some() {
                 return Err(format!("duplicate template {name}"));
@@ -444,10 +471,7 @@ impl<'a> Machine<'a> {
                 self.declare(path, &t, t.init())?
             }
         }
-        let table = spec
-            .member
-            .as_ref()
-            .map_or_else(|| k.clone(), |m| format!("{k}({m})"));
+        let table = spec.table_key();
         let rows = if self.db.disabled.contains(k) {
             &[][..]
         } else {
@@ -632,12 +656,7 @@ impl<'a> Machine<'a> {
         self.access_into(a, None)
     }
     pub(super) fn access_into(&mut self, a: &Access, receiver: Option<&str>) -> Res<()> {
-        let name = self
-            .db
-            .aliases
-            .get(&a.file)
-            .cloned()
-            .unwrap_or_else(|| a.file.clone());
+        let name = self.disk_name(&a.file).to_owned();
         let k = &name;
         self.io_error = false;
         if self.db.disabled.contains(k) {
@@ -707,6 +726,16 @@ impl<'a> Machine<'a> {
                     .any(|((n, t, d), (col, ty))| n != col || t != ty || *d != 0)
             {
                 return Err("incompatible record receiver".into());
+            }
+        }
+        if self.current_module().first("EXPROPTS") == Some("*STRICTKEYS") {
+            for (expr, column) in a.keys.iter().zip(&keys) {
+                let Expr::Var(v) = expr else {
+                    return Err("*STRICTKEYS requires typed fields".into());
+                };
+                if self.field(v)?.0 != self.field(&self.disk_path(k, &prefix, column))?.0 {
+                    return Err("strict key type mismatch".into());
+                }
             }
         }
         let target = self.search_values(a)?;
@@ -1355,5 +1384,23 @@ impl Machine<'_> {
         }
         self.db.files.get_mut(base).unwrap().order = order;
         Ok(())
+    }
+}
+impl FileSpec {
+    pub(super) fn table_key(&self) -> String {
+        let base = self.table.as_ref().unwrap_or(&self.name);
+        self.member
+            .as_ref()
+            .map_or_else(|| base.clone(), |m| format!("{base}({m})"))
+    }
+}
+impl Machine<'_> {
+    pub(super) fn disk_name<'a>(&'a self, name: &'a str) -> &'a str {
+        let actual = self
+            .frames
+            .last()
+            .and_then(|f| f.files.get(name))
+            .map_or(name, String::as_str);
+        self.db.file_name(actual)
     }
 }
