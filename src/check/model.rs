@@ -8,6 +8,7 @@ pub(super) enum Kind {
     Word,
     /// Literal content without quotes, in its original case.
     Text,
+    Temporal(char),
     Number,
     Symbol,
     SqlLabelColon,
@@ -21,7 +22,7 @@ pub(super) struct Tok {
 }
 impl Tok {
     pub fn is(&self, s: &str) -> bool {
-        self.kind != Kind::Text && self.text == s
+        !matches!(self.kind, Kind::Text | Kind::Temporal(_)) && self.text == s
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -53,6 +54,7 @@ pub(super) struct Def {
     pub fixed: bool,
     /// Externally described by its fixed-form column.
     pub external: bool,
+    pub positioned: Option<crate::Kind>,
 }
 impl Def {
     pub fn key(&self, name: &str) -> Option<&Key> {
@@ -63,25 +65,38 @@ impl Def {
     }
 }
 pub(super) struct Calc {
+    pub conditional: bool,
     pub toks: Vec<Tok>,
     pub scope: Option<usize>,
     pub sql: bool,
 }
 #[derive(Default)]
 pub(super) struct Model {
+    pub strict_keys: bool,
+    pub no_cycle: bool,
+    pub program_only: Vec<Tok>,
+    pub invalid_controls: Vec<Tok>,
+    pub invalid_keywords: Vec<Tok>,
+    pub options: std::collections::BTreeMap<String, String>,
     pub defs: Vec<Def>,
     pub calcs: Vec<Calc>,
+    pub procedures: Vec<(usize, String, bool)>,
+    /// Opening parentheses on the parameterless DCL-PROC EXPORT keyword.
+    pub procedure_export_args: Vec<Tok>,
     /// Structural errors: description and position.
     pub problems: Vec<(String, Position)>,
     /// First token after the end of an ordinary free-form RPG statement on its line.
     pub trailing: Vec<Tok>,
+    pub unclosed_fixed: Vec<Tok>,
     /// Code the SQL precompiler may omit after an outer terminator.
     pub sql_trailing: Vec<Tok>,
-    /// First input or output specification. Their columns are not analyzed.
+    pub fractional: std::collections::BTreeSet<String>,
+    pub page_fields: std::collections::BTreeSet<String>,
+    /// First input or output specification. Only selected columns are analyzed.
     pub io_specs: Option<Position>,
 }
 
-const COMPOUND: [&str; 24] = [
+const COMPOUND: [&str; 25] = [
     "DCL-F",
     "DCL-DS",
     "DCL-S",
@@ -99,6 +114,7 @@ const COMPOUND: [&str; 24] = [
     "END-ENUM",
     "CTL-OPT",
     "ON-ERROR",
+    "SND-MSG",
     "ON-EXIT",
     "ON-EXCP",
     "FOR-EACH",
@@ -234,7 +250,11 @@ impl Lexer {
             let special = c == '*' && next.is_some_and(char::is_alphabetic) && {
                 // `a *b` is a multiplication only when the operands touch or `*` stands alone.
                 let operand = self.out.last().is_some_and(|t| {
-                    t.is(")") || matches!(t.kind, Kind::Word | Kind::Number | Kind::Text)
+                    t.is(")")
+                        || matches!(
+                            t.kind,
+                            Kind::Word | Kind::Number | Kind::Text | Kind::Temporal(_)
+                        )
                 });
                 !operand || i > 0 && text[i - 1].is_whitespace()
             };
@@ -258,7 +278,10 @@ impl Lexer {
                 }
                 // X'00', D'2026-01-01' and similar typed literals.
                 if tok.text.len() == 1 && text.get(i) == Some(&'\'') {
-                    tok.kind = Kind::Text;
+                    tok.kind = match c.to_ascii_uppercase() {
+                        prefix @ ('T' | 'D' | 'Z') if !self.in_sql() => Kind::Temporal(prefix),
+                        _ => Kind::Text,
+                    };
                     tok.text = "'".into();
                     i = self.literal(text, i + 1, &mut tok)?;
                     continue;
@@ -511,6 +534,14 @@ impl Builder<'_> {
                 toks.truncate(end);
                 closed = true;
             }
+            if kind != Type::Constant && toks.len() > 1 {
+                let context = if kind == Type::File {
+                    super::control::Context::File
+                } else {
+                    super::control::Context::Definition
+                };
+                super::control::inspect(&toks[1..], &mut self.m.invalid_keywords, context);
+            }
             let mut def = self.def(kind, toks, &first);
             closed |= kind == Type::Ds && (def.has("LIKEDS") || def.has("LIKEREC"))
                 || def.has("OVERLOAD");
@@ -523,7 +554,28 @@ impl Builder<'_> {
         }
         match op {
             "DCL-PROC" => {
+                super::control::inspect(
+                    toks.get(2..).unwrap_or_default(),
+                    &mut self.m.invalid_keywords,
+                    super::control::Context::Procedure,
+                );
                 let name = toks.get(1).map_or("", |t| t.text.as_str());
+                let mut depth = 0usize;
+                let mut export = false;
+                for (i, t) in toks.iter().enumerate().skip(2) {
+                    if t.is("(") {
+                        depth += 1;
+                    } else if t.is(")") {
+                        depth = depth.saturating_sub(1);
+                    } else if depth == 0 && t.is("EXPORT") {
+                        if let Some(paren) = toks.get(i + 1).filter(|next| next.is("(")) {
+                            self.m.procedure_export_args.push(paren.clone());
+                        } else {
+                            export = true;
+                        }
+                    }
+                }
+                self.m.procedures.push((self.procs, name.into(), export));
                 self.begin_proc(name, first.at);
             }
             "END-PROC" => {
@@ -531,7 +583,10 @@ impl Builder<'_> {
                 let name = toks.get(1).map_or("", |t| t.text.as_str()).to_owned();
                 self.end_proc(Some(&name), first.at);
             }
-            "CTL-OPT" => self.abandon(),
+            "CTL-OPT" => {
+                self.m.control(&toks[1..]);
+                self.abandon();
+            }
             _ if !self.open.is_empty() => {
                 if matches!(op, "DCL-SUBF" | "DCL-PARM") {
                     toks.remove(0);
@@ -567,14 +622,33 @@ impl Builder<'_> {
             scope: self.scope(),
             fixed: false,
             external: false,
+            positioned: None,
         }
+    }
+    // Only inspect the assembled extended factor 2, after all continuation cards.
+    fn extended_calc(&mut self, toks: Vec<Tok>) {
+        let mut closes = 0;
+        for t in toks.iter().rev() {
+            if t.is(")") {
+                closes += 1;
+            } else if t.is("(") {
+                if closes == 0 {
+                    self.m.unclosed_fixed.push(t.clone());
+                    break;
+                }
+                closes -= 1;
+            }
+        }
+        self.calc(toks);
     }
     fn calc(&mut self, toks: Vec<Tok>) {
         let sql = toks.len() >= 2 && toks[0].is("EXEC") && toks[1].is("SQL");
+        let conditional = !self.blocks.is_empty();
         if !sql {
             self.block(&toks);
         }
         self.m.calcs.push(Calc {
+            conditional,
             toks,
             scope: self.scope(),
             sql,
@@ -707,6 +781,40 @@ const EXTENDED: [&str; 18] = [
     "ON-EXIT",
 ];
 
+impl Model {
+    fn control(&mut self, toks: &[Tok]) {
+        super::control::inspect(
+            toks,
+            &mut self.invalid_controls,
+            super::control::Context::Control,
+        );
+        self.no_cycle |= toks.iter().any(|x| x.is("MAIN") || x.is("NOMAIN"));
+        self.strict_keys |= strict_keys(toks);
+        for k in keys(Type::Field, toks) {
+            if matches!(k.name.as_str(), "DATFMT" | "TIMFMT" | "EXTBININT")
+                && let Some(a) = k.args.first()
+            {
+                self.options.insert(k.name, a.text.clone());
+            }
+        }
+        for pair in toks.windows(2) {
+            if ["DFTACTGRP", "ACTGRP", "USRPRF"]
+                .iter()
+                .any(|name| pair[0].is(name))
+                && pair[1].is("(")
+            {
+                self.program_only.push(pair[0].clone());
+            }
+        }
+    }
+}
+
+fn strict_keys(toks: &[Tok]) -> bool {
+    keys(Type::Field, toks)
+        .iter()
+        .any(|k| k.name == "EXPROPTS" && k.args.iter().any(|a| a.is("*STRICTKEYS")))
+}
+
 pub(super) fn build(e: &Expanded) -> Model {
     let mut b = Builder {
         e,
@@ -746,7 +854,7 @@ pub(super) fn build(e: &Expanded) -> Model {
         let free = misplaced || matches!(line.card, Card::Free | Card::Spec(' '));
         if free {
             if let Some(toks) = extended.take() {
-                b.calc(toks);
+                b.extended_calc(toks);
             }
             let (from, to) = if misplaced || line.card == Card::Free {
                 (0, chars.len())
@@ -806,9 +914,10 @@ pub(super) fn build(e: &Expanded) -> Model {
             }
             let toks = std::mem::take(toks);
             extended = None;
-            b.calc(toks);
+            b.extended_calc(toks);
         }
         match spec {
+            'H' => b.m.control(&lex(card, 7, 80, at)),
             'F' | 'D' | 'P' => {
                 let whole = columns(card, 7, 80);
                 if let Some(part) = whole.strip_suffix("...") {
@@ -824,8 +933,13 @@ pub(super) fn build(e: &Expanded) -> Model {
                     continue;
                 };
                 let op = op.text.clone();
-                // Drop the extender. It carries no variable.
-                toks.truncate(1);
+                // Preserve extenders used by date and no-lock diagnostics.
+                if !matches!(
+                    op.as_str(),
+                    "TEST" | "CHAIN" | "READ" | "READP" | "READE" | "READPE"
+                ) {
+                    toks.truncate(1);
+                }
                 if EXTENDED.contains(&op.as_str()) {
                     toks.extend(lex(card, 36, 80, at));
                     extended = Some(toks);
@@ -839,7 +953,23 @@ pub(super) fn build(e: &Expanded) -> Model {
                 // OPEN and CLOSE name their file in factor 2 and have no factor 1.
                 toks.extend(lex(card, 36, 49, at));
                 let result = lex(card, 50, 63, at);
-                if !columns(card, 64, 68).is_empty() && !result.is_empty() {
+                // DEFINE *LIKE introduces a name even without a result length.
+                // Register it before checking any KFLD or free-form procedure.
+                if let [operation, like, base] = toks.as_slice()
+                    && operation.is("DEFINE")
+                    && like.is("*LIKE")
+                    && let [alias] = result.as_slice()
+                    && base.kind == Kind::Word
+                    && alias.kind == Kind::Word
+                {
+                    let mut def = b.def(Type::Field, result.clone(), alias);
+                    def.fixed = true;
+                    def.keys.push(Key {
+                        name: "LIKE".into(),
+                        args: vec![base.clone()],
+                    });
+                    b.m.defs.push(def);
+                } else if !columns(card, 64, 68).is_empty() && !result.is_empty() {
                     let mut def = b.def(Type::Field, result.clone(), &result[0]);
                     def.keys.clear();
                     def.fixed = true;
@@ -850,6 +980,35 @@ pub(super) fn build(e: &Expanded) -> Model {
                 b.calc(toks);
             }
             'I' | 'O' => {
+                if spec == 'O'
+                    && columns(card, 30, 43).eq_ignore_ascii_case("*PLACE")
+                    && (!columns(card, 44, 45).is_empty()
+                        || !columns(card, 52, 80).is_empty()
+                        || !columns(card, 46, 51).parse::<usize>().is_ok_and(|n| n > 0)
+                        || columns(card, 46, 51).starts_with('+'))
+                {
+                    b.problem(
+                        "*PLACE requires an absolute end position and no editing.".into(),
+                        at,
+                        30,
+                    )
+                }
+                if spec == 'O' && columns(card, 7, 16).is_empty() {
+                    let name = columns(card, 30, 43).to_ascii_uppercase();
+                    if matches!(
+                        name.as_str(),
+                        "PAGE"
+                            | "PAGE1"
+                            | "PAGE2"
+                            | "PAGE3"
+                            | "PAGE4"
+                            | "PAGE5"
+                            | "PAGE6"
+                            | "PAGE7"
+                    ) {
+                        b.m.page_fields.insert(name);
+                    }
+                }
                 b.abandon();
                 if b.m.io_specs.is_none() {
                     b.m.io_specs = Some(e.position(at, 6));
@@ -859,7 +1018,7 @@ pub(super) fn build(e: &Expanded) -> Model {
         }
     }
     if let Some(toks) = extended {
-        b.calc(toks);
+        b.extended_calc(toks);
     }
     if sql.is_some() {
         let at = e.lines.last().map_or((0, 1), |l| l.at);
@@ -879,6 +1038,25 @@ pub(super) fn build(e: &Expanded) -> Model {
     b.finish_blocks();
     b.m
 }
+// A positioned DS member uses inclusive byte positions. Blank decimals
+// denote character storage, while an explicit zero denotes numeric storage.
+fn positioned_member(card: &[char]) -> Option<crate::Kind> {
+    let from = columns(card, 26, 32)
+        .parse::<u32>()
+        .ok()
+        .filter(|n| *n > 0)?;
+    let to = columns(card, 33, 39).parse::<u32>().ok()?;
+    let bytes = to.checked_sub(from)? + 1;
+    let scale = columns(card, 41, 42);
+    let code = columns(card, 40, 40);
+    let (width, ty) = match code.as_str() {
+        "" if !scale.is_empty() => (bytes, "S"),
+        "P" if lex(card, 44, 80, (0, 0)).iter().any(|t| t.is("PACKEVEN")) => ((bytes - 1) * 2, "P"),
+        "P" => (bytes * 2 - 1, "P"),
+        other => (bytes, other),
+    };
+    super::catalog::scalar(&width.to_string(), ty, &scale)
+}
 fn fixed_definition(b: &mut Builder, spec: char, card: &[char], at: (usize, usize), long: String) {
     let name = if long.is_empty() {
         columns(card, 7, if spec == 'F' { 16 } else { 21 })
@@ -896,8 +1074,18 @@ fn fixed_definition(b: &mut Builder, spec: char, card: &[char], at: (usize, usiz
         }
         return;
     }
-    let raw = lex(card, 44, 80, at);
+    let mut raw = lex(card, 44, 80, at);
+    if spec == 'F' && columns(card, 36, 42) == "PRINTER" {
+        raw.splice(0..0, lex(card, 36, 42, at));
+    }
     let entry = columns(card, 24, 25);
+    if spec == 'D'
+        && entry == "S"
+        && b.scope().is_none()
+        && columns(card, 41, 42).parse::<usize>().is_ok_and(|n| n > 0)
+    {
+        b.m.fractional.insert(name.clone());
+    }
     if name.is_empty() && columns(card, 7, 43).is_empty() {
         // Keyword continuation of the latest definition.
         let target = match b.open.last_mut() {
@@ -937,6 +1125,11 @@ fn fixed_definition(b: &mut Builder, spec: char, card: &[char], at: (usize, usiz
         scope: b.scope(),
         fixed: true,
         external: columns(card, 22, 22) == "E",
+        positioned: if kind.is_none() && b.open.last().is_some_and(|d| d.kind == Type::Ds) {
+            positioned_member(card)
+        } else {
+            None
+        },
     };
     let group = kind.is_some_and(|k| !closer(k).is_empty());
     if kind.is_none() {
@@ -950,5 +1143,16 @@ fn fixed_definition(b: &mut Builder, spec: char, card: &[char], at: (usize, usiz
         b.open.push(def);
     } else {
         b.m.defs.push(def);
+    }
+}
+
+#[test]
+fn even_positioned_packed() {
+    for (kw, precision) in [("", 7), ("PACKEVEN", 6)] {
+        let card = format!("{:25}{:>7}{:>7}P 2 {kw}", "     D amount", 1, 4);
+        assert_eq!(
+            positioned_member(&card.chars().collect::<Vec<_>>()),
+            Some(crate::Kind::Packed(precision, 2))
+        );
     }
 }

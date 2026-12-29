@@ -21,6 +21,7 @@ struct Draft {
     arrays: Option<CompileData>,
     initial: Vec<(usize, String)>,
     data: bool,
+    secondary: Option<String>,
     primary: Option<(usize, String, bool)>,
     record: Option<(String, String)>,
     output_format: Option<String>,
@@ -49,6 +50,7 @@ struct Call {
     guard: String,
 }
 struct Structure {
+    occurs: Option<usize>,
     name: String,
     line: usize,
     len: Option<usize>,
@@ -56,6 +58,7 @@ struct Structure {
     fields: Vec<(usize, String)>,
 }
 struct CompileData {
+    scale: Option<usize>,
     fields: Vec<(String, usize)>,
     per_line: usize,
     count: usize,
@@ -80,7 +83,20 @@ impl CompileData {
             self.loaded += 1;
             for (k, width) in &self.fields {
                 let literal = text[pos..pos + width].replace('\'', "''");
-                initial.push((line, format!("{k}({})='{literal}';", self.loaded)));
+                let value = if let Some(scale) = self.scale.filter(|_| k == &self.fields[0].0) {
+                    if !literal.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err("invalid numeric array data".into());
+                    }
+                    let (whole, fraction) = literal.split_at(width - scale);
+                    if scale == 0 {
+                        literal
+                    } else {
+                        format!("0{whole}.{fraction}")
+                    }
+                } else {
+                    format!("'{literal}'")
+                };
+                initial.push((line, format!("{k}({})={value};", self.loaded)));
                 pos += width;
             }
         }
@@ -227,7 +243,7 @@ impl Draft {
     fn finish_structure(&mut self) -> Res<()> {
         if let Some(st) = self.structure.take() {
             let len = st.len.unwrap_or(st.end);
-            if len > 0 && st.fields.is_empty() {
+            if len > 0 && st.fields.is_empty() && st.occurs.is_none() {
                 self.fields
                     .push((st.line, format!("dcl-s {} char({len});", st.name)));
                 return Ok(());
@@ -235,8 +251,16 @@ impl Draft {
             if len == 0 || st.end > len || st.fields.is_empty() {
                 return Err("invalid positional structure".into());
             }
-            self.fields
-                .push((st.line, format!("dcl-ds {} len({len});", st.name)));
+            self.fields.push((
+                st.line,
+                format!(
+                    "dcl-ds {} len({len}){};",
+                    st.name,
+                    st.occurs
+                        .map(|n| format!(" occurs({n})"))
+                        .unwrap_or_default()
+                ),
+            ));
             self.fields.extend(st.fields);
             self.fields.push((st.line, "end-ds;".into()));
         }
@@ -330,7 +354,8 @@ impl Draft {
             && self.arrays.is_none()
             && col(7, 26).is_empty()
             && name(col(27, 32))
-            && col(43, 45).is_empty()
+            && col(43, 43).is_empty()
+            && col(45, 45).is_empty()
             && col(55, 57).is_empty()
         {
             let number = |s: &str, limit| {
@@ -351,11 +376,28 @@ impl Draft {
             if fields.iter().map(|(_, n)| n).sum::<usize>() * per_line > 256 {
                 return Err("compile-time record width limit".into());
             }
-            for (k, w) in &fields {
+            let scale = if col(44, 44).is_empty() {
+                None
+            } else {
+                Some(
+                    col(44, 44)
+                        .parse::<usize>()
+                        .map_err(|_| "invalid array scale")?,
+                )
+            };
+            if scale.is_some_and(|s| s > fields[0].1 || fields[0].1 > 30) {
+                return Err("invalid numeric array".into());
+            }
+            for (index, (k, w)) in fields.iter().enumerate() {
+                let ty = match scale {
+                    Some(s) if index == 0 => format!("zoned({w}:{s})"),
+                    _ => format!("char({w})"),
+                };
                 self.fields
-                    .push((line, format!("dcl-s {k} char({w}) dim({count});")));
+                    .push((line, format!("dcl-s {k} {ty} dim({count});")));
             }
             self.arrays = Some(CompileData {
+                scale,
                 fields,
                 per_line,
                 count,
@@ -398,7 +440,7 @@ impl Draft {
             && (col(7, 14).is_empty() || name(col(7, 14)))
             && col(15, 18).is_empty()
             && col(19, 20) == "DS"
-            && col(21, 47).is_empty()
+            && col(21, 43).is_empty()
             && col(52, 74).is_empty()
         {
             let len = if col(48, 51).is_empty() {
@@ -415,7 +457,17 @@ impl Draft {
             } else {
                 col(7, 14).to_owned()
             };
+            let occurs = if col(44, 47).is_empty() {
+                None
+            } else {
+                Some(
+                    col(44, 47)
+                        .parse::<usize>()
+                        .map_err(|_| "invalid DS occurrences")?,
+                )
+            };
             self.structure = Some(Structure {
+                occurs,
                 name: id,
                 len,
                 line,
@@ -428,11 +480,16 @@ impl Draft {
             && !self.header
             && self.files.is_empty()
             && self.code.is_empty()
-            && col(7, 18).is_empty()
+            && col(7, 14).is_empty()
+            && matches!(col(15, 15), "" | "1")
+            && col(16, 18).is_empty()
             && col(20, 74).is_empty()
             && matches!(col(19, 19), "" | "Y" | "M" | "D")
         {
             self.header = true;
+            if col(15, 15) == "1" {
+                self.files.push((line, "ctl-opt debug(*yes);".into()));
+            }
             self.date_order = col(19, 19).into();
             if !col(19, 19).is_empty() {
                 self.files.push((
@@ -475,6 +532,46 @@ impl Draft {
             self.record = Some((col(7, 14).to_ascii_uppercase(), indicator(col(19, 20))?));
             return Ok(());
         }
+        if spec == "O" && (col(15, 15).eq_ignore_ascii_case("E") || col(7, 14).is_empty()) {
+            let mut card = String::from("     O");
+            if name(col(7, 14))
+                && col(16, 16).is_empty()
+                && col(23, 31).is_empty()
+                && col(38, 74).is_empty()
+                && (col(32, 37).is_empty() || name(col(32, 37)))
+            {
+                card += &format!(
+                    "{:10}E{:12}{:10}{:>3}{:>3}{:>3}{:>3}",
+                    col(7, 14),
+                    "",
+                    col(32, 37),
+                    col(17, 17),
+                    col(18, 18),
+                    col(19, 20),
+                    col(21, 22)
+                );
+            } else if col(7, 31).is_empty()
+                && col(38, 38).is_empty()
+                && col(44, 45).is_empty()
+                && col(70, 74).is_empty()
+            {
+                card += &format!(
+                    "{:23}{:15}{:1} {:>5} {}",
+                    "",
+                    col(32, 37),
+                    col(39, 39),
+                    col(40, 43),
+                    col(46, 69)
+                );
+            } else {
+                return Err("unsupported RPG III printer card".into());
+            }
+            self.code.push((
+                line,
+                format!("r3 outputcard '{}';", card.replace(char::from(39), "''")),
+            ));
+            return Ok(());
+        }
         if spec == "O"
             && matches!(self.primary, Some((_, _, true)))
             && name(col(7, 14))
@@ -504,6 +601,20 @@ impl Draft {
                 stmt = format!("if {neg}{}; {stmt} endif;", indicator(col(24, 25))?);
             }
             self.detail.push((line, stmt));
+            return Ok(());
+        }
+        if spec == "F"
+            && col(7, 52).is_empty()
+            && col(53, 53) == "K"
+            && col(54, 74).eq_ignore_ascii_case("COMIT")
+        {
+            let (_, stmt) = self
+                .files
+                .last_mut()
+                .filter(|(_, s)| s.starts_with("dcl-f ") && !s.contains(" commit"))
+                .ok_or("missing file or duplicate COMIT")?;
+            stmt.pop();
+            stmt.push_str(" commit;");
             return Ok(());
         }
         if spec == "F" {
@@ -538,6 +649,18 @@ impl Draft {
             self.station = false;
             let file = col(7, 14);
             if name(file)
+                && col(15, 19).eq_ignore_ascii_case("O   F")
+                && col(20, 23).is_empty()
+                && col(24, 27).parse::<u16>().is_ok()
+                && col(28, 39).is_empty()
+                && col(40, 46).eq_ignore_ascii_case("PRINTER")
+                && col(47, 74).is_empty()
+            {
+                self.files
+                    .push((line, format!("dcl-f {file} printer({});", col(24, 27))));
+                return Ok(());
+            }
+            if name(file)
                 && col(15, 19).eq_ignore_ascii_case("CF  E")
                 && col(20, 39).is_empty()
                 && col(40, 46).eq_ignore_ascii_case("WORKSTN")
@@ -548,9 +671,13 @@ impl Draft {
                 self.has_station = true;
                 return Ok(());
             }
+            let secondary = col(16, 19).eq_ignore_ascii_case("S  E");
+            if secondary && (col(15, 15) != "I" || self.secondary.replace(file.into()).is_some()) {
+                return Err("expected one input secondary".into());
+            }
             let primary = col(16, 19).eq_ignore_ascii_case("P  E");
             if !name(file)
-                || !(primary || col(16, 19).eq_ignore_ascii_case("F  E"))
+                || !(secondary || primary || col(16, 19).eq_ignore_ascii_case("F  E"))
                 || !col(20, 30).is_empty()
                 || !col(32, 39).is_empty()
                 || !col(40, 46).eq_ignore_ascii_case("DISK")
@@ -611,11 +738,13 @@ impl Draft {
         if matches!(op, "EXFMT" | "READC") && !self.has_station {
             return Err("missing WORKSTN file".into());
         }
-        if matches!(op, "SETLL" | "SETGT" | "READE" | "READ" | "READP" | "CHAIN")
-            && self
-                .primary
-                .as_ref()
-                .is_some_and(|(_, file, _)| file.eq_ignore_ascii_case(b))
+        if matches!(
+            op,
+            "FEOD" | "SETLL" | "SETGT" | "READE" | "READ" | "READP" | "REDPE" | "CHAIN"
+        ) && self
+            .primary
+            .as_ref()
+            .is_some_and(|(_, file, _)| file.eq_ignore_ascii_case(b))
         {
             return Err("explicit access to cycle primary file".into());
         }
@@ -680,15 +809,22 @@ impl Draft {
                 op,
                 "SETON"
                     | "SETOF"
+                    | "TESTB"
+                    | "TESTZ"
+                    | "TESTN"
+                    | "SHTDN"
                     | "READC"
                     | "READ"
                     | "READP"
+                    | "REDPE"
                     | "READE"
                     | "CHAIN"
                     | "SETLL"
                     | "SETGT"
                     | "COMP"
+                    | "LOKUP"
                     | "Z-ADD"
+                    | "Z-SUB"
                     | "ADD"
                     | "SUB"
                     | "MULT"
@@ -730,12 +866,16 @@ impl Draft {
             } else if matches!(
                 op,
                 "Z-ADD"
+                    | "Z-SUB"
                     | "ADD"
                     | "SUB"
                     | "MULT"
                     | "DIV"
                     | "DO"
+                    | "SQRT"
                     | "MVR"
+                    | "XFOOT"
+                    | "OCUR"
                     | "TIME"
                     | "MOVE"
                     | "MOVEL"
@@ -811,17 +951,18 @@ impl Draft {
                 {
                     return Err("duplicate named data area".into());
                 }
+                self.likes.push((line, format!("r3 area({r}:'{b}');")));
                 return Ok(());
             }
-            "IN" if a.is_empty() && r.is_empty() => {
+            "IN" | "OUT" if matches!(a, "" | "*LOCK") && r.is_empty() => {
                 let mut inputs = String::new();
                 self.area_expansion += self.areas.len();
                 if self.area_expansion > 32768 {
                     return Err("area expansion limit".into());
                 }
-                for (k, area) in &self.areas {
+                for k in self.areas.keys() {
                     if b == "*NAMVAR" || b.eq_ignore_ascii_case(k) {
-                        inputs += &format!("r3 input({k}:'DTAARA:{area}');")
+                        inputs += &format!("{op} {a} {k};")
                     }
                 }
                 if inputs.is_empty() {
@@ -830,6 +971,36 @@ impl Draft {
                 inputs
             }
             "TIME" if a.is_empty() && b.is_empty() && name(r) => format!("r3 time({r}:'{order}');"),
+            "SQRT" if a.is_empty() && operand(b) && name(r) => format!("{r}=%sqrt({b});"),
+            "OPEN" | "CLOSE" if a.is_empty() && name(b) && r.is_empty() => format!("{op} {b};"),
+            "MHHZO" | "MHLZO" | "MLHZO" | "MLLZO" | "BITON" | "BITOF"
+                if a.is_empty() && operand(b) && name(r) =>
+            {
+                let op = if op == "BITOF" { "BITOFF" } else { op };
+                format!("r3 {op}({r}:{b});")
+            }
+            "RESET" if a.is_empty() && b.is_empty() && name(r) => format!("reset {r};"),
+            "COMIT" if empty => "commit;".into(),
+            "ROLBK" if empty => "rolbk;".into(),
+            "SHTDN" if empty && flags[1].is_empty() && flags[2].is_empty() => {
+                format!("{}=%shtdn;", indicator(flags[0])?)
+            }
+            "TESTZ" | "TESTN"
+                if a.is_empty() && b.is_empty() && name(r) && !col(54, 59).is_empty() =>
+            {
+                let flags = &padded[53..59];
+                if !flags.bytes().all(|v| v.is_ascii_digit() || v == b' ') {
+                    return Err("invalid indicators".into());
+                }
+                format!("r3 {op}({r}:'{flags}');")
+            }
+            "TESTB" if a.is_empty() && operand(b) && name(r) && !col(54, 59).is_empty() => {
+                let flags = &padded[53..59];
+                if !flags.bytes().all(|v| v.is_ascii_digit() || v == b' ') {
+                    return Err("invalid indicators".into());
+                }
+                format!("r3 testb({r}:{b}:'{flags}');")
+            }
             "MVR" if after_div && a.is_empty() && b.is_empty() && name(r) => {
                 format!("r3 mvr({r});")
             }
@@ -844,6 +1015,13 @@ impl Draft {
                     return Err("invalid indicator start".into());
                 }
                 format!("r3 flags({b}:{n});")
+            }
+            "XLATE" if name(r) && operand(b) => {
+                let (from, to) = a.split_once(':').ok_or("expected XLATE alphabets")?;
+                if !operand(from) || !operand(to) {
+                    return Err("invalid XLATE alphabets".into());
+                }
+                format!("r3 movel({r}:%xlate({from}:{to}:{b}));")
             }
             "SUBST" if operand(a) && name(r) => {
                 let (src, pos) = b.split_once(':').unwrap_or((b, "1"));
@@ -862,6 +1040,23 @@ impl Draft {
                     return Err("invalid CAT".into());
                 }
                 format!("r3 cat{ext}({r}:{a}:{value}:{space});")
+            }
+            "LOKUP"
+                if operand(a)
+                    && name(b)
+                    && b.to_ascii_uppercase().starts_with("TAB")
+                    && flags[0].is_empty()
+                    && flags[1].is_empty()
+                    && !flags[2].is_empty() =>
+            {
+                let alt = if r.is_empty() {
+                    String::new()
+                } else if name(r) && r.to_ascii_uppercase().starts_with("TAB") {
+                    format!(":{r}")
+                } else {
+                    return Err("expected alternate table".into());
+                };
+                format!("{}=%tlookup({a}:{b}{alt});", indicator(flags[2])?)
             }
             "COMP" if operand(a) && operand(b) && r.is_empty() && !col(54, 59).is_empty() => {
                 comparisons(a, b, flags)?
@@ -945,6 +1140,24 @@ impl Draft {
                 }
                 assignments.join(" ")
             }
+            "SELEC" if empty && guard.is_empty() => {
+                self.ends.push("ENDSL");
+                "select;".into()
+            }
+            "OTHER" if empty && guard.is_empty() && self.ends.last() == Some(&"ENDSL") => {
+                "other;".into()
+            }
+            _ if op.starts_with("WH")
+                && op.len() == 4
+                && operand(a)
+                && operand(b)
+                && r.is_empty()
+                && guard.is_empty()
+                && self.ends.last() == Some(&"ENDSL") =>
+            {
+                self.condition = true;
+                format!("when {a} {} {b};", comparison(&op[2..])?)
+            }
             "END" | "ENDDO" | "ENDIF" if empty => {
                 let end = self.ends.pop().ok_or("unmatched END")?;
                 if op != "END" && op != end && !(op == "ENDDO" && end == "ENDFOR") {
@@ -995,10 +1208,71 @@ impl Draft {
                 self.ends.push(if kind == "IF" { "ENDIF" } else { "ENDDO" });
                 format!("{kind} {a} {cmp} {b};")
             }
-            "READ" | "READP" | "READE" | "CHAIN" | "SETLL" | "SETGT"
+            "FORCE"
+                if a.is_empty()
+                    && name(b)
+                    && r.is_empty()
+                    && (self
+                        .primary
+                        .as_ref()
+                        .is_some_and(|(_, k, _)| k.eq_ignore_ascii_case(b))
+                        || self
+                            .secondary
+                            .as_ref()
+                            .is_some_and(|k| k.eq_ignore_ascii_case(b))) =>
+            {
+                format!("r3 force({b});")
+            }
+            "NEXT" if operand(a) && name(b) && r.is_empty() && self.has_station => {
+                let (_, file) = self
+                    .files
+                    .iter_mut()
+                    .find(|(_, s)| {
+                        s.to_uppercase()
+                            .starts_with(&format!("DCL-F {} WORKSTN", b.to_uppercase()))
+                    })
+                    .ok_or("unknown device file")?;
+                if !file.contains("maxdev") {
+                    file.pop();
+                    file.push_str(" maxdev(*file);")
+                }
+                format!("r3 next({b}:{a});")
+            }
+            "FREE"
+                if a.is_empty()
+                    && r.is_empty()
+                    && b.starts_with('\'')
+                    && b.ends_with('\'')
+                    && b.len() > 2
+                    && name(&b[1..b.len() - 1]) =>
+            {
+                format!("r3 deact({});", &b[1..b.len() - 1])
+            }
+            "DEBUG" if a.is_empty() && b.is_empty() && r.is_empty() => "dump(a);".into(),
+            "ACQ" | "REL"
+                if operand(a) && name(b) && r.is_empty() && len.is_empty() && scale.is_empty() =>
+            {
+                format!("{op} {a} {b};")
+            }
+            "POST" | "FEOD"
+                if a.is_empty()
+                    && name(b)
+                    && r.is_empty()
+                    && len.is_empty()
+                    && scale.is_empty() =>
+            {
+                format!("{op} {b};")
+            }
+            "READ" | "READP" | "REDPE" | "READE" | "CHAIN" | "SETLL" | "SETGT"
                 if name(b) && r.is_empty() && (a.is_empty() || operand(a)) =>
             {
-                let op = if ext.is_empty() { op } else { "CHAIN(N)" };
+                let op = if op == "REDPE" {
+                    "READPE"
+                } else if ext.is_empty() {
+                    op
+                } else {
+                    "CHAIN(N)"
+                };
                 // Share the checked RPG IV lowering for HI, LO and EQ indicators.
                 let list = self.lists.get(&a.to_ascii_uppercase());
                 let factor = if list.is_some() { "KEYLIST" } else { a };
@@ -1044,6 +1318,28 @@ impl Draft {
                     _ => return Err("unsupported MOVE".into()),
                 }
             }
+            "Z-SUB" if a.is_empty() && operand(b) && name(r) => format!("{r} = 0 - {b};"),
+            "SORTA" if a.is_empty() && b.is_empty() && name(r) => format!("sorta {r};"),
+            "OCUR"
+                if name(b)
+                    && (a.is_empty() || operand(a))
+                    && (r.is_empty() || name(r))
+                    && (!a.is_empty() || !r.is_empty()) =>
+            {
+                let mut s = String::new();
+                if !a.is_empty() {
+                    s += &format!("%occur({b})={a};")
+                }
+                if !r.is_empty() {
+                    s += &format!("{r}=%occur({b});")
+                }
+                s
+            }
+            "XFOOT" if a.is_empty() && name(b) && name(r) => format!("{r} = %xfoot({b});"),
+            "CHECK" | "CHEKR" | "SCAN" if operand(a) && operand(b) && name(r) => {
+                let f = if op == "CHEKR" { "CHECKR" } else { op };
+                format!("{r} = %{f}({a}:{b});")
+            }
             "Z-ADD" if a.is_empty() && operand(b) && name(r) => format!("{r} = {b};"),
             "DIV" if (a.is_empty() || operand(a)) && operand(b) && name(r) => {
                 let lhs = if a.is_empty() { r } else { a };
@@ -1072,6 +1368,10 @@ impl Draft {
             "ENDSR" if name(a) && b.is_empty() && r.is_empty() => format!("r3 tag {a}; endsr;"),
             "CLEAR" if a.is_empty() && b.is_empty() && name(r) => format!("clear {r};"),
             "UPDAT" if a.is_empty() && name(b) && r.is_empty() => format!("update {b};"),
+            "EXCPT" if a.is_empty() && (b.is_empty() || name(b)) && r.is_empty() => {
+                format!("except {b};")
+            }
+            "DUMP" if a.is_empty() && b.is_empty() && r.is_empty() => "dump;".into(),
             "DSPLY" if operand(a) && b.is_empty() && r.is_empty() => format!("dsply {a};"),
             "EXSR" if a.is_empty() && name(b) && r.is_empty() => format!("exsr {b};"),
             "BEGSR" if name(a) && b.is_empty() && r.is_empty() => format!("begsr {a};"),
@@ -1081,7 +1381,7 @@ impl Draft {
         };
         if matches!(
             op,
-            "ADD" | "SUB" | "MULT" | "DIV" | "Z-ADD" | "MOVE" | "MOVEL"
+            "ADD" | "SUB" | "MULT" | "DIV" | "Z-ADD" | "Z-SUB" | "MOVE" | "MOVEL"
         ) && !col(54, 59).is_empty()
         {
             let zero = if matches!(op, "MOVE" | "MOVEL") {
@@ -1162,6 +1462,11 @@ fn lower(src: &str) -> Res<(String, Program)> {
         .primary
         .as_ref()
         .map(|(_, k, _)| k.to_ascii_uppercase());
+    if draft.secondary.is_some()
+        && (draft.primary.is_none() || draft.record.is_some() || draft.output_format.is_some())
+    {
+        return Err("secondary requires simple primary".into());
+    }
     if let Some((line, file, _)) = draft.primary {
         let split = draft
             .code
@@ -1171,6 +1476,10 @@ fn lower(src: &str) -> Res<(String, Program)> {
         let helpers = draft.code.split_off(split);
         let mut start =
             format!("dow not *inlr; read {file}; if %eof({file}); *inlr = *on; leave; endif;");
+        if draft.secondary.is_some() || draft.code.iter().any(|(_, s)| s.contains("r3 force(")) {
+            let extra = draft.secondary.map_or(String::new(), |k| format!(":{k}"));
+            start = format!("dow not *inlr; r3 cycle({file}{extra}); if *inlr; leave; endif;")
+        }
         if let Some((_, flag)) = &draft.record {
             start.push_str(&format!(" {flag} = *on;"));
         }
@@ -1247,6 +1556,17 @@ pub struct Inspection {
     pub call_sites: usize,
     pub first_rejected_card: Option<usize>,
     pub rejected_cards: Map<&'static str, usize>,
+    /// Migration risks even when an earlier declaration blocks execution.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub migration: Vec<Migration>,
+}
+
+/// One-based line and a public diagnostic. No program identifiers are retained.
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub struct Migration {
+    pub line: usize,
+    pub operation: &'static str,
+    pub reason: &'static str,
 }
 
 /// Count card-level obstacles independently of the full parse. A rejected
@@ -1262,9 +1582,12 @@ pub fn inspect_rpg3(src: &str) -> Res<Inspection> {
         call_sites: 0,
         first_rejected_card: None,
         rejected_cards: Map::new(),
+        migration: vec![],
     };
     let mut draft = Draft::default();
     let mut data = false;
+    let mut devices = std::collections::BTreeSet::new();
+    let mut cycle = std::collections::BTreeSet::new();
     for (i, s) in src.lines().enumerate() {
         result.lines += 1;
         if s.starts_with("**") {
@@ -1272,6 +1595,76 @@ pub fn inspect_rpg3(src: &str) -> Res<Inspection> {
         }
         let spec = s.as_bytes().get(5).map(u8::to_ascii_uppercase);
         if !data && s.as_bytes().get(6) != Some(&b'*') {
+            // Read only ASCII card positions. Never retain source text in the report.
+            if s.is_ascii() {
+                let col = |start: usize, end: usize| {
+                    s.get(start - 1..end.min(s.len()))
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_uppercase()
+                };
+                if spec == Some(b'F') {
+                    let file = col(7, 14);
+                    if !file.is_empty() {
+                        if col(40, 46) == "WORKSTN" {
+                            devices.insert(file.clone());
+                        }
+                        if matches!(col(16, 16).as_str(), "P" | "S") {
+                            cycle.insert(file);
+                        }
+                    }
+                } else if spec == Some(b'C') {
+                    let mut issue = |operation, reason| {
+                        result.migration.push(Migration {
+                            line: i + 1,
+                            operation,
+                            reason,
+                        })
+                    };
+                    let target = col(33, 42);
+                    match col(28, 32).as_str() {
+                        "DEBUG" => issue(
+                            "DEBUG",
+                            "Replace the OPM debugging operation before ILE conversion.",
+                        ),
+                        "FREE" => issue(
+                            "FREE",
+                            if target.is_empty() {
+                                "Missing program operand."
+                            } else {
+                                "Review program reinitialization and resource release before ILE conversion."
+                            },
+                        ),
+                        "EXCPT" => issue(
+                            "EXCPT",
+                            if target.is_empty() {
+                                "Review unnamed exception output records."
+                            } else {
+                                "Resolve the named exception output group before converting to EXCEPT."
+                            },
+                        ),
+                        "NEXT" => issue(
+                            "NEXT",
+                            if col(18, 27).is_empty() {
+                                "Missing program device."
+                            } else if !devices.contains(&target) {
+                                "No matching WORKSTN declaration in this source."
+                            } else {
+                                "Requires multiple-device input routing."
+                            },
+                        ),
+                        "FORCE" => issue(
+                            "FORCE",
+                            if cycle.contains(&target) {
+                                "Requires cycle file selection."
+                            } else {
+                                "No matching primary or secondary file in this source."
+                            },
+                        ),
+                        _ => (),
+                    }
+                }
+            }
             if spec == Some(b'F') && s.get(18..19) == Some("E") {
                 result.external_files += 1
             }

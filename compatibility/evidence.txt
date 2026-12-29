@@ -1,0 +1,348 @@
+# stage test category names... (legacy = RPG/400 operation)
+run semantics::price declaration DCL-S
+run semantics::price definition PACKED INZ
+run semantics::fields definition CHAR
+run semantics::fields operation DSPLY
+run semantics::mixed directive /FREE /END-FREE
+run semantics::mixed operation Z-ADD
+run semantics::flow operation DOW DOU ENDDO EXSR BEGSR ENDSR CALLP IF ENDIF
+run semantics::flow special *INxx AND NOT
+run functions::select_first_match operation SELECT WHEN OTHER ENDSL
+run functions::select_first_match special *OFF
+run functions::readonly_scalars definition CONST
+run functions::readonly_scalars operation RETURN
+run functions::quotient function %DIV
+run records::template_copy_reference_and_lookup definition QUALIFIED TEMPLATE LIKEDS INT DIM
+run records::template_copy_reference_and_lookup declaration DCL-DS END-DS DCL-PROC END-PROC DCL-PI END-PI
+run records::template_copy_reference_and_lookup function %LOOKUP
+run records::template_copy_reference_and_lookup operation CLEAR
+run records::indirect_and_iteration function %PADDR %CHAR
+run records::indirect_and_iteration declaration DCL-PR END-PR
+run records::indirect_and_iteration definition EXTPROC
+run records::conditional_slice function %SUBST
+run extended::handlers_and_leave operation MONITOR ON-ERROR ENDMON LEAVE
+run extended::handlers_and_leave special *ON
+run extended::monitored_numeric_iso_years function %DIFF
+run extended::synthetic_character_defaults_and_truncation special *ZERO *ZEROS
+run link::loops operation FOR ENDFOR ITER
+run link::loops function %ELEM
+run link::layout function %SIZE
+run link::layout special *ALL
+run link::boundaries special *HIVAL *LOVAL
+run link::conversion_monitor function %DEC %TRIM %XLATE
+run link::qualified_file file QUALIFIED
+run link::mock_response operation CALLB
+run link::mock_response definition EXTPGM
+run data::fixed_and_free directive /COPY
+run data::fixed_and_free declaration DCL-F
+run data::fixed_and_free file KEYED USAGE
+run data::fixed_and_free operation KLIST KFLD ADD SUB UPDATE CHAIN SETLL READE SETGT READP
+run data::members directive /INCLUDE
+run data::external_structures definition EXTNAME
+run data::prefix_forward_reverse function %EOF %EQUAL %FOUND
+run data::prefix_forward_reverse operation READ
+run data::record_keys_and_endpoints function %KDS
+run data::update_guards function %ERROR %FIELDS
+run data::references operation CALL PARM
+run correspond::local_different_formats operation EVAL-CORR
+run editor::changed_rows_are_consumed_once_and_clear_discards_records operation READC EXFMT WRITE
+run editor::adding_deleting_and_unlocking_keep_rows_isolated operation DELETE UNLOCK
+run packed::moves_preserve_or_pad_the_other_end operation MOVE MOVEL
+run packed::zoned_text_and_packed_layouts_are_distinct definition ZONED
+run native_storage::linked_temporal_overread_and_prefixed_control definition ALIGN IMPORT EXPORT POINTER BASED LIKE TIME
+run native_storage::linked_temporal_overread_and_prefixed_control file PREFIX EXTDESC
+run native_storage::linked_temporal_overread_and_prefixed_control function %TIME %ADDR
+run native_storage::linked_temporal_overread_and_prefixed_control control TIMFMT
+run native_storage::linked_binary_four_option_pairs control EXTBININT
+run linked_dates::linked_calendar_formats_and_overrides control DATFMT NOMAIN
+run linked_dates::linked_calendar_formats_and_overrides declaration CTL-OPT
+run linked_dates::linked_calendar_formats_and_overrides definition DATE
+run linked_dates::linked_calendar_formats_and_overrides procedure EXPORT
+run linked_dates::linked_calendar_formats_and_overrides special *DMY *EUR *ISO *JIS *MDY *USA *YMD
+run linked_dates::linked_calendar_formats_and_overrides function %DATE
+run legacy::division_remainder_uses_stored_quotient_scale legacy DIV MVR
+run legacy::branches_and_first_matching_case_respect_subroutine_boundaries legacy ADD BEGSR ENDSR CABxx CASxx TAG GOTO DSPLY Z-ADD
+run legacy::entry_call_parameter_copy_in_out_and_handled_permission_failure legacy PLIST PARM CALL
+run legacy::indicators_continued_guards_array_transfers_and_comparisons legacy COMP MOVEA MOVEL SETOF
+run legacy::fixed_width_arrays_padding_dates_and_named_areas legacy DEFN CAT MOVE SUBST
+run legacy::counted_loop_guarded_else_and_program_return_inside_subroutine legacy EXSR
+run legacy::shared_disk_fields_keep_independent_positions_and_external_views legacy READ
+run legacy::external_status_feedback_and_renamed_disk_record legacy UPDAT
+check check::global_input_prefix_limit_applies_after_replacement_even_without_references file PREFIX
+check check::forwarded_file_parameter_shadows_global_file definition LIKEFILE
+check check::external_template_conflicts_follow_expanded_declaration_order definition EXTNAME TEMPLATE
+check check::conditional_directives directive /IF /ENDIF
+check check::catalog_v2_repeated_fixed_define_distinguishes_bases operation DEFINE
+check check::catalog_v2_fixed_char_reference_requires_minimum_storage special *VARSIZE *NOPASS
+check mixed_checks::input_conflicts_distinguish_family_scale_and_binary_storage control EXTBININT
+check native_storage::external_temporal_formats_survive_file_overlap_and_like definition BASED LIKE
+run link::mock_response definition VALUE IND
+run records::indirect_and_iteration special *NULL
+run native_storage::linked_temporal_overread_and_prefixed_control special *HMS
+run compat::FDS operation EVAL
+check check::template_files file USROPN TEMPLATE LIKEFILE
+check check::templates_are_valid_in_definitions function %LEN %DECPOS %SIZE %ELEM
+check check::conditional_directives directive /ELSE
+parse matrix_parse::workstation_declaration file WORKSTN SFILE
+run editor::changed_rows_are_consumed_once_and_clear_discards_records file WORKSTN SFILE
+run dispatch::fixed_dispatch_and_numeric_text operation TESTN LEAVESR
+run dispatch::discard_and_strings definition VARCHAR
+run dispatch::discard_and_strings function %TRIMR %REM
+run extended::variants function %CHECK %SUBDT
+parse matrix_parse::standalone_usropn file USROPN
+native c47f53e5ce0c68776c6f217380e9258b29b07be0873fe90cddc71be0cabcb5f7 definition LIKEFILE
+native 3d2aef38a40b1b52168350e675a47531b279a3a92fb9ca373d5ce83bf90e3613 definition LIKEFILE
+native 71d34fe24c3a260acaf8a6fa5a6e20a61f7b3162bb844d7f33e5808d17200d4f definition TEMPLATE
+native 48b9c22a33cb2d42e793ad22d32ed23d3bb7f608f72e6811f46b764c271ccefb definition TEMPLATE
+native 5ee955fcb5cedaece8cddcdbb6ac276745c53c5a30ed0821415a338b1d7adfee definition TEMPLATE
+native d018a6e6ad924b9c7be46329b9eda71a403a0e673479d99ca799cafa3202d795 control EXTBININT
+native 2241f22cc82e5879651ea236004a3fcbb24de798cbd3e32d07be7a3358340094 control EXTBININT
+native 2c12f69ca7294adf8665b230a640d773305e789e262610791ae8b10ff9759b13 control EXTBININT
+native b3bc02f6eb059cdd348eb175b2fdb55f4c2e260ea1cd2bc9cbf2cb0b98d20816 definition DATE
+native a2973ccae3c371fbd60c8fd83ebb88a05bd1e19d8f264e59e104440427cb0826 definition CHAR
+native d3fc02c84a6933a871303c15d296200e0b896c0e2263974a1bc2f12642d5e650 definition ZONED
+native 8f1caeb7aa7225572c9fa4cda1a8c8f81d06067a59578d7cc12148054fb29dca control DATFMT TIMFMT
+native 402ef2101117db59c8aa33338d372eb5e16ba899bc0aed5f8ea7549917048dc4 control DATFMT TIMFMT EXTBININT
+native f8796a752244717de6b868483fb508996199eca255aef88ea0ff1636fe4199aa file PREFIX
+native edba2253a64b0a36d6ada24a31d27f14a81dc5b2372fee604bc72cb16e7a562d file PREFIX
+native c3850bcb7b18313f85251f7de7f85bdce2e27a032a111f67be6ab0ba1df52cdb file PREFIX
+native 9af814503cc2331b87d827806a8319e977ad7e6e6b071149590b1647bd3cd73d file PREFIX
+native 6ff0ea0827a72a812fa440c768169bd2723ffe872fc42c67d92376e58c87c67f file PREFIX
+native f8f09a192fb813103e1a87627727b24c33316a24a5a995d0df8841d648cf45e0 file PREFIX
+native 425c1fb7d113e1cfe406cf70cdccab7ca83a11ca946456f4dee1a779d140ad6b file PREFIX
+native d0196848b18cf75eecbd2fa7cb12c94db446bfa4bee7e735f705615fe2a5b997 definition PREFIX
+native cc0aec105d100fba5f3248b9b4cad810159a067cf3e807aecd8807e985289e5c definition EXTNAME TEMPLATE
+native 608a39f53f06e91fcdefe239f44d7b110fefbaa4c35d72cacaf01226d91a754b definition EXTNAME TEMPLATE
+native 1c699c3119254676014d10bbf102c410c4ca518c8cd073eec4fc4741f474ac4a definition EXTNAME TEMPLATE
+native c0e1269f0986927fa49d6af445b474b61e051a06bfd69604ead7bcb0abcfe109 definition EXTNAME TEMPLATE
+native f62b83d676ac93d5fb29c4211dd72a2df2de18495645bdd15cac2f98e5216b05 definition EXTNAME TEMPLATE
+native df676485cd4f722a15d9e3c7fa6cb14ff668cb47ba88795c93033ceb342754a1 definition BASED LIKE POINTER
+native bd35739944cab82d760287fa9dfb729da73253d14f41f9230c99c19da75b3fa6 declaration DCL-F
+native 915b0566715da59ef290d89f2a0f338163f7021b913294ca73c32716481f9ff1 declaration DCL-F
+run expansion::scalar_arithmetic function %ABS %INT %INTH %UNS %UNSH %MIN %MAX %LEN %DECPOS %DECH
+run expansion::scalar_strings function %TRIML %UPPER %LOWER %CHECKR %SCAN %SCANR %SCANRPL %REPLACE
+run expansion::arrays_and_bytes function %MAXARR %MINARR %XFOOT %BITAND %BITOR %BITXOR %BITNOT
+run expansion::comparison_families operation IFEQ IFNE IFGT IFGE IFLT IFLE ANDEQ ANDNE ANDGT ANDGE ANDLT ANDLE OREQ ORNE ORGT ORGE ORLT ORLE WHENEQ WHENNE WHENGT WHENGE WHENLT WHENLE CABEQ CABNE CABGT CABGE CABLT CABLE TAG
+run expansion::case_subroutines operation CASEQ CASNE CASGT CASGE CASLT CASLE CAS ENDCS
+run expansion::loop_families operation DOWEQ DOWNE DOWGT DOWGE DOWLT DOWLE DOUEQ DOUNE DOUGT DOUGE DOULT DOULE
+run expansion::fixed_fields operation Z-SUB MULT DIV COMP SETON SETOFF GOTO CHECK CHECKR SCAN XFOOT ELSE ELSEIF
+run expansion::fixed_fields special *BLANK *BLANKS OR
+run expansion::legacy_branches legacy Z-SUB MULT SUB DOWxx DOUxx SELEC WHxx ANDxx ORxx OTHER ENDyy CLEAR CHECK CHEKR SCAN
+run rpg3::compare_handwritten_rewrites_and_check_every_update legacy KLIST KFLD CHAIN IFxx SETON
+run legacy::fixed_width_arrays_padding_dates_and_named_areas legacy TIME IN
+run legacy::counted_loop_guarded_else_and_program_return_inside_subroutine legacy ELSE DO RETRN
+run editor::edit_sessions_match_independent_rewrites_and_ordered_results legacy EXFMT WRITE READC LEAVE
+run expansion::compiler_branches directive /DEFINE /UNDEFINE /IF /ELSEIF /ELSE /ENDIF /EOF /EJECT /TITLE /SPACE
+run expansion::reverse_groups operation READPE
+run expansion::reverse_groups legacy SETGT REDPE
+run expansion::declarations declaration DCL-PARM DCL-SUBF
+run expansion::declarations function %HIVAL %LOVAL %OPEN
+run expansion::declarations file DISK
+run expansion::user_date special UDATE UDAY UMONTH UYEAR *DATE *DAY *MONTH *YEAR
+run extended::module_entry control MAIN OPTION
+run pointer_storage::across_modules control DEBUG
+run packed::mixed_overlay definition POS LEN
+run expansion::named_constants declaration DCL-C
+check check::user_controlled_open operation OPEN
+check check::likefile_inherits_rename_and_prefix_but_allows_extfile file RENAME EXTFILE
+check check::runtime_printer_readiness_is_independent_of_compile_status_and_catalog file PRINTER
+check mixed_checks::fixed_lookup_and_time operation LOOKUP TIME
+run expansion::transfer_cards operation CAT SUBST MOVEA TIME XLATE
+run expansion::transfer_cards special *IN
+run expansion::transfer_cards legacy XLATE
+run expansion::legacy_disk legacy SETLL READE UNLCK READP DELET
+run expansion::sorted_arrays function %LOOKUPGT %LOOKUPGE %LOOKUPLE %LOOKUPLT %LOOKUPNE %CONCATARR %CONCAT %LEFT %RIGHT
+run expansion::sorted_arrays operation SORTA
+run expansion::sorted_arrays definition ASCEND DESCEND
+run expansion::legacy_sort legacy SORTA
+run expansion::enumerations declaration DCL-ENUM END-ENUM
+run cards::indexed_search_and_guard operation LOOKUP
+run expansion::feedback_disk file INFDS
+check check::external_alias_precedes_prefix_and_extfld definition ALIAS EXTFLD
+run expansion::argument_metadata function %PARMS %PARMNUM %PASSED
+run expansion::right_adjust operation EVALR
+run expansion::calendar_durations function %DAYS %MONTHS %YEARS %TIMESTAMP %HOURS %MINUTES %SECONDS %MSECONDS
+run inventory_more::lifecycle operation OPEN CLOSE
+run inventory_more::lifecycle file USROPN
+run inventory_more::lifecycle function %OPEN
+run inventory_more::old_files legacy OPEN CLOSE
+run inventory_more::numeric operation SQRT MVR
+run inventory_more::numeric function %SQRT
+run inventory_more::numeric legacy SQRT
+run inventory_more::converted_dates special *CYMD *CDMY *CMDY *YYMD *DMYY *MDYY *JUL *LONGJUL *JOBRUN *LONGJOBRUN
+run inventory_more::fixed_calendar operation ADDDUR SUBDUR
+run inventory_more::byte_cards operation BITON BITOFF TESTB MHHZO MHLZO MLHZO MLLZO
+run inventory_more::byte_cards legacy BITON BITOF TESTB MHHZO MHLZO MLHZO MLLZO
+run inventory_more::selections operation WHEN-IS WHEN-IN
+run inventory_more::selections function %RANGE %LIST
+run inventory_more::loops operation DO END
+run inventory_more::loops legacy ITER
+run inventory_more::numeric_indicators legacy TESTN
+run inventory_more::collections operation FOR-EACH
+run inventory_more::collections function %SUBARR %SPLIT
+run inventory_more::context_and_bytes function %CHARCOUNT %PROC %SHTDN
+run inventory_more::context_and_bytes special *ALLX
+run inventory_more::context_and_bytes operation SHTDN
+run inventory_more::context_and_bytes legacy SHTDN
+run inventory_more::assertions operation ASSERT-T ASSERT-F
+run inventory_more::assertions control ASSERT
+run inventory_more::assertions function %MSG
+run stateful::areas definition DTAARA
+run stateful::areas operation IN OUT
+run stateful::transactions operation COMMIT ROLBK
+run stateful::isolated_files file COMMIT
+run stateful::legacy_state legacy OUT RESET
+run stateful::legacy_commit legacy COMIT ROLBK
+run stateful::reset operation RESET
+run stateful::heap function %ALLOC %REALLOC %STR
+run stateful::fixed_heap operation ALLOC REALLOC DEALLOC
+run stateful::zones operation TESTZ
+run stateful::zones legacy TESTZ
+run stateful::status operation TEST
+run stateful::status function %STATUS
+run stateful::edited control DECEDIT CURSYM
+run stateful::edited function %EDITC
+run stateful::endpoints special *START *END
+run stateful::like_record definition LIKEREC
+run stateful::timestamp definition TIMESTAMP
+check native_storage::native_listing_controls control DFTACTGRP ACTGRP USRPRF
+check mixed_checks::parenthesized_numeric_keys_allow_conversion_unless_strict control EXPROPTS
+check check::catalog_checks_fields_and_formats definition LIKEREC
+run stateful::optional definition OPTIONS
+run stateful::optional function %OMITTED
+run stateful::optional special *OMIT
+run language::tables definition CTDATA ALT PERRCD
+run language::tables function %TLOOKUP %TLOOKUPLE %TLOOKUPLT %TLOOKUPGE %TLOOKUPGT %TLOOKUPNE
+run language::views definition OVERLAY SAMEPOS
+run language::total legacy XFOOT
+run language::varying definition VARYING
+run language::persistent definition STATIC
+run language::adjusted special *RIGHTADJ *TRIM
+run language::strings special *STRING *CONVERT
+run language::nesting control COPYNEST
+run language::unsigned definition UNS
+run language::legacy_lookup legacy LOKUP
+run language::branch operation CAB
+run language::occurrences definition OCCURS
+run language::occurrences function %OCCUR
+run language::fixed_occurrence operation OCCUR
+run language::old_occurrence legacy OCUR
+run language::procptr definition PROCPTR
+run language::exception operation ON-EXCP
+run language::defaults directive /SET /RESTORE
+run language::temporal_cards definition DATFMT TIMFMT
+run language::messages operation SND-MSG
+run language::dumps operation DUMP
+run language::legacy_dump legacy DUMP
+check language::template_keywords file DEVID EXTIND INDDS INFSR OFLIND PLIST PRTCTL RECNO SAVEDS SAVEIND SLN
+check language::control_operands control ALLOC ALTSEQ ALWNULL ALWUPD AUT BNDDIR CCSID CCSIDCVT CHARCOUNT CHARCOUNTTYPES COPYRIGHT CVTOPT DATEDIT DATEYY DCLOPT DECPREC DFTNAME ENBPFRCOL FIXNBR FLTDIV FORMSALIGN FTRANS GENLVL INDENT INTPREC LANGID OPENOPT OPTIMIZE PGMINFO PRFDTA REQPREXP SRTSEQ STGMDL TEXT THREAD TRUNCNBR VALIDATE
+check language::control_operands special *EXACT *JOB
+check language::file_keywords file ALIAS BLOCK CHARCOUNT DATA EXTMBR FORMLEN FORMOFL HANDLER IGNORE INCLUDE KEYLOC MAXDEV PASS PGMNAME RAFDATA SEQ SPECIAL STATIC
+check language::file_keywords special *FILE
+check language::definitions definition ALTSEQ BINDEC EXTFMT FLOAT FROMFILE GRAPH NOOPT OBJECT OPDESC OVERLOAD PSDS REQPROTO RTNPARM TOFILE UCS2 VARGRAPH VARUCS2 EXT
+check language::procedures procedure PGMINFO REQPROTO SERIALIZE
+run language::typed_defaults definition DFT
+run language::clock_defaults special *SYS *JOB
+run language::null_flags control ALWNULL
+run language::null_flags definition NULLIND
+run language::null_flags function %NULLIND
+run language::null_flags special *NULLIND
+check language::file_keywords file DATFMT TIMFMT
+check language::definitions definition CLASS CCSID
+check language::positioned_precision definition PACKEVEN
+run language::entry_list operation PLIST
+run language::end_data operation FEOD
+run language::end_data legacy FEOD
+run language::extract operation EXTRCT
+run language::numeric_conversion function %FLOAT %EDITFLT
+run language::info function %INFO
+run language::cleanup operation ON-EXIT
+run language::post operation POST
+run language::post legacy POST
+run language::devices operation ACQ REL
+run language::devices legacy ACQ REL
+check language::listing_options directive /CHARCOUNT /OVERLOAD
+check language::document_operands operation DATA-INTO DATA-GEN XML-INTO XML-SAX
+check language::document_operands function %DATA %XML %GEN %HANDLER %PARSER %TARGET %THIS %UCS2 %GRAPH
+check language::pages special PAGE PAGE1 PAGE2 PAGE3 PAGE4 PAGE5 PAGE6 PAGE7
+run language::edit_word function %EDITW
+check language::special_literals special *ALLG *ALLU
+check language::translations special *ALTSEQ *FTRANS *EQUATE
+check language::output_control special *PLACE
+check language::output_control operation EXCEPT FORCE NEXT
+check language::migration_review legacy DEBUG FREE EXCPT FORCE NEXT
+run language::documents operation DATA-GEN DATA-INTO XML-INTO
+run language::documents function %DATA %GEN %PARSER %XML
+run language::document_roundtrip operation DATA-GEN DATA-INTO
+run stateful::optional special *NOPASS
+run language::paginated file PRINTER OFLIND FORMLEN FORMOFL
+run language::paginated special PAGE PAGE1 PAGE2 PAGE3 PAGE4 PAGE5 PAGE6 PAGE7
+run language::paginated operation EXCEPT
+run language::motion file PRTCTL
+run language::motion special *PLACE
+run language::old_print legacy EXCPT
+run language::print_buffers file PRINTER
+run language::interface_contracts control GENLVL PGMINFO REQPREXP
+run language::interface_contracts procedure PGMINFO REQPROTO
+run language::concurrent_contracts control THREAD
+run language::concurrent_contracts procedure SERIALIZE
+run language::performance_options control OPTIMIZE PRFDTA ENBPFRCOL
+run language::bind_models control DFTNAME STGMDL
+run language::message_routing function %TARGET
+run language::sax_events operation XML-SAX
+run language::sax_events function %HANDLER %XML
+run language::binary_cells definition FLOAT BINDEC
+run language::packeven definition PACKEVEN
+run language::file_arrays definition EXTFMT FROMFILE TOFILE
+run language::file_arrays file SEQ
+run language::translate_arrays control FTRANS
+run language::translate_arrays special *FTRANS *EQUATE
+run language::wide_cells definition UCS2 VARUCS2 GRAPH VARGRAPH CCSID
+run language::wide_cells control CCSID
+run language::wide_cells function %GRAPH %UCS2
+run language::wide_cells special *ALLG *ALLU
+run language::natural_counts control CHARCOUNT CHARCOUNTTYPES
+run language::natural_counts directive /CHARCOUNT
+run language::disk_selection file ALIAS EXTMBR INCLUDE IGNORE RECNO
+run language::input_blocks file BLOCK
+run language::alternate_weights control ALTSEQ SRTSEQ LANGID
+run language::alternate_weights definition ALTSEQ
+run language::alternate_weights special *ALTSEQ
+run language::numeric_options control FLTDIV FIXNBR
+run language::fixed_overflow control TRUNCNBR
+run language::exact_width special *EXACT
+run language::device_contexts file DEVID MAXDEV SAVEDS SAVEIND INDDS SLN
+run language::device_contexts special *FILE
+run language::expression_precision control DECPREC INTPREC
+run language::program_status control DATEDIT DATEYY
+run language::program_status definition REQPROTO PSDS NOOPT
+run language::named_external definition EXT
+run language::overload_dispatch definition OVERLOAD
+run language::overload_dispatch directive /OVERLOAD
+run language::calling_convention definition RTNPARM OPDESC
+run language::force_cycle operation FORCE
+run language::force_cycle legacy FORCE
+run language::routed_read operation NEXT
+run language::routed_read legacy NEXT
+run language::legacy_lifecycle legacy FREE DEBUG
+run language::file_hooks file EXTIND INFSR HANDLER STATIC
+run language::address_order file RAFDATA
+run language::special_device file SPECIAL PGMNAME PLIST
+run language::raw_inputs file DATA KEYLOC DATFMT TIMFMT CHARCOUNT
+run language::raw_inputs control OPENOPT CCSIDCVT
+run language::converted_dates control CVTOPT VALIDATE
+run language::manual_panel file PASS
+run language::fixed_sizes control DCLOPT
+run language::alignment control FORMSALIGN
+run language::local_policy control AUT ALWUPD TEXT COPYRIGHT INDENT
+run language::allocation_and_binding control ALLOC BNDDIR
+run language::instance_method definition OBJECT
+run language::instance_method function %THIS
+run language::class_card definition CLASS
+run language::file_parameter file EXTFILE LIKEFILE RENAME TEMPLATE
+run language::file_parameter definition LIKEFILE
+run language::external_names definition ALIAS EXTFLD PREFIX
+run language::job_policy control ACTGRP DFTACTGRP USRPRF
+run language::strict_keys control EXPROPTS
+run language::define_card operation DEFINE
+run language::var_ref special *VARSIZE

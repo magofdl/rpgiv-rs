@@ -144,6 +144,15 @@ fn update_guards() {
     );
 }
 #[test]
+fn prefixed_external_fields_are_usable() {
+    let r = run(
+        "dcl-ds x extname('BINS') prefix(p); end-ds; parea='A'; pnum=7; dsply parea; dsply pnum;",
+        &fixture(),
+    );
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["A", "7"]);
+}
+#[test]
 fn invalid_inputs() {
     let mut f = fixture();
     assert_eq!(
@@ -160,8 +169,8 @@ fn invalid_inputs() {
     assert!(parse_dds(&d.replace("K NUM", "K AREA")).is_err());
     for s in [
         "dcl-f bins usage(*output);",
-        "dcl-f bins usropn;",
-        "dcl-ds x extname('BINS') prefix(p); end-ds;",
+        "dcl-f bins usropn usropn;",
+        "dcl-ds x extname('BINS') prefix(p) prefix(q); end-ds;",
         "kfld x;",
         "klist y;",
         "parm x;",

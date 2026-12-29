@@ -48,6 +48,8 @@ fn layout(record: &str, cols: &Columns, keys: &[String], screen: bool) -> Res<St
             Kind::Packed(w, d) if screen => format!("{w:5}S{d:2}"),
             Kind::Packed(w, d) => format!("{w:5}P{d:2}"),
             Kind::Decimal(w, d) => format!("{w:5}S{d:2}"),
+            Kind::Int20 => "   20S 0".into(),
+            Kind::Int3 => "    3S 0".into(),
             Kind::Int => "   10S 0".into(),
             Kind::Char(w) | Kind::VarChar(w) => format!("{w:5}A"),
             Kind::Ind => "    1A".into(),
@@ -65,7 +67,13 @@ fn sample(ty: &Kind, i: usize) -> String {
     match ty {
         Kind::Decimal(w, d) | Kind::Packed(w, d) if w == d => "0".into(),
         Kind::Decimal(w, d) | Kind::Packed(w, d) if w - d == 1 => (i % 10).to_string(),
-        Kind::Int | Kind::Decimal(..) | Kind::Packed(..) => (i + 1).to_string(),
+        Kind::Int3 => (i % 127 + 1).to_string(),
+        Kind::BinaryDecimal(..)
+        | Kind::Float(_)
+        | Kind::Int20
+        | Kind::Int
+        | Kind::Decimal(..)
+        | Kind::Packed(..) => (i + 1).to_string(),
         Kind::Ind => "0".into(),
         _ => char::from(b'A' + (i % 26) as u8).to_string(),
     }
@@ -600,7 +608,12 @@ impl Program {
 fn scalar_fields(h: &Hints) -> Columns {
     h.declared
         .iter()
-        .filter(|(_, t)| !matches!(t, Kind::Record(_) | Kind::Pointer | Kind::Void))
+        .filter(|(_, t)| {
+            !matches!(
+                t,
+                Kind::Record(_) | Kind::HeapPointer | Kind::Pointer | Kind::Void
+            )
+        })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
 }

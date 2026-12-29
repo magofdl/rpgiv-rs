@@ -64,3 +64,49 @@ fn decimal_output_retains_declared_scale() {
         matches!(&r.effects[0],rpgiv_rs::Effect::Write{row,..} if row["N"]=="-0.100"&&row["M"]=="9")
     );
 }
+
+#[test]
+fn div_checks_declared_scale_even_for_integral_values() {
+    for ty in ["packed", "zoned"] {
+        for args in ["n:1", "8:n"] {
+            let r = run(&format!("dcl-s n {ty}(7:2); n=7; dsply %div({args});"));
+            assert!(
+                r.error.as_deref().is_some_and(|e| e.contains("RNF0551")),
+                "{ty} {args} {r:?}"
+            );
+        }
+        assert_eq!(
+            run(&format!("dcl-s n {ty}(7:0); n=7; dsply %div(n:2);")).output(),
+            ["3"]
+        );
+    }
+    let mut f = Fixture::default();
+    f.dds
+        .push("     A          R AMOUNTS\n     A            COST           7P 2".into());
+    let r = parse(
+        "**free\ndcl-ds row qualified extname('AMOUNTS'); end-ds; row.cost=7; dsply %div(row.cost:1);",
+    ).unwrap().run(&f);
+    for src in [
+        "dcl-s n packed(7:2) dim(2); dsply %div(n(1):1);",
+        "dsply %div(%dec('7':7:2):1);",
+    ] {
+        assert!(
+            run(src)
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("RNF0551")),
+            "{src}"
+        );
+    }
+    assert!(r.error.as_deref().is_some_and(|e| e.contains("RNF0551")));
+    assert!(
+        run("dcl-s n packed(4:0); %subst(n:1:4)='1234';")
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("RNF0361"))
+    );
+    assert_eq!(
+        run("dcl-s n char(4); %subst(n:1:4)='1234'; dsply n;").output(),
+        ["1234"]
+    );
+}

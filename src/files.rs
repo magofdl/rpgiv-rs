@@ -4,11 +4,24 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 #[derive(Debug)]
 pub struct FileSpec {
+    pub description: Option<String>,
+    pub table: Option<String>,
+    pub rename: Option<(String, String)>,
+    pub template: Option<String>,
     pub name: String,
     pub keyed: bool,
     pub update: bool,
     pub add: bool,
     pub feedback: Option<String>,
+    pub recno: Option<String>,
+    pub member: Option<String>,
+    pub alias: bool,
+    pub formats: Option<(bool, Vec<String>)>,
+    pub block: Option<bool>,
+    pub static_file: bool,
+    pub external: Option<String>,
+    pub on_error: Option<String>,
+    pub handler: Option<String>,
 }
 #[derive(Debug)]
 pub enum Search {
@@ -39,6 +52,13 @@ impl Access {
 }
 #[derive(Default)]
 pub(super) struct Database {
+    pub(super) disabled: BTreeSet<String>,
+    pub(super) handlers: Row,
+    pub(super) errors: Row,
+    pub(super) local: Row,
+    pub(super) force: Option<String>,
+    pub(super) cycle: Vec<String>,
+    pub(super) active_programs: BTreeSet<String>,
     pub(super) formats: Map<String, dds::Format>,
     feedback: Row,
     renames: Map<String, Row>,
@@ -46,6 +66,11 @@ pub(super) struct Database {
     pub(super) unqualified_fields: Map<String, BTreeSet<String>>,
     globals: Vec<(String, Kind)>,
     pub files: Map<String, File>,
+    pub(super) areas: Row,
+    area_values: Row,
+    locks: BTreeSet<String>,
+    committed: Map<String, File>,
+    pub(super) closed: BTreeSet<String>,
     pub equal: Map<String, bool>,
     aliases: Map<String, String>,
 }
@@ -54,7 +79,11 @@ impl Database {
         self.aliases.get(name).map_or(name, String::as_str)
     }
 }
+#[derive(Clone)]
 pub(super) struct File {
+    table: String,
+    recno: Option<String>,
+    blocked: bool,
     prefix: String,
     keys: Vec<String>,
     columns: Vec<String>,
@@ -64,22 +93,28 @@ pub(super) struct File {
     order: Vec<usize>,
     appended: Vec<Row>,
     position: usize,
+    needs_position: bool,
     current: Option<usize>,
     changes: Map<usize, Row>,
 }
 pub(super) fn prepare(p: &Program, f: &Fixture) -> Res<(Database, Layouts)> {
     let mut db = Database::default();
+    let datetime = p
+        .modules
+        .first()
+        .is_some_and(|m| m.first("CVTOPT") == Some("*DATETIME"));
     let mut layouts = Layouts::new();
     let mut used = BTreeSet::new();
     let mut originals = vec![];
     for text in &f.dds {
-        let fmt = dds::schema(text)?;
+        let fmt = dds::schema_with(text, datetime)?;
         originals.push(fmt.name.clone());
         if db.formats.insert(fmt.name.clone(), fmt).is_some() {
             return Err("duplicate DDS format".into());
         }
     }
     let mut budget = 1_000_000usize;
+    let mut records = Map::<String, Option<String>>::new();
     let mut procedure = None;
     for s in &p.body {
         let id = match &s.op {
@@ -91,32 +126,82 @@ pub(super) fn prepare(p: &Program, f: &Fixture) -> Res<(Database, Layouts)> {
                 procedure = None;
                 continue;
             }
+            Op::LikeRecord(_, format, _) => records
+                .get(format)
+                .and_then(Option::as_ref)
+                .ok_or_else(|| format!("unknown or ambiguous record format {format}"))?,
             Op::ExternalDs(_, id, ..) => id,
             Op::File(spec) | Op::QualifiedFile(spec) => &spec.name,
             _ => continue,
         };
-        if let Some(text) = f.members.get(&format!("DDS:{id}"))
+        let id = id.clone();
+        let id = &id;
+        let description = match &s.op {
+            Op::File(spec) | Op::QualifiedFile(spec) => spec.description.as_ref().unwrap_or(id),
+            _ => id,
+        };
+        if let Some(text) = f.members.get(&format!("DDS:{description}"))
             && !used.contains(id)
         {
             if db.formats.contains_key(id) {
                 return Err(format!("ambiguous DDS format {id}"));
             }
-            db.formats.insert(id.clone(), dds::schema(text)?);
+            let mut format = match &s.op {
+                Op::File(spec) | Op::QualifiedFile(spec) => dds::disk_schema(text, spec, datetime)?,
+                _ => dds::schema_with(text, datetime)?,
+            };
+            if let Op::File(spec) | Op::QualifiedFile(spec) = &s.op
+                && let Some((old, new)) = &spec.rename
+            {
+                if format.name != *old {
+                    return Err("unknown record to rename".into());
+                }
+                format.name = new.clone();
+            }
+            db.formats.insert(id.clone(), format);
+        }
+        if let Op::File(spec) | Op::QualifiedFile(spec) = &s.op
+            && (spec.alias
+                || spec.formats.is_some()
+                || spec.description.is_some()
+                || spec.rename.is_some())
+            && !f.members.contains_key(&format!("DDS:{description}"))
+        {
+            return Err("file selection requires DDS member".into());
         }
         let fmt = db
             .formats
             .get(id)
             .ok_or_else(|| format!("line {}: missing DDS format {id}", s.line))?;
         used.insert(id.clone());
-        if let Op::ExternalDs(name, ..) = &s.op {
+        if matches!(s.op, Op::File(_) | Op::QualifiedFile(_)) {
+            let key = if matches!(s.op, Op::QualifiedFile(_)) {
+                format!("{id}.{}", fmt.name)
+            } else {
+                fmt.name.clone()
+            };
+            records
+                .entry(key)
+                .and_modify(|value| *value = None)
+                .or_insert_with(|| Some(id.clone()));
+        }
+        if let Op::ExternalDs(name, ..) | Op::LikeRecord(name, ..) = &s.op {
             budget = budget
                 .checked_sub(fmt.fields.len() * 64)
                 .ok_or("layout storage limit")?;
-            let fields = fmt
-                .fields
-                .iter()
-                .map(|(k, t)| (k.clone(), t.clone(), 0))
-                .collect();
+            let owner = procedure
+                .and_then(|proc| p.owners.get(proc))
+                .copied()
+                .unwrap_or(0);
+            let fields =
+                if let Some(names) = p.modules[owner].field_names.get(&(name.clone(), s.line)) {
+                    names.layout(fmt)?
+                } else {
+                    fmt.fields
+                        .iter()
+                        .map(|(k, t)| (k.clone(), t.clone(), 0))
+                        .collect()
+                };
             let key = procedure.map_or_else(|| name.clone(), |proc| format!("@{proc}:{name}"));
             if p.templates.contains_key(&key) || layouts.insert(key, fields).is_some() {
                 return Err(format!("duplicate template {name}"));
@@ -281,6 +366,52 @@ impl<'a> Machine<'a> {
     }
     pub(super) fn open_file(&mut self, spec: &FileSpec, qualified: bool) -> Res<()> {
         let k = &spec.name;
+        if spec.static_file {
+            let owner = self
+                .frames
+                .last()
+                .ok_or("local file requires procedure")?
+                .procedure
+                .clone();
+            if let Some(original) = self.db.local.get(k) {
+                if original != &owner {
+                    return Err("conflicting local files".into());
+                }
+                for (name, t) in self.db.formats[k].fields.clone() {
+                    self.declare(format!("{k}.{name}"), &t, t.init())?
+                }
+                return Ok(());
+            }
+            self.db.local.insert(k.clone(), owner);
+        }
+        if let Some(sub) = &spec.on_error {
+            if !matches!(self.program.routines.get(sub), Some((_, false))) {
+                return Err("missing INFSR".into());
+            }
+            self.db.errors.insert(k.clone(), sub.clone());
+        }
+        if let Some(ind) = &spec.external {
+            match self
+                .fixture
+                .context
+                .get(ind)
+                .map(String::as_str)
+                .unwrap_or("0")
+            {
+                "0" => {
+                    self.db.disabled.insert(k.clone());
+                    self.db.closed.insert(k.clone());
+                }
+                "1" => (),
+                _ => return Err("invalid external indicator state".into()),
+            }
+        }
+        if let Some(handler) = &spec.handler
+            && !self.db.disabled.contains(k)
+        {
+            self.db.handlers.insert(k.clone(), handler.clone());
+            self.io_callback(k, "OPEN")?;
+        }
         let fmt = &self.db.formats[k];
         let keys = if spec.keyed {
             if fmt.keys.is_empty() {
@@ -295,6 +426,14 @@ impl<'a> Machine<'a> {
         } else {
             String::new()
         };
+        if spec.alias {
+            let map = self.db.renames.entry(k.clone()).or_default();
+            for (n, alias) in &fmt.aliases {
+                if map.insert(n.clone(), format!("{prefix}{alias}")).is_some() {
+                    return Err("conflicting rename".into());
+                }
+            }
+        }
         let record = format!("{prefix}{}", fmt.name);
         let fields = fmt.fields.clone();
         let columns: Vec<_> = fields.iter().map(|(n, _)| n.clone()).collect();
@@ -332,11 +471,19 @@ impl<'a> Machine<'a> {
                 self.declare(path, &t, t.init())?
             }
         }
-        let rows = self
-            .fixture
-            .tables
-            .get(k)
-            .ok_or_else(|| format!("missing table {k}"))?;
+        let table = spec.table_key();
+        let rows = if self.db.disabled.contains(k) {
+            &[][..]
+        } else {
+            self.fixture
+                .tables
+                .get(&table)
+                .ok_or_else(|| format!("missing table {k}"))?
+                .as_slice()
+        };
+        if spec.block == Some(true) && self.fixture.read_views.contains_key(k) {
+            return Err("blocking requires independent input".into());
+        }
         let mut last = None::<Vec<Value>>;
         for row in rows {
             self.tick()?;
@@ -354,6 +501,9 @@ impl<'a> Machine<'a> {
         self.db.files.insert(
             k.clone(),
             File {
+                table,
+                recno: spec.recno.clone(),
+                blocked: spec.block == Some(true),
                 prefix,
                 keys,
                 columns,
@@ -362,6 +512,7 @@ impl<'a> Machine<'a> {
                 order: (0..rows.len()).collect(),
                 appended: vec![],
                 position: 0,
+                needs_position: false,
                 current: None,
                 changes: Map::new(),
             },
@@ -424,6 +575,9 @@ impl<'a> Machine<'a> {
     }
     pub(super) fn concurrent_change(&mut self, change: &ConcurrentChange) -> Res<()> {
         let k = &change.file;
+        if self.db.committed.contains_key(k) {
+            return Err("concurrent change under commitment control unsupported".into());
+        }
         let file = self.db.files.get(k).ok_or("unknown concurrent file")?;
         if !file.update
             || file.current.is_some()
@@ -455,23 +609,81 @@ impl<'a> Machine<'a> {
     }
     fn stored(&self, k: &str, index: usize) -> &Row {
         let file = &self.db.files[k];
-        let rows = &self.fixture.tables[k];
+        let rows = &self.fixture.tables[&file.table];
         let id = file.order[index];
         rows.get(id)
             .unwrap_or_else(|| &file.appended[id - rows.len()])
+    }
+    pub(super) fn change_file_state(&mut self, k: &str, open: bool) -> Res<()> {
+        if !self.db.files.contains_key(k) {
+            return Err(format!("unknown disk file {k}"));
+        }
+        if self.db.disabled.contains(k) {
+            return Err("file disabled by EXTIND".into());
+        }
+        if self.db.closed.contains(k) != open {
+            return Err(format!(
+                "file {k} already {}",
+                if open { "open" } else { "closed" }
+            ));
+        }
+        self.permit(if open { "OPEN" } else { "CLOSE" }, k)?;
+        self.io_callback(k, if open { "OPEN" } else { "CLOSE" })?;
+        let f = self.db.files.get_mut(k).ok_or("unknown disk file")?;
+        f.position = 0;
+        f.needs_position = false;
+        f.current = None;
+        if open {
+            self.db.closed.remove(k);
+        } else {
+            self.db.closed.insert(k.into());
+        }
+        self.flags(k, false, false, Some(false));
+        self.io_error = false;
+        Ok(())
+    }
+    fn is_closed(&mut self, k: &str, handle: bool) -> Res<bool> {
+        if !self.db.closed.contains(k) {
+            return Ok(false);
+        }
+        if !handle {
+            return Err(format!("closed file {k}"));
+        }
+        self.io_error = true;
+        Ok(true)
     }
     pub(super) fn access(&mut self, a: &Access) -> Res<()> {
         self.access_into(a, None)
     }
     pub(super) fn access_into(&mut self, a: &Access, receiver: Option<&str>) -> Res<()> {
-        let name = self
-            .db
-            .aliases
-            .get(&a.file)
-            .cloned()
-            .unwrap_or_else(|| a.file.clone());
+        let name = self.disk_name(&a.file).to_owned();
         let k = &name;
         self.io_error = false;
+        if self.db.disabled.contains(k) {
+            return Ok(());
+        }
+        if self
+            .db
+            .local
+            .get(k)
+            .is_some_and(|x| self.frames.last().is_none_or(|f| f.procedure != *x))
+        {
+            return Err("file outside procedure scope".into());
+        }
+        if self.is_closed(k, a.handle)? {
+            return Ok(());
+        }
+        if a.op == "FEOD" {
+            self.permit("FEOD", k)?;
+            let file = self
+                .db
+                .files
+                .get_mut(k)
+                .ok_or("FEOD requires an open disk file")?;
+            file.current = None;
+            file.needs_position = true;
+            return Ok(());
+        }
         let Some(file) = self.db.files.get_mut(k) else {
             if receiver.is_none() && a.op == "CHAIN" && a.keys.len() == 1 {
                 let v = self.eval(&a.keys[0])?.render();
@@ -479,6 +691,16 @@ impl<'a> Machine<'a> {
             }
             return Err(format!("undeclared file {k}"));
         };
+        if file.blocked && a.op != "READ" {
+            return Err("blocked file requires sequential READ".into());
+        }
+        if file.needs_position && a.op.starts_with("READ") {
+            if a.handle {
+                self.io_error = true;
+                return Ok(());
+            }
+            return Err("sequential read requires repositioning after FEOD".into());
+        }
         file.current = None;
         let prefix = file.prefix.clone();
         let alternate = self.fixture.chain_formats.get(&a.file);
@@ -506,6 +728,16 @@ impl<'a> Machine<'a> {
                 return Err("incompatible record receiver".into());
             }
         }
+        if self.current_module().first("EXPROPTS") == Some("*STRICTKEYS") {
+            for (expr, column) in a.keys.iter().zip(&keys) {
+                let Expr::Var(v) = expr else {
+                    return Err("*STRICTKEYS requires typed fields".into());
+                };
+                if self.field(v)?.0 != self.field(&self.disk_path(k, &prefix, column))?.0 {
+                    return Err("strict key type mismatch".into());
+                }
+            }
+        }
         let target = self.search_values(a)?;
         if target.len() > keys.len()
             || (target.is_empty()
@@ -530,7 +762,7 @@ impl<'a> Machine<'a> {
             .order
             .len();
         let op = a.op.as_str();
-        let action = if matches!(op, "READP" | "READE") {
+        let action = if matches!(op, "READP" | "READE" | "READPE") {
             "READ"
         } else {
             op
@@ -547,6 +779,7 @@ impl<'a> Machine<'a> {
             self.flags(k, false, false, (op == "SETLL").then_some(false));
             return Ok(());
         }
+        self.io_callback(k, op)?;
         let mut equal = false;
         if alternate.is_some() {
             // The base file is sorted on its own key, not the alternate one.
@@ -600,8 +833,15 @@ impl<'a> Machine<'a> {
                 }
                 (equal, false)
             }
-            "READP" => {
-                if pos > 0 {
+            "READP" | "READPE" => {
+                if pos > 0
+                    && (op == "READP"
+                        || compare(
+                            &self.row_key(k, &prefix, &keys, self.stored(source, pos - 1))?,
+                            &target,
+                        )?
+                        .is_eq())
+                {
                     pos -= 1;
                     idx = Some(pos)
                 }
@@ -626,6 +866,14 @@ impl<'a> Machine<'a> {
         if let Some(i) = idx {
             let dest = receiver.map(|r| format!("{r}.")).unwrap_or(prefix);
             let mut row = Row::new();
+            if self.db.files[k].blocked && i % 16 == 0 {
+                for j in i..len.min(i + 16) {
+                    self.tick()?;
+                    for (col, value) in self.stored(source, j) {
+                        self.convert(&self.disk_path(k, &self.db.files[k].prefix, col), value)?;
+                    }
+                }
+            }
             for (col, raw) in self.stored(source, i) {
                 let value = self.db.files[source]
                     .changes
@@ -646,9 +894,32 @@ impl<'a> Machine<'a> {
         let file = self.db.files.get_mut(k).unwrap();
         if alternate.is_none() {
             file.position = pos;
+            if matches!(op, "SETLL" | "SETGT") || op == "CHAIN" && found {
+                file.needs_position = false;
+            }
         }
         if file.update && !a.no_lock && receiver.is_none() {
             file.current = idx
+        }
+        if let Some(rrn) = file.recno.clone() {
+            let id = idx
+                .or_else(|| (found && matches!(op, "SETLL" | "SETGT")).then_some(pos))
+                .map(|i| file.order[i] + 1);
+            if !matches!(
+                self.slot(&rrn)?.0,
+                Kind::Int
+                    | Kind::Int3
+                    | Kind::Int20
+                    | Kind::Unsigned(_)
+                    | Kind::Packed(_, 0)
+                    | Kind::Decimal(_, 0)
+                    | Kind::BinaryDecimal(_, 0)
+            ) {
+                return Err("RECNO requires zero decimals".into());
+            }
+            if let Some(id) = id {
+                self.assign(&rrn, Value::Num(Number::from_integer(id.into())))?
+            }
         }
         self.flags(k, found, eof, (op == "SETLL").then_some(equal));
         Ok(())
@@ -669,6 +940,9 @@ impl<'a> Machine<'a> {
             .get(name)
             .map_or(name, String::as_str)
             .to_owned();
+        if self.is_closed(&k, false)? {
+            return Ok(());
+        }
         let Some(file) = self.db.files.get(&k) else {
             return self.output(name, None);
         };
@@ -707,8 +981,10 @@ impl<'a> Machine<'a> {
             .remaining
             .checked_sub(file.order.len() - lo)
             .ok_or("step limit")?;
-        file.order
-            .insert(lo, self.fixture.tables[&k].len() + file.appended.len());
+        file.order.insert(
+            lo,
+            self.fixture.tables[&file.table].len() + file.appended.len(),
+        );
         file.appended.push(row.clone());
         if file.position > lo {
             file.position += 1
@@ -728,6 +1004,9 @@ impl<'a> Machine<'a> {
             .get(name)
             .map_or(name, String::as_str)
             .to_owned();
+        if self.is_closed(&k, false)? {
+            return Ok(());
+        }
         let file = self.db.files.get(&k).ok_or("undeclared disk file")?;
         if !file.update {
             return Err("expected update file".into());
@@ -762,6 +1041,9 @@ impl<'a> Machine<'a> {
             .map(String::as_str)
             .unwrap_or(name)
             .to_owned();
+        if self.is_closed(&k, handle)? {
+            return Ok(());
+        }
         let Some(file) = self.db.files.get(&k) else {
             if handle && self.permit("UPDATE", name).is_err() {
                 self.io_error = true;
@@ -829,13 +1111,21 @@ impl<'a> Machine<'a> {
 // Script one typed feedback row per successful file operation. Never fabricate
 // device bytes or silently substitute a default operating-system status.
 impl Machine<'_> {
+    pub(super) fn post(&mut self, file: &str) -> Res<()> {
+        self.permit("POST", file)?;
+        if !self.db.feedback.contains_key(file) || self.db.closed.contains(file) {
+            return Err("POST requires an open file with INFDS".into());
+        }
+        Ok(())
+    }
     pub(super) fn after_io(&mut self, op: &Op) -> Res<()> {
         if self.db.feedback.is_empty() {
             return Ok(());
         }
         let name = match op {
             Op::Access(a) | Op::Receive(a, _) => &a.file,
-            Op::Read(k)
+            Op::Post(k)
+            | Op::Read(k)
             | Op::ReadChanged(k)
             | Op::Write(k)
             | Op::Exfmt(k)
@@ -888,5 +1178,229 @@ impl Machine<'_> {
             }
         }
         Ok(())
+    }
+}
+
+impl Machine<'_> {
+    pub(super) fn data_io(&mut self, op: &str, k: &str, lock: bool) -> Res<()> {
+        let key = self.db.areas.get(k).ok_or("undeclared data area")?.clone();
+        self.permit(op, &key)?;
+        let held = self.db.locks.contains(&key);
+        match op {
+            "IN" => {
+                let raw = self
+                    .db
+                    .area_values
+                    .get(&key)
+                    .or_else(|| self.fixture.context.get(&format!("DTAARA:{key}")))
+                    .ok_or("missing data area")?;
+                self.assign(k, self.convert(k, raw)?)?;
+                if lock {
+                    self.db.locks.insert(key);
+                }
+            }
+            "OUT" if held => {
+                let value = self.formatted(k)?;
+                self.charge(128 + key.len() * 2 + value.len() * 2)?;
+                self.db.area_values.insert(key.clone(), value.clone());
+                if !lock {
+                    self.db.locks.remove(&key);
+                }
+                self.report
+                    .effects
+                    .push(Effect::DataArea { name: key, value })
+            }
+            "UNLOCK" if held => {
+                self.db.locks.remove(&key);
+            }
+            _ => return Err("data area not locked".into()),
+        }
+        Ok(())
+    }
+    fn file_snapshot(&mut self, k: &str, live: bool) -> Res<File> {
+        let f = if live {
+            &self.db.files[k]
+        } else {
+            &self.db.committed[k]
+        };
+        let size = 256
+            + f.order.len() * 8
+            + f.appended
+                .iter()
+                .chain(f.changes.values())
+                .map(|r| 128 + r.iter().map(|(k, v)| k.len() + v.len() + 80).sum::<usize>())
+                .sum::<usize>();
+        self.charge(size)?;
+        Ok(if live {
+            self.db.files[k].clone()
+        } else {
+            self.db.committed[k].clone()
+        })
+    }
+    pub(super) fn enroll(&mut self, k: &str) -> Res<()> {
+        if !self.db.files.contains_key(k)
+            || self
+                .fixture
+                .read_views
+                .iter()
+                .any(|(a, b)| a == k || b == k)
+        {
+            return Err("COMMIT requires an independent disk file".into());
+        }
+        let snapshot = self.file_snapshot(k, true)?;
+        self.db.committed.insert(k.into(), snapshot);
+        Ok(())
+    }
+    pub(super) fn transaction(&mut self, commit: bool) -> Res<()> {
+        let files: Vec<_> = self.db.committed.keys().cloned().collect();
+        if files.is_empty() {
+            return Err("no files under commitment control".into());
+        }
+        let mut next = Map::new();
+        for k in &files {
+            self.tick()?;
+            self.permit(if commit { "COMMIT" } else { "ROLBK" }, k)?;
+            let mut f = self.file_snapshot(k, commit)?;
+            f.current = None;
+            next.insert(k.clone(), f);
+        }
+        if commit {
+            for k in &files {
+                self.db.files.get_mut(k).unwrap().current = None;
+            }
+            self.db.committed = next;
+            self.report.effects.push(Effect::Commit(files))
+        } else {
+            for (k, f) in next {
+                self.flags(&k, false, false, Some(false));
+                self.db.files.insert(k, f);
+            }
+            self.report.effects.push(Effect::Rollback(files))
+        }
+        Ok(())
+    }
+}
+
+impl Machine<'_> {
+    fn io_callback(&mut self, file: &str, operation: &str) -> Res<()> {
+        let Some(name) = self.db.handlers.get(file).cloned() else {
+            return Ok(());
+        };
+        self.permit("CALL", &name)?;
+        let reply = self
+            .fixture
+            .calls
+            .get(&name)
+            .ok_or("missing local file handler")?;
+        if reply.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "OPEN"
+                    | "READ"
+                    | "READP"
+                    | "READE"
+                    | "READPE"
+                    | "CHAIN"
+                    | "SETLL"
+                    | "SETGT"
+                    | "CLOSE"
+            )
+        }) {
+            return Err("unknown file handler action".into());
+        }
+        self.charge(96 + file.len() + name.len())?;
+        self.report.effects.push(Effect::Call {
+            name,
+            args: vec![operation.into(), file.into()],
+        });
+        if let Some(code) = reply.get(operation)
+            && code != "0"
+        {
+            return Err(format!("file handler error {code}"));
+        }
+        Ok(())
+    }
+    pub(super) fn file_exception(&mut self, pc: usize, error: &str) -> Option<usize> {
+        if !self.frames.is_empty()
+            || !(error.starts_with("permission denied ")
+                || error.starts_with("closed file ")
+                || error.starts_with("file handler error "))
+        {
+            return None;
+        }
+        let key = match &self.program.body[pc].op {
+            Op::Read(k) | Op::Chain(_, k, false) | Op::FileState(k, _) => k,
+            Op::Access(a) | Op::Receive(a, _) if !a.handle => &a.file,
+            _ => return None,
+        };
+        let k = self.db.errors.get(self.db.file_name(key))?;
+        let &(start, false) = self.program.routines.get(k)? else {
+            return None;
+        };
+        self.frames.push(Frame {
+            procedure: k.clone(),
+            resume: pc + 1,
+            ..Frame::default()
+        });
+        self.io_error = true;
+        Some(start)
+    }
+}
+
+impl Machine<'_> {
+    pub(super) fn address_file(&mut self, addresses: &str, base: &str) -> Res<()> {
+        self.permit("READ", addresses)?;
+        let file = self
+            .db
+            .files
+            .get(base)
+            .ok_or("RAFDATA requires preceding file")?;
+        if file.update || file.add || !file.keys.is_empty() || file.position != 0 {
+            return Err("expected sequential RAFDATA input".into());
+        }
+        let len = file.order.len();
+        let mut order = vec![];
+        for row in self
+            .fixture
+            .tables
+            .get(addresses)
+            .ok_or("missing address table")?
+        {
+            self.tick()?;
+            let s = row
+                .get("HEX")
+                .filter(|s| {
+                    row.len() == 1 && s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+                .ok_or("expected four-byte address")?;
+            let n = u32::from_str_radix(s, 16).map_err(|_| "invalid address")?;
+            if n != u32::MAX {
+                if n == 0 || n as usize > len {
+                    return Err("address outside file".into());
+                }
+                self.charge(8)?;
+                order.push(n as usize - 1)
+            }
+        }
+        self.db.files.get_mut(base).unwrap().order = order;
+        Ok(())
+    }
+}
+impl FileSpec {
+    pub(super) fn table_key(&self) -> String {
+        let base = self.table.as_ref().unwrap_or(&self.name);
+        self.member
+            .as_ref()
+            .map_or_else(|| base.clone(), |m| format!("{base}({m})"))
+    }
+}
+impl Machine<'_> {
+    pub(super) fn disk_name<'a>(&'a self, name: &'a str) -> &'a str {
+        let actual = self
+            .frames
+            .last()
+            .and_then(|f| f.files.get(name))
+            .map_or(name, String::as_str);
+        self.db.file_name(actual)
     }
 }

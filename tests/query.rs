@@ -142,3 +142,56 @@ dsply n;",
     assert_eq!(r.error, None);
     assert_eq!(r.output(), ["3", "2"]);
 }
+
+#[test]
+fn empty_sum_preserves_host_and_continues() {
+    let mut f:Fixture=serde_json::from_str(r#"{"tables":{"QTEMP/LABA":[]},"members":{"DDS:QTEMP/LABA":"     A          R LABREC\n     A            A             15P 2\n     A            N              2P 0"}}"#).unwrap();
+    let select = |expr: &str, ind: &str, f: &Fixture| {
+        parse(&format!("**free\ndcl-s total packed(15:2) inz(7); dcl-s ni int(10) inz(3); exec sql select {expr} into :total{ind} from QTEMP/LABA where N=1; dsply sqlcod; dsply total; dsply ni; *inlr=*on;")).unwrap().run(f)
+    };
+    let r = select("sum(A)", "", &f);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["-305", "7", "3"]);
+    assert_eq!(
+        serde_json::to_value(r).unwrap()["diagnostics"]["SQL0305"],
+        1
+    );
+    for ind in [" :ni", " indicator :ni"] {
+        assert_eq!(select("sum(A)", ind, &f).output(), ["0", "7", "-1"]);
+    }
+    for expr in ["count(*)", "coalesce(sum(A),0)"] {
+        assert_eq!(select(expr, "", &f).output(), ["0", "0", "3"]);
+    }
+    f.tables
+        .get_mut("QTEMP/LABA")
+        .unwrap()
+        .push([("A".into(), "12.25".into()), ("N".into(), "1".into())].into());
+    assert_eq!(select("sum(A)", " :ni", &f).output(), ["0", "12.25", "0"]);
+}
+
+#[test]
+fn sum_and_handled_date_diagnostics_survive_normal_return() {
+    let program = parse(
+        "**free
+dcl-s total packed(15:2) inz(7);
+dcl-s age int(10) inz(-1);
+exec sql select sum(qty) into :total from bins where num=999;
+monitor;
+    age=%diff(%date(0:*iso):%date(20000101:*iso):*years);
+on-error;
+    age=0;
+endmon;
+dsply age;
+dsply total;
+dsply sqlcode;
+*inlr=*on;",
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let r = program.run(&fixture());
+        assert_eq!(r.error, None);
+        assert_eq!(r.output(), ["0", "7", "-305"]);
+        assert_eq!(r.diagnostics["SQL0305"], 1);
+        assert_eq!(r.diagnostics["RNX0112"], 1);
+    }
+}

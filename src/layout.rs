@@ -25,7 +25,12 @@ impl Machine<'_> {
         let limit = self.eval(end)?;
         if !matches!(
             self.field(k)?.0,
-            Kind::Int | Kind::Decimal(_, 0) | Kind::Packed(_, 0)
+            Kind::Unsigned(_)
+                | Kind::Int20
+                | Kind::Int3
+                | Kind::Int
+                | Kind::Decimal(_, 0)
+                | Kind::Packed(_, 0)
         ) {
             return Err("FOR requires integer counter".into());
         }
@@ -43,13 +48,51 @@ impl Machine<'_> {
             return self.eval(e);
         };
         match (t, s.as_str()) {
-            (Kind::Decimal(p, 0) | Kind::Packed(p, 0), "*HIVAL" | "*LOVAL") => {
+            (Kind::Wide(w), _) if s.starts_with("*ALLU") || s.starts_with("*ALLG") => {
+                if (w.encoding == Encoding::Graphic) != s.starts_with("*ALLG") {
+                    return Err("incompatible wide fill".into());
+                }
+                Ok(Value::Wide(
+                    w.encoding,
+                    s[5..].chars().cycle().take(w.capacity).collect(),
+                ))
+            }
+            (Kind::Char(w), _) if s.starts_with("*ALLX") => {
+                let bytes = s.as_bytes()[5..]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|pair| {
+                        u8::from_str_radix(
+                            std::str::from_utf8(pair).map_err(|_| "invalid hex")?,
+                            16,
+                        )
+                        .map_err(|_| "invalid hex")
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(Value::image(bytes.into_iter().cycle().take(*w).collect()))
+            }
+            (Kind::Char(w), "*ZERO" | "*ZEROS") => Ok(Value::Text("0".repeat(*w))),
+            (_, "*ZERO" | "*ZEROS") => self.eval(e),
+            (Kind::Unsigned(_), "*HIVAL") => {
+                decimal(&t.unsigned_max().ok_or("invalid UNS")?.to_string())
+            }
+            (Kind::Unsigned(_), "*LOVAL") => decimal("0"),
+            (Kind::Int, "*HIVAL") => decimal("2147483647"),
+            (Kind::Int, "*LOVAL") => decimal("-2147483648"),
+            (Kind::Int20, "*HIVAL") => decimal("9223372036854775807"),
+            (Kind::Int20, "*LOVAL") => decimal("-9223372036854775808"),
+            (Kind::Int3, "*HIVAL") => decimal("127"),
+            (Kind::Int3, "*LOVAL") => decimal("-128"),
+            (
+                Kind::BinaryDecimal(p, scale) | Kind::Decimal(p, scale) | Kind::Packed(p, scale),
+                "*HIVAL" | "*LOVAL",
+            ) => {
                 let n = pow(*p) - BigInt::from(1);
-                Ok(Value::Num(Number::from_integer(if s == "*LOVAL" {
-                    -n
-                } else {
-                    n
-                })))
+                Ok(Value::Num(Number::new(
+                    if s == "*LOVAL" { -n } else { n },
+                    pow(*scale),
+                )))
             }
             (Kind::Char(w), _) if s.starts_with(char::from(39)) => {
                 Ok(Value::Text(s[1..].chars().cycle().take(*w).collect()))
@@ -64,6 +107,13 @@ impl Machine<'_> {
         if let Ok((t, _)) = self.field(k) {
             if matches!(t, Kind::Record(_)) {
                 return Err("LIKE requires a scalar".into());
+            }
+            if let Kind::Decimal(n, s) = t
+                && self.db.unqualified_fields.contains_key(k)
+                && self.frames.is_empty()
+                && self.program.cycle
+            {
+                return Ok(Kind::Packed(*n, *s));
             }
             return Ok(t.clone());
         }
@@ -143,7 +193,7 @@ impl Machine<'_> {
         let mut values = vec![];
         for name in fields {
             let end = pos + self.width(&name)?;
-            let v = decode(&self.field(&name)?.0, &name, &text[pos..end])?;
+            let v = self.decode_local(&self.field(&name)?.0, &name, &text[pos..end])?;
             values.push((name, v));
             pos = end;
         }
@@ -154,10 +204,25 @@ impl Machine<'_> {
     }
 }
 impl Kind {
+    pub(super) fn unsigned_max(&self) -> Option<u64> {
+        match self {
+            Self::Unsigned(3) => Some(u8::MAX.into()),
+            Self::Unsigned(5) => Some(u16::MAX.into()),
+            Self::Unsigned(10) => Some(u32::MAX.into()),
+            Self::Unsigned(20) => Some(u64::MAX),
+            _ => None,
+        }
+    }
     pub(super) fn storage_width(&self) -> Option<usize> {
         match self {
+            Self::Wide(w) => Some(w.size()),
             Self::Char(w) => Some(*w),
-            Self::Ind => Some(1),
+            Self::Unsigned(_) => self.unsigned_max().map(|n| (n.count_ones() / 8) as usize),
+            Self::Float(n @ (4 | 8)) => Some(*n as usize),
+            Self::BinaryDecimal(1..=4, _) => Some(2),
+            Self::BinaryDecimal(5..=9, _) => Some(4),
+            Self::Int20 => Some(8),
+            Self::Ind | Self::Int3 => Some(1),
             Self::Decimal(p, _) => Some(*p as usize),
             Self::Packed(p, _) => Some(*p as usize / 2 + 1),
             _ => None,
@@ -201,6 +266,41 @@ pub(super) fn encode(ty: &Kind, value: &Value) -> Res<Vec<u8>> {
                 Ok(encode_decimal(&raw, *p as usize)?.into_bytes())
             }
         }
+        Kind::Unsigned(_) => {
+            let n = ty
+                .cast(value.clone())?
+                .render()
+                .parse::<u64>()
+                .map_err(|_| "expected UNS")?;
+            Ok(n.to_be_bytes()[8 - ty.storage_width().ok_or("invalid UNS")?..].to_vec())
+        }
+        Kind::Wide(w) => w.encode(value),
+        Kind::Float(n) => float_bytes(*n, value.clone()),
+        Kind::BinaryDecimal(_, scale) => {
+            let Value::Small(n) = ty.cast(value.clone())? else {
+                return Err("expected BINDEC".into());
+            };
+            let raw = i32::try_from((n.rational() * pow(*scale)).to_integer())
+                .map_err(|_| "BINDEC overflow")?;
+            Ok(raw.to_be_bytes()[4 - ty.storage_width().ok_or("invalid BINDEC")?..].to_vec())
+        }
+        Kind::Int20 => Ok(ty
+            .cast(value.clone())?
+            .render()
+            .parse::<i64>()
+            .map_err(|_| "invalid INT(20)")?
+            .to_be_bytes()
+            .to_vec()),
+        Kind::Int3 => {
+            let Value::Small(n) = ty.cast(value.clone())? else {
+                return Err("expected INT(3)".into());
+            };
+            let signed = n
+                .integer()
+                .and_then(|x| i8::try_from(x).ok())
+                .ok_or("decimal overflow")?;
+            Ok(signed.to_be_bytes().to_vec())
+        }
         Kind::Ind => Ok(value.render().into_bytes()),
         _ => value.bytes(),
     }
@@ -210,6 +310,38 @@ pub(super) fn decode(ty: &Kind, key: &str, b: &[u8]) -> Res<Value> {
         return Ok(Value::image(b.to_vec()));
     }
     let raw = match ty {
+        Kind::Ind => {
+            return match b {
+                b"0" => Ok(Value::Flag(false)),
+                b"1" => Ok(Value::Flag(true)),
+                _ => Err("invalid indicator image".into()),
+            };
+        }
+        Kind::Wide(w) => return w.decode(b),
+        Kind::Float(n) => return float_value(*n, b),
+        Kind::BinaryDecimal(_, scale) => {
+            if Some(b.len()) != ty.storage_width() {
+                return Err("invalid BINDEC width".into());
+            }
+            return ty.cast(Value::Num(Number::new(
+                BigInt::from_signed_bytes_be(b),
+                pow(*scale),
+            )));
+        }
+        Kind::Unsigned(_) => {
+            if Some(b.len()) != ty.storage_width() {
+                return Err("invalid UNS width".into());
+            }
+            let mut data = [0; 8];
+            data[8 - b.len()..].copy_from_slice(b);
+            u64::from_be_bytes(data).to_string()
+        }
+        Kind::Int20 => {
+            i64::from_be_bytes(b.try_into().map_err(|_| "invalid INT(20) width")?).to_string()
+        }
+        Kind::Int3 => {
+            i8::from_be_bytes(b.try_into().map_err(|_| "invalid INT(3) width")?).to_string()
+        }
         Kind::Packed(p, s) => unpacked(b, *p, *s)?,
         _ => {
             if !b.is_ascii() {
@@ -318,4 +450,55 @@ pub(super) fn decode_decimal(raw: &mut String, scale: u32) -> Res<()> {
     }
 
     Ok(())
+}
+
+pub(super) fn float_bytes(width: u32, value: Value) -> Res<Vec<u8>> {
+    use num_traits::ToPrimitive;
+    let Value::Num(n) = value.promote() else {
+        return Err("expected numeric FLOAT".into());
+    };
+    let n = n
+        .to_f64()
+        .filter(|x| x.is_finite())
+        .ok_or("FLOAT overflow")?;
+    match width {
+        4 if (n as f32).is_finite() => Ok((n as f32).to_be_bytes().to_vec()),
+        8 => Ok(n.to_be_bytes().to_vec()),
+        _ => Err("invalid FLOAT size or overflow".into()),
+    }
+}
+pub(super) fn float_value(width: u32, b: &[u8]) -> Res<Value> {
+    let value = match width {
+        4 => f32::from_be_bytes(b.try_into().map_err(|_| "invalid FLOAT(4) width")?) as f64,
+        8 => f64::from_be_bytes(b.try_into().map_err(|_| "invalid FLOAT(8) width")?),
+        _ => return Err("invalid FLOAT width".into()),
+    };
+    Ok(Value::Num(
+        Number::from_float(value).ok_or("non-finite FLOAT")?,
+    ))
+}
+
+#[cfg(test)]
+mod binary_tests {
+    use super::*;
+    use proptest::prelude::*;
+    proptest! {
+    #[test]
+    fn scaled_storage(n in -9999i32..=9999, scale in 0..=4u32, precision in prop_oneof![Just(4u32),Just(5u32),Just(9u32)]){
+    let t=Kind::BinaryDecimal(precision,scale);
+    let v=Value::Num(Number::new(n.into(),pow(scale)));
+    let raw=encode(&t,&v).unwrap();
+    prop_assert_eq!(&raw[..],&n.to_be_bytes()[if precision<=4{2}else{0}..]);
+    prop_assert_eq!(decode(&t,"N",&raw).unwrap().promote().render(),v.render());
+    }
+    #[test]
+    fn finite_binary32(bits in any::<u32>()){
+    let n=f32::from_bits(bits); let b=bits.to_be_bytes();
+    if n.is_finite(){
+    let value=float_value(4,&b).unwrap();
+    let expected=if n==0.0{[0;4]}else{b};
+    prop_assert_eq!(float_bytes(4,value).unwrap(),expected.to_vec());
+    }else{prop_assert!(float_value(4,&b).is_err())}
+    }
+    }
 }

@@ -1,16 +1,14 @@
-## Check RPG sources before compiling on IBM i
+## RPG IV and RPG/400 execution and diagnostics
 
-Run `rpgiv check sources --json --rpgppopt lvl2` to scan a directory of RPG units and their copies without executing them. See the [checker guide](https://github.com/magofdl/rpgiv-rs/blob/v0.1.5/docs/compile-checks.md) for catalog inputs, diagnostics and exit codes.
+- Exercise file templates, shared cursors, external field names, array I/O, printer output, procedure calls and local transactions with synthetic fixtures.
+- Check source units, binding and runtime dependencies before compiling on IBM i.
+- Reproduce the [compatibility matrix](https://github.com/magofdl/rpgiv-rs/blob/v0.1.6/compatibility/README.md) with `python3 compatibility/report.py`. All 653 inventory entries have a passing local example. This count does not measure all variants, branch coverage or native equivalence.
 
-- Multi-row FETCH recognizes literal counts, host variables and qualified counts. SQL5011 reason 21 flags a missing destination array. DIM(%ELEM(...)) receives a conditional warning for reason 22. Check the target precompiler and the allocated capacity.
-- The scanner handles nested and labeled SQL blocks and distinguishes labels from host variables.
-- Two ordinary RPG statements on a line can trigger RNF5508. After an SQL terminator the checker instead reports `sql-trailing-code` under `incomplete`. The precompiler may omit the following assignment even when compilation succeeds. Put it on its own line.
-
-These are static checks. Confirm compilation, binding and runtime behavior on IBM i.
+External devices and Java callbacks use local simulations. Validate critical behavior on the target IBM i system. Rust consumers should review changes to public enums and file specifications before upgrading.
 
 ## Upgrade
 
-For a portable v0.1.4 installation run `rpgiv update`, then `rpgiv --version`. Use `rpgiv update --rollback` to restore the previous executable.
+For a portable v0.1.5 installation run `rpgiv update`, then `rpgiv --version`. Use `rpgiv update --rollback` to restore the previous executable.
 
 ## Installation
 

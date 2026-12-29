@@ -40,9 +40,11 @@ impl Coverage<'_> {
         let mut covered = 0;
         for (pc, s) in self.program.body.iter().enumerate() {
             let (kind, key) = match s.op {
+                Op::Assert { .. } => ("assert", pc),
                 Op::If(..) => ("if", pc),
                 Op::While(..) => ("dow", pc),
                 Op::Until(..) => ("dou", pc),
+                Op::ForEach(..) => ("for-each", pc),
                 Op::For(..) => ("for", pc),
                 Op::Monitor(handler) => ("monitor_error", handler - 1),
                 _ => continue,
@@ -60,7 +62,11 @@ impl Coverage<'_> {
         BranchReport {
             covered,
             total: branches.len() * 2,
-            percent: (!branches.is_empty()).then(|| 50.0 * covered as f64 / branches.len() as f64),
+            percent: if branches.is_empty() {
+                None
+            } else {
+                Some(50.0 * covered as f64 / branches.len() as f64)
+            },
             branches,
         }
     }
@@ -74,8 +80,23 @@ impl Machine<'_> {
         outcome
     }
     pub(super) fn catch(&mut self, pc: usize, error: &str) -> Option<usize> {
-        let handler = self.program.handler(pc, error)?;
-        self.hit(handler - 1, true);
+        self.program_status = match error {
+            functions::INVALID_DATE => Some(112),
+            functions::SUBSTRING_BOUNDS => Some(100),
+            "occurrence out of bounds" => Some(122),
+            "division by zero" => Some(102),
+            "invalid decimal" => Some(105),
+            e if e.starts_with("00461 assertion failed") => Some(461),
+            _ => None,
+        };
+        let (handler, branch) = self.program.handler(pc, error)?;
+        if error == functions::INVALID_DATE {
+            *self.report.diagnostics.entry("RNX0112".into()).or_default() += 1;
+        }
+        if error == functions::SUBSTRING_BOUNDS {
+            *self.report.diagnostics.entry("RNX0100".into()).or_default() += 1;
+        }
+        self.hit(branch, true);
         Some(handler)
     }
 }

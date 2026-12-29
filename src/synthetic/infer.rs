@@ -14,7 +14,17 @@ pub(super) struct Hints {
     pub input: Row,
 }
 pub(super) fn numeric(kind: &Kind) -> bool {
-    matches!(kind, Kind::Decimal(..) | Kind::Packed(..) | Kind::Int)
+    matches!(
+        kind,
+        Kind::Decimal(..)
+            | Kind::Packed(..)
+            | Kind::Unsigned(_)
+            | Kind::Int
+            | Kind::Int3
+            | Kind::BinaryDecimal(..)
+            | Kind::Float(_)
+            | Kind::Int20
+    )
 }
 fn literal(e: &Expr) -> Option<Kind> {
     match e {
@@ -43,6 +53,11 @@ impl Hints {
         use Expr::*;
         match e {
             Var(k) => self.field(k, t),
+            IsoDate(x) => self.expr(x, Some(Kind::Packed(8, 0))),
+            DiffYears(a, b) => {
+                self.expr(a, None);
+                self.expr(b, None);
+            }
             Binary(op, a, b) => {
                 let arith = matches!(op.as_str(), "-" | "*" | "/" | "%DIV" | "%REM")
                     .then_some(Kind::Decimal(12, 0));
@@ -50,9 +65,12 @@ impl Hints {
                 self.expr(b, self.kind(a).or(arith));
             }
             Trim(x, _) | AsText(x) | Context(x) | Dec(x, ..) | Subdt(x, _) => self.expr(x, None),
-            Lookup(args) | Check(args) | Xlate(args) | Apply(_, args) | Substring(args) => {
-                self.args(args)
-            }
+            Lookup(args)
+            | Check(args)
+            | Xlate(args)
+            | Apply(_, args)
+            | Substring(args)
+            | NaturalSubstring(args) => self.args(args),
             _ => (),
         }
     }
@@ -97,6 +115,13 @@ impl Hints {
             .collect();
         for s in &p.body {
             match &s.op {
+                Op::Area(k, name) => {
+                    h.input.insert(format!("DTAARA:{name}"), k.clone());
+                }
+                Op::Constant(k, ty, value) => {
+                    h.declared.insert(k.clone(), ty.clone());
+                    h.values.insert(k.clone(), value.render());
+                }
                 Op::ResultField(k, ty) => {
                     h.declared.insert(k.clone(), ty.clone());
                 }
@@ -133,6 +158,10 @@ impl Hints {
                     if let Some(v) = h.value(e) {
                         h.values.entry(k.clone()).or_insert(v);
                     }
+                }
+                Op::RightAdjust(k, e) => {
+                    h.field(k, h.kind(e));
+                    h.expr(e, h.declared.get(k).cloned());
                 }
                 Op::For(k, a, b, c, ..) => {
                     h.field(k, Some(Kind::Int));

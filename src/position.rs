@@ -2,6 +2,7 @@
 use super::*;
 #[derive(Default)]
 pub(super) struct Views {
+    pub(super) occurrences: Map<String, (usize, Vec<Value>)>,
     pub(super) owner: Map<String, usize>,
     pub(super) incomplete: std::collections::BTreeSet<String>,
     // External layouts are sequential. Mirror a shared field into each backing
@@ -24,14 +25,21 @@ impl Machine<'_> {
         let mut bytes = vec![b' '; len];
         self.declare(name.into(), &Kind::Char(len), Value::Text(" ".repeat(len)))?;
         for (field, ty, start) in fields {
-            let w = ty
-                .storage_width()
-                .filter(|_| !matches!(ty, Kind::Ind))
-                .ok_or("invalid positional type")?;
+            let w = ty.storage_width().ok_or("invalid positional type")?;
             if *start == 0 || start - 1 + w > len {
                 return Err("field exceeds positional layout".into());
             }
-            if matches!(ty, Kind::Decimal(..) | Kind::Packed(..)) {
+            if matches!(
+                ty,
+                Kind::Ind
+                    | Kind::Wide(_)
+                    | Kind::Int20
+                    | Kind::Float(_)
+                    | Kind::BinaryDecimal(..)
+                    | Kind::Decimal(..)
+                    | Kind::Packed(..)
+                    | Kind::Unsigned(_)
+            ) {
                 bytes[start - 1..start - 1 + w].copy_from_slice(&layout::encode(ty, &ty.init())?);
             }
             // A legacy external DS can also bind an existing display field.
@@ -103,6 +111,10 @@ impl Machine<'_> {
             }
             let t = &self.vars[key].0;
             let raw = &bytes[*a..*b];
+            if matches!(t, Kind::Decimal(..)) && self.repair_zoned() {
+                edits.push((key, Some(self.decode_local(t, key, raw)?)));
+                continue;
+            }
             if matches!(t, Kind::Decimal(..))
                 && raw.contains(&b' ')
                 && raw.iter().all(|b| *b == b' ' || b.is_ascii_digit())
@@ -127,6 +139,39 @@ impl Machine<'_> {
                 self.views.incomplete.insert(key.clone());
             }
         }
+        Ok(())
+    }
+}
+
+impl Machine<'_> {
+    pub(super) fn create_occurrences(&mut self, k: &str, count: usize) -> Res<()> {
+        let image = self.field(k)?.1.clone();
+        let width = image.bytes()?.len();
+        self.charge((width + std::mem::size_of::<Value>()) * count)?;
+        self.remaining = self.remaining.checked_sub(count).ok_or("step limit")?;
+        self.views
+            .occurrences
+            .insert(k.into(), (1, vec![image; count]));
+        Ok(())
+    }
+    pub(super) fn select_occurrence(&mut self, k: &str, index: usize) -> Res<()> {
+        let (current, images) = self
+            .views
+            .occurrences
+            .get(k)
+            .ok_or("expected multiple occurrence DS")?;
+        if index == *current {
+            return Ok(());
+        }
+        let next = images
+            .get(index - 1)
+            .ok_or("occurrence out of bounds")?
+            .clone();
+        let previous = self.field(k)?.1.clone();
+        self.write_view(k, next)?;
+        let (current, images) = self.views.occurrences.get_mut(k).unwrap();
+        images[*current - 1] = previous;
+        *current = index;
         Ok(())
     }
 }

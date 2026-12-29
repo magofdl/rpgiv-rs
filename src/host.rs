@@ -29,10 +29,41 @@ pub struct Fixture {
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Effect {
+    Deactivate(String),
+    Descriptor {
+        procedure: String,
+        parameter: usize,
+        bytes: usize,
+    },
+    StartLine {
+        format: String,
+        line: usize,
+    },
+    Device {
+        file: String,
+        name: String,
+        acquire: bool,
+    },
     Delete {
         file: String,
         row: Row,
     },
+    RoutedMessage {
+        kind: String,
+        target: String,
+        text: String,
+    },
+    Message {
+        escape: bool,
+        text: String,
+    },
+    Print {
+        file: String,
+        page: usize,
+        line: usize,
+        text: String,
+    },
+    Dump(Row),
     Display(String),
     Input {
         format: String,
@@ -59,10 +90,18 @@ pub enum Effect {
         name: String,
         args: Vec<String>,
     },
+    DataArea {
+        name: String,
+        value: String,
+    },
+    Commit(Vec<String>),
+    Rollback(Vec<String>),
     Send(Vec<String>),
 }
 #[derive(Debug, Default, Serialize)]
 pub struct Report {
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    pub diagnostics: Map<String, usize>,
     #[serde(skip_serializing_if = "Row::is_empty")]
     pub observed: Row,
     pub effects: Vec<Effect>,
@@ -71,7 +110,10 @@ pub struct Report {
 }
 impl PartialEq for Report {
     fn eq(&self, rhs: &Self) -> bool {
-        self.observed == rhs.observed && self.effects == rhs.effects && self.error == rhs.error
+        self.diagnostics == rhs.diagnostics
+            && self.observed == rhs.observed
+            && self.effects == rhs.effects
+            && self.error == rhs.error
     }
 }
 impl Report {
@@ -101,7 +143,10 @@ impl Report {
 impl Machine<'_> {
     pub(super) fn permit(&self, action: &str, k: &str) -> Res<()> {
         let request = format!("{action}:{k}");
-        if self.fixture.deny.contains(&request) {
+        let profile = self.program.modules[0].first("USRPRF").unwrap_or("*USER");
+        if self.fixture.deny.contains(&request)
+            || self.fixture.deny.contains(&format!("{profile}:{request}"))
+        {
             Err(format!("permission denied {request}"))
         } else {
             Ok(())
@@ -112,10 +157,20 @@ impl Machine<'_> {
     }
     pub(super) fn convert_as(t: &Kind, k: &str, raw: &str) -> Res<Value> {
         let v = match t {
-            Kind::Pointer => return Err("cannot load pointer".into()),
+            Kind::Timestamp => Value::Text(raw.to_owned()),
+            Kind::Object(_) => return Err("cannot load object handle".into()),
+            Kind::HeapPointer | Kind::Pointer => return Err("cannot load pointer".into()),
+            Kind::Wide(w) => Value::Wide(w.encoding, raw.to_owned()),
             Kind::Char(_) | Kind::VarChar(_) => Value::Text(raw.to_owned()),
             Kind::Void | Kind::Record(_) => return Err("expected scalar".into()),
-            Kind::Int | Kind::Decimal(..) | Kind::Packed(..) => decimal(raw)?,
+            Kind::Unsigned(_)
+            | Kind::Int3
+            | Kind::BinaryDecimal(..)
+            | Kind::Float(_)
+            | Kind::Int20
+            | Kind::Int
+            | Kind::Decimal(..)
+            | Kind::Packed(..) => decimal(raw)?,
             Kind::Ind => Value::Flag(match raw {
                 "1" => true,
                 "0" => false,
@@ -216,6 +271,7 @@ impl Machine<'_> {
     }
     pub(super) fn external(&mut self, k: &str, params: &[Expr]) -> Res<()> {
         self.permit("CALL", k)?;
+        self.profile_external();
         self.charge(k.len())?;
         let mut args = vec![];
         for e in params {
@@ -231,6 +287,7 @@ impl Machine<'_> {
                 .calls
                 .get(k)
                 .ok_or_else(|| format!("unknown external call {k}"))?;
+            self.db.active_programs.insert(k.into());
             self.report.effects.push(Effect::Call {
                 name: k.into(),
                 args,
@@ -250,6 +307,17 @@ impl Machine<'_> {
         ret: &Kind,
     ) -> Res<Value> {
         self.permit("CALL", name)?;
+        self.profile_external();
+        if params.is_some_and(|params| {
+            params.iter().any(|p| {
+                matches!(
+                    p.mode,
+                    Mode::File(_) | Mode::VarSize(_) | Mode::NullRef(_) | Mode::Optional { .. }
+                )
+            })
+        }) {
+            return Err("optional external parameters unsupported".into());
+        }
         if params.is_some_and(|p| p.len() != args.len()) {
             return Err("wrong argument count".into());
         }
@@ -271,7 +339,11 @@ impl Machine<'_> {
                 if response.contains_key(&position) {
                     return Err("assignment to CONST or VALUE argument".into());
                 }
-                let v = p.kind.cast(self.eval(e)?)?.render();
+                if matches!(p.mode, Mode::CString { .. }) {
+                    return Err("temporary string pointers require local procedures".into());
+                }
+                self.check_exact(p, e)?;
+                let v = p.input(self.eval(e)?)?.render();
                 self.charge(v.len())?;
                 inputs.push(v);
                 continue;
@@ -333,6 +405,7 @@ impl Machine<'_> {
         for (target, value) in changes {
             self.store_bound(&target, value)?
         }
+        self.db.active_programs.insert(name.into());
         self.report.effects.push(Effect::Call {
             name: name.into(),
             args: inputs,

@@ -53,19 +53,36 @@ impl Inventory {
                 self.context(k, f);
                 self.expr(k, f)
             }
-            Binary(_, a, b) => {
+            Binary(_, a, b) | DiffYears(a, b) => {
                 self.expr(a, f);
                 self.expr(b, f)
             }
-            Dec(a, ..) | Trim(a, _) | Subdt(a, _) | AsText(a) => self.expr(a, f),
+            IsoDate(a) | Dec(a, ..) | Trim(a, _) | Subdt(a, _) | AsText(a) => self.expr(a, f),
             Apply(name, args) => {
-                self.references.insert(name.clone());
+                if name == "%INFO"
+                    && let [Lit(Value::Text(key))] = args.as_slice()
+                {
+                    self.require("context", key, f.context.contains_key(key))
+                }
+                if name == "%SHTDN" {
+                    self.require("context", "SHTDN", f.context.contains_key("SHTDN"))
+                }
+                if matches!(name.as_str(), "%DATECHAR" | "%DATEDEC")
+                    && matches!(args.get(1),Some(Lit(Value::Text(fmt))) if matches!(fmt.as_str(),"*JOBRUN"|"*LONGJOBRUN"))
+                {
+                    self.require("context", "DATFMT", f.context.contains_key("DATFMT"))
+                }
+                if !name.starts_with('%') {
+                    self.references.insert(name.clone());
+                }
                 self.args(args, f)
             }
-            Check(args) | Lookup(args) | Xlate(args) | Substring(args) => self.args(args, f),
+            Check(args) | Lookup(args) | Xlate(args) | Substring(args) | NaturalSubstring(args) => {
+                self.args(args, f)
+            }
             Address(k) => self.operation("paddr", k),
-            Lit(_) | Var(_) | Fill(_) | Size(_) | Elem(_) | Eof(_) | Equal(_) | Found(_)
-            | IoError => (),
+            Selected(_) | Lit(_) | Var(_) | Fill(_) | Size(_) | Elem(_) | Eof(_) | Equal(_)
+            | Found(_) | IoError => (),
         }
     }
     fn args(&mut self, args: &[Expr], f: &Fixture) {
@@ -145,9 +162,10 @@ impl Program {
             parsed: true,
             ..Inventory::default()
         };
+        let datetime = p.modules[0].first("CVTOPT") == Some("*DATETIME");
         let mut formats = Map::new();
         for text in &f.dds {
-            let fmt = dds::schema(text)?;
+            let fmt = dds::schema_with(text, datetime)?;
             if formats.insert(fmt.name.clone(), fmt).is_some() {
                 return Err("duplicate DDS format".into());
             }
@@ -162,6 +180,19 @@ impl Program {
             let id = match &s.op {
                 Op::Prototype(alias, ..) => {
                     prototypes.insert(alias);
+                    continue;
+                }
+                Op::ArrayDevice(dev) => {
+                    if dev.input {
+                        out.require("tables", &dev.name, f.tables.contains_key(&dev.name))
+                    }
+                    if dev.output {
+                        out.operation("write", &dev.name)
+                    }
+                    continue;
+                }
+                Op::Printer(p) => {
+                    out.operation("printer", &p.name);
                     continue;
                 }
                 Op::Workstation(k, lists, feedback) => {
@@ -188,14 +219,21 @@ impl Program {
                 Op::File(spec) | Op::QualifiedFile(spec) => {
                     let k = &spec.name;
                     files.insert(k.clone());
-                    out.require("tables", k, f.tables.contains_key(k));
+                    let table = spec.table_key();
+                    out.require("tables", &table, f.tables.contains_key(&table));
+                    if let Some(handler) = &spec.handler {
+                        out.require("calls", handler, f.calls.contains_key(handler))
+                    }
+                    if let Some(ind) = &spec.external {
+                        out.require("context", ind, f.context.contains_key(ind))
+                    }
                     if spec.keyed {
                         out.operation("keyed", k)
                     }
                     if spec.feedback.is_some() {
                         out.require("feedback", k, f.feedback.contains_key(k));
                     }
-                    k
+                    spec.description.as_ref().unwrap_or(k)
                 }
                 Op::ExternalDs(_, id, ..) => id,
                 _ => continue,
@@ -203,16 +241,29 @@ impl Program {
             if let Some(text) = f.members.get(&format!("DDS:{id}"))
                 && !formats.contains_key(id)
             {
-                formats.insert(id.clone(), dds::schema(text)?);
+                let fmt = match &s.op {
+                    Op::File(spec) | Op::QualifiedFile(spec) => {
+                        dds::disk_schema(text, spec, datetime)?
+                    }
+                    _ => dds::schema_with(text, datetime)?,
+                };
+                formats.insert(id.clone(), fmt);
             }
             out.require("dds", id, formats.contains_key(id));
             if let Op::ExternalDs(name, ..) = &s.op {
                 layouts.insert(name, id);
             } else if let Some(fmt) = formats.get(id) {
+                let (file, record) = match &s.op {
+                    Op::File(spec) | Op::QualifiedFile(spec) => (
+                        &spec.name,
+                        spec.rename.as_ref().map_or(&fmt.name, |(_, new)| new),
+                    ),
+                    _ => (id, &fmt.name),
+                };
                 files.insert(if matches!(s.op, Op::QualifiedFile(_)) {
-                    format!("{id}.{}", fmt.name)
+                    format!("{file}.{record}")
                 } else {
-                    fmt.name.clone()
+                    record.clone()
                 });
                 if matches!(&s.op,Op::File(spec)|Op::QualifiedFile(spec) if spec.keyed) {
                     out.require("keys", id, !fmt.keys.is_empty());
@@ -228,16 +279,35 @@ impl Program {
                 out.keys.insert(name.clone(), path.keys.clone());
             }
         }
+        let mut file_args = Set::new();
         for s in &p.body {
             use Op::*;
             match &s.op {
+                Signature(_, args) => {
+                    for param in args {
+                        if matches!(param.mode, Mode::File(_)) {
+                            file_args.insert(param.name.clone());
+                        }
+                    }
+                }
+                End(true) => file_args.clear(),
                 Entry(None) => out.require("entry", "", f.entry.is_some()),
                 Read(k) => {
                     out.operation("read", k);
-                    if !files.contains(k) {
+                    if !files.contains(k) && !file_args.contains(k) {
                         out.require("tables", k, f.tables.contains_key(k))
                     }
                 }
+                Device(file, e, acquire) => {
+                    out.operation(if *acquire { "acq" } else { "rel" }, file);
+                    out.expr(e, f)
+                }
+                Sax(_, _, e) => out.expr(e, f),
+                Document(op, record, doc) => {
+                    out.operation(&op.to_ascii_lowercase(), record);
+                    out.expr(doc, f)
+                }
+                Post(file) => out.operation("post", file),
                 Access(a) | Receive(a, _) => {
                     out.operation(&a.op.to_ascii_lowercase(), &a.file);
                     if !files.contains(&a.file) {
@@ -319,8 +389,22 @@ impl Program {
                     }
                     out.args(args, f)
                 }
+                Area(_, name) => {
+                    let key = format!("DTAARA:{name}");
+                    out.require("context", &key, f.context.contains_key(&key))
+                }
                 Legacy(op, args) => {
                     match op.as_str() {
+                        "RAF" | "RAWFILE" => {
+                            if let Some(Expr::Var(name)) = args.first() {
+                                out.require("tables", name, f.tables.contains_key(name));
+                                if let Some(dev) = p.modules[0].rawfiles.get(name)
+                                    && let Some(target) = &dev.program
+                                {
+                                    out.require("calls", target, f.calls.contains_key(target))
+                                }
+                            }
+                        }
                         "INPUT" => out.context(&args[1], f),
                         "DATE" | "DATEL" => out.require("date", "", f.date.is_some()),
                         "TIME" => {
@@ -347,21 +431,67 @@ impl Program {
                     out.references.insert(k.clone());
                     out.args(args, f)
                 }
+                ClockInit(_, _, true) => {
+                    out.require("context", "JOBDATE", f.context.contains_key("JOBDATE"))
+                }
+                ClockInit(name, _, false) | SetClock(name) => {
+                    if let Some(crate::check::pointers::Shape::Temporal(fmt, _)) =
+                        p.shared.shapes.get(name)
+                    {
+                        if fmt.starts_with("DATE(") {
+                            out.require("date", "", f.date.is_some());
+                        } else {
+                            let key = if *fmt == "TIMESTAMP" {
+                                "TIMESTAMP"
+                            } else {
+                                "TIME"
+                            };
+                            out.require("context", key, f.context.contains_key(key));
+                        }
+                    }
+                }
+                RoutedMessage(_, args) => {
+                    out.expr(&args.0, f);
+                    out.expr(&args.1, f);
+                    if let Some(e) = &args.2 {
+                        out.expr(e, f)
+                    }
+                }
+                BindData(_, target) => out.operation("addr", target),
                 Invoke(_, false, args) => out.args(args, f),
                 Declare(_, _, Some(e))
+                | Nullable(_, _, Some(e), _)
+                | EnumField(_, _, Some(e), _)
+                | SetNull(_, e)
                 | Like(_, _, Some(e))
                 | Set(_, e)
+                | Message(_, e)
                 | Display(e)
+                | ForEach(_, e, _)
+                | Selector(_, e)
                 | If(e, _)
                 | While(e, _)
                 | Until(e)
                 | Result(e)
                 | Move(_, e)
+                | RightAdjust(_, e)
                 | MoveLeft(_, e) => out.expr(e, f),
+                Assert {
+                    condition, message, ..
+                } => {
+                    out.expr(condition, f);
+                    if let Some(text) = message {
+                        out.expr(text, f)
+                    }
+                }
                 For(_, a, b, c, ..) => {
                     out.expr(a, f);
                     out.expr(b, f);
                     out.expr(c, f)
+                }
+                StoreString(args, rhs) => {
+                    out.args(args, f);
+                    out.expr(rhs, f)
                 }
                 Substring(_, args) => out.args(args.as_slice(), f),
                 SetIndex(_, a, b) => {
@@ -378,13 +508,19 @@ impl Program {
             if !out.references.contains(alias) {
                 continue;
             }
+            if target.starts_with("JAVA:") {
+                out.require("context", target, f.context.contains_key(target));
+                continue;
+            }
+            let bound;
             let k = if let Some(k) = target.strip_prefix("PGM:") {
                 k
             } else if let Some(k) = target.strip_prefix("SYM:") {
                 if p.routines.contains_key(k) {
                     continue;
                 }
-                k
+                bound = p.modules[0].bound_call(k, f);
+                bound.as_deref().unwrap_or(k)
             } else {
                 out.unresolved
                     .insert(format!("procedure pointer {alias} via {target}"));
@@ -394,7 +530,7 @@ impl Program {
             out.require("calls", k, response.is_some());
             let slots = out.response_slots.entry(k.into()).or_default();
             for (i, param) in params.iter().enumerate() {
-                if param.mode == Mode::Ref {
+                if param.mode.reference() {
                     slots.insert(format!("${}", i + 1));
                 }
             }

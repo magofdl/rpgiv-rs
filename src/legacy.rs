@@ -11,6 +11,12 @@ pub(super) fn validate(op: &str, args: &[Expr]) -> Res<()> {
     let ok = matches!(
         (op, args),
         ("CAT" | "CATP", [Expr::Var(_), _, _, _])
+            | (
+                "MHHZO" | "MHLZO" | "MLHZO" | "MLLZO" | "BITON" | "BITOFF",
+                [Expr::Var(_), _]
+            )
+            | ("TESTZ" | "TESTN", [Expr::Var(_), Expr::Lit(Value::Text(_))])
+            | ("TESTB", [Expr::Var(_), _, Expr::Lit(Value::Text(_))])
             | ("DIV", [Expr::Var(_), _, _])
             | (
                 "MOVE"
@@ -28,6 +34,10 @@ pub(super) fn validate(op: &str, args: &[Expr]) -> Res<()> {
                 "LAYOUT" | "FORMAT" | "SAVE" | "MVR" | "STATUS",
                 [Expr::Var(_)]
             )
+            | ("RAF", [Expr::Var(_), Expr::Var(_)])
+            | ("FORCE" | "DEACT", [Expr::Var(_)])
+            | ("NEXT", [Expr::Var(_), _])
+            | ("CYCLE", [Expr::Var(_)] | [Expr::Var(_), Expr::Var(_)])
             | ("RENAME", [Expr::Var(_), Expr::Var(_), Expr::Var(_)])
     );
     if !ok {
@@ -84,9 +94,157 @@ impl Machine<'_> {
         }
         self.assign(k, self.convert(k, &dst)?)
     }
+    fn test_flags(&mut self, expr: &Expr, values: [bool; 3]) -> Res<()> {
+        let Expr::Lit(Value::Text(flags)) = expr else {
+            return Err("expected flags".into());
+        };
+        if flags.len() != 6 || !flags.is_ascii() {
+            return Err("bad indicators".into());
+        }
+        for (i, set) in values.into_iter().enumerate() {
+            let flag = &flags[2 * i..2 * i + 2];
+            if flag == "  " {
+                continue;
+            }
+            if !flag.bytes().all(|v| v.is_ascii_digit()) || flag == "00" {
+                return Err("invalid indicator".into());
+            }
+            self.assign(&format!("*IN{flag}"), Value::Flag(set))?
+        }
+        Ok(())
+    }
     pub(super) fn legacy(&mut self, op: &str, args: &[Expr]) -> Res<()> {
         let k = field(&args[0])?;
         match op {
+            "RAWFILE" => self.bind_raw(k),
+            "RAF" => self.address_file(k, field(&args[1])?),
+            "FORCE" => {
+                if !self.db.cycle.iter().any(|x| x == k) {
+                    return Err("FORCE requires cycle file".into());
+                }
+                self.db.force = Some(k.into());
+                Ok(())
+            }
+            "CYCLE" => {
+                let names = args
+                    .iter()
+                    .map(|a| field(a).map(str::to_owned))
+                    .collect::<Res<Vec<_>>>()?;
+                if names.iter().any(|s| !self.db.files.contains_key(s))
+                    || names.len() == 2 && names[0] == names[1]
+                {
+                    return Err("invalid cycle input".into());
+                }
+                self.db.cycle = names.clone();
+                let mut order = names;
+                if self.db.force.take().is_some_and(|f| f != k) {
+                    order.reverse()
+                }
+                for name in order {
+                    self.access(&files::Access::read(&name))?;
+                    if !self.eof[&name] {
+                        return Ok(());
+                    }
+                }
+                self.assign("*INLR", Value::Flag(true))
+            }
+            "NEXT" => {
+                let name = self.eval(&args[1])?.render();
+                self.next_device(k, name.trim_end())
+            }
+            "DEACT" => {
+                self.permit("FREE", k)?;
+                if !self.db.active_programs.remove(k) {
+                    return Err("FREE requires active call stub".into());
+                }
+                self.report.effects.push(Effect::Deactivate(k.into()));
+                Ok(())
+            }
+            "TESTZ" => {
+                if !matches!(self.field(k)?.0, Kind::Char(_)) {
+                    return Err("TESTZ requires fixed character".into());
+                }
+                let bytes = self.field(k)?.1.bytes()?;
+                let b = *bytes.first().ok_or("empty TESTZ operand")?;
+                let plus = matches!(b,b'&'|b'A'..=b'I'|b'{'|0xc0..=0xcf);
+                let minus = matches!(b,b'-'|b'J'..=b'R'|b'}'|0xd0..=0xdf);
+                self.test_flags(&args[1], [plus, minus, !plus && !minus])
+            }
+            "TESTN" => {
+                if !matches!(self.field(k)?.0, Kind::Char(_)) {
+                    return Err("TESTN requires fixed character".into());
+                }
+                let bytes = self.field(k)?.1.bytes()?;
+                let digits = bytes.trim_ascii_start();
+                let numeric = digits.split_last().is_some_and(|(last, leading)| {
+                    leading.iter().all(u8::is_ascii_digit)
+                        && matches!(last,b'0'..=b'9'|b'A'..=b'R'|b'{'|b'}')
+                });
+                let spaces = bytes[..bytes.len() - digits.len()]
+                    .iter()
+                    .all(|v| *v == b' ');
+                self.test_flags(
+                    &args[1],
+                    [
+                        numeric && digits.len() == bytes.len(),
+                        numeric && spaces && digits.len() < bytes.len(),
+                        spaces && digits.is_empty(),
+                    ],
+                )
+            }
+            "MHHZO" | "MHLZO" | "MLHZO" | "MLLZO" => {
+                let src = field(&args[1])?;
+                if !matches!(self.field(k)?.0, Kind::Char(_))
+                    || !matches!(self.field(src)?.0, Kind::Char(_))
+                {
+                    return Err("zone move requires fixed character fields".into());
+                }
+                let source = self.field(src)?.1.bytes()?;
+                let mut dest = self.field(k)?.1.bytes()?;
+                let i = if op.as_bytes()[1] == b'H' {
+                    0
+                } else {
+                    source.len() - 1
+                };
+                let j = if op.as_bytes()[2] == b'H' {
+                    0
+                } else {
+                    dest.len() - 1
+                };
+                dest[j] = (dest[j] & 15) | (source[i] & 240);
+                self.assign(k, Value::image(dest))
+            }
+            "BITON" | "BITOFF" | "TESTB" => {
+                let mask = match &args[1] {
+                    Expr::Lit(Value::Text(s))
+                        if (1..=8).contains(&s.len())
+                            && s.bytes().all(|b| matches!(b, b'0'..=b'7')) =>
+                    {
+                        s.bytes().fold(0u8, |m, b| m | (128 >> (b - b'0')))
+                    }
+                    Expr::Var(src) if self.field(src)?.0 == Kind::Char(1) => {
+                        self.field(src)?.1.bytes()?[0]
+                    }
+                    _ => return Err("expected bit numbers or a one-byte mask".into()),
+                };
+                if self.field(k)?.0 != Kind::Char(1) {
+                    return Err("expected one-byte bit field".into());
+                }
+                let byte = self.field(k)?.1.bytes()?[0];
+                if op == "TESTB" {
+                    let v = byte & mask;
+                    self.test_flags(&args[2], [v == 0, v != 0 && v != mask, v == mask])
+                } else {
+                    self.assign(
+                        k,
+                        Value::image(vec![if op == "BITON" {
+                            byte | mask
+                        } else {
+                            byte & !mask
+                        }]),
+                    )
+                }
+            }
             "LAYOUT" | "FORMAT" | "RENAME" => Ok(()), // validated in file preparation
             "STATUS" => {
                 let layout = self.layouts.get(k).ok_or("missing status layout")?;
@@ -111,10 +269,15 @@ impl Machine<'_> {
                     .ok_or_else(|| format!("missing context {key}"))?;
                 self.assign(k, self.convert(k, raw)?)
             }
+            "TRUNC" => {
+                let value = self.eval(&args[1])?;
+                let v = self.fixed_result(k, value)?;
+                self.assign(k, v)
+            }
             "DIV" => {
                 let a = self.eval(&args[1])?;
                 let b = self.eval(&args[2])?;
-                let q = self.field(k)?.0.cast(binary("/", a.clone(), b.clone())?)?;
+                let q = self.fixed_result(k, binary("/", a.clone(), b.clone())?)?;
                 self.remainder = Some(binary("-", a, binary("*", q.clone(), b)?)?);
                 self.assign(k, q)
             }
