@@ -406,6 +406,7 @@ impl<'a> Machine<'a> {
                 self.field(&list.rrn)?.0,
                 Kind::Unsigned(_)
                     | Kind::Int3
+                    | Kind::Int20
                     | Kind::Int
                     | Kind::Decimal(_, 0)
                     | Kind::Packed(_, 0)
@@ -469,6 +470,7 @@ impl<'a> Machine<'a> {
                 self.field(&field)?.0,
                 Kind::Unsigned(_)
                     | Kind::Int3
+                    | Kind::Int20
                     | Kind::Int
                     | Kind::Decimal(_, 0)
                     | Kind::Packed(_, 0)

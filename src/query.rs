@@ -147,6 +147,7 @@ impl Machine<'_> {
                                     | Kind::Unsigned(_)
                                     | Kind::Int
                                     | Kind::Int3
+                                    | Kind::Int20
                             )
                         },
                     );

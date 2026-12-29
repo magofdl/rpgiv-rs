@@ -163,3 +163,52 @@ impl Machine<'_> {
         }
     }
 }
+impl Machine<'_> {
+    pub(super) fn message_target(&mut self, target: &Expr, offset: Option<&Expr>) -> Res<String> {
+        let name = match target {
+            Expr::Fill(k) if k == "*EXT" => return Ok(k.clone()),
+            Expr::Fill(_) => None,
+            _ => {
+                let Value::Text(name) = self.eval(target)? else {
+                    return Err("expected character message target".into());
+                };
+                Some(name.trim_end().to_ascii_uppercase())
+            }
+        };
+        let distance = if let Some(expr) = offset {
+            let n = self.eval(expr)?;
+            if !matches!(n, Value::Small(_) | Value::Num(_)) {
+                return Err("expected numeric target offset".into());
+            }
+            n.render()
+                .parse::<usize>()
+                .map_err(|_| "invalid target offset")?
+        } else {
+            0
+        };
+        let mut stack = vec!["*PEP"];
+        if self.program.cycle {
+            stack.push(self.program.modules[0].first("DFTNAME").unwrap_or("*MAIN"))
+        }
+        for frame in &self.frames {
+            if frame.locals.is_some() {
+                stack.push(
+                    frame
+                        .procedure
+                        .split_once(':')
+                        .map_or(frame.procedure.as_str(), |(_, n)| n),
+                )
+            }
+        }
+        let index = match target {
+            Expr::Fill(k) if k == "*CALLER" => stack.len().checked_sub(2),
+            Expr::Fill(k) if k == "*SELF" => stack.len().checked_sub(1),
+            Expr::Fill(_) => Some(0),
+            _ => stack.iter().rposition(|k| Some(*k) == name.as_deref()),
+        };
+        index
+            .and_then(|i| i.checked_sub(distance))
+            .map(|i| stack[i].to_owned())
+            .ok_or_else(|| "message target outside local call stack".into())
+    }
+}

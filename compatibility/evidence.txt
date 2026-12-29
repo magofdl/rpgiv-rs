@@ -288,3 +288,6 @@ run language::concurrent_contracts control THREAD
 run language::concurrent_contracts procedure SERIALIZE
 run language::performance_options control OPTIMIZE PRFDTA ENBPFRCOL
 run language::bind_models control DFTNAME STGMDL
+run language::message_routing function %TARGET
+run language::sax_events operation XML-SAX
+run language::sax_events function %HANDLER %XML

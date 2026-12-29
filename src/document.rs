@@ -143,3 +143,130 @@ impl Machine<'_> {
         Ok(())
     }
 }
+
+// Local symbolic codes. Callers should use the RPG names, never numeric IDs.
+const EVENTS: [&str; 5] = [
+    "*XML_START_DOCUMENT",
+    "*XML_START_ELEMENT",
+    "*XML_CHARS",
+    "*XML_END_ELEMENT",
+    "*XML_END_DOCUMENT",
+];
+pub(super) fn event_id(name: &str) -> Option<usize> {
+    EVENTS.iter().position(|s| *s == name).map(|i| i + 1)
+}
+
+impl Machine<'_> {
+    pub(super) fn sax(&mut self, proc: &str, comm: &str, input: &Expr) -> Res<()> {
+        let Value::Proc(target) = self.address(proc)? else {
+            return Err("expected SAX procedure".into());
+        };
+        let (start, true) = self.program.routines[&target] else {
+            return Err("expected SAX procedure".into());
+        };
+        let Op::Signature(Kind::Int, params) = &self.program.body[start].op else {
+            return Err("expected INT(10) handler".into());
+        };
+        if params.len() != 5
+            || params[0].mode != Mode::Ref
+            || params[1..]
+                .iter()
+                .zip([Kind::Int, Kind::HeapPointer, Kind::Int20, Kind::Int])
+                .any(|(p, k)| p.kind != k || p.mode != Mode::Value)
+        {
+            return Err("invalid XML-SAX handler signature".into());
+        }
+        let Value::Text(xml) = self.eval(input)? else {
+            return Err("expected XML character input".into());
+        };
+        self.charge(xml.len())?;
+        if xml.contains(['&', '\r'])
+            || xml.contains("]]>")
+            || xml
+                .bytes()
+                .any(|b| !matches!(b, b' '..=b'~' | b'\n' | b'\t'))
+        {
+            return Err("unsupported XML content".into());
+        }
+        let mut emit = |event: usize, text: Option<&str>| -> Res<bool> {
+            self.tick()?;
+            self.charge(text.map_or(0, str::len) * 2 + 64)?;
+            let length = decimal(&text.map_or(-1, |s| s.len() as isize).to_string())?;
+            let id = text.map_or(0, |s| self.heap.temporary(s.as_bytes().to_vec()));
+            let result = self.apply(
+                proc,
+                &[
+                    Expr::Var(comm.into()),
+                    Expr::Lit(decimal(&event.to_string())?),
+                    Expr::Lit(Value::Heap(id)),
+                    Expr::Lit(length),
+                    Expr::Lit(decimal("0")?),
+                ],
+            );
+            if id != 0 {
+                self.heap.discard(id)
+            }
+            Ok(result?.render() != "0")
+        };
+        if emit(1, None)? {
+            return Ok(());
+        }
+        let mut rest = xml.trim();
+        let mut stack = Vec::new();
+        let mut seen = false;
+        while !rest.is_empty() {
+            if let Some(body) = rest.strip_prefix('<') {
+                let (tag, tail) = body.split_once('>').ok_or("unterminated SAX tag")?;
+                rest = tail;
+                if let Some(end) = tag.strip_prefix('/') {
+                    if stack.pop() != Some(end) {
+                        return Err("mismatched SAX closing tag".into());
+                    }
+                    if emit(4, Some(end))? {
+                        return Ok(());
+                    }
+                } else {
+                    let name = tag.strip_suffix('/').unwrap_or(tag);
+                    if !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                        || !name
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+                    {
+                        return Err("unsupported SAX tag or attribute".into());
+                    }
+                    if stack.len() >= 64 {
+                        return Err("XML depth limit".into());
+                    }
+                    if stack.is_empty() && seen {
+                        return Err("multiple XML roots".into());
+                    }
+                    seen = true;
+                    if emit(2, Some(name))? {
+                        return Ok(());
+                    }
+                    if tag.ends_with('/') {
+                        if emit(4, Some(name))? {
+                            return Ok(());
+                        }
+                    } else {
+                        stack.push(name)
+                    }
+                }
+            } else {
+                if stack.is_empty() {
+                    return Err("unexpected XML text".into());
+                }
+                let (value, tail) = rest.split_at(rest.find('<').unwrap_or(rest.len()));
+                if emit(3, Some(value))? {
+                    return Ok(());
+                }
+                rest = tail;
+            }
+        }
+        if !seen || !stack.is_empty() {
+            return Err("incomplete XML document".into());
+        }
+        emit(5, None)?;
+        Ok(())
+    }
+}

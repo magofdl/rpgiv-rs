@@ -261,6 +261,7 @@ impl Program {
                     out.operation(if *acquire { "acq" } else { "rel" }, file);
                     out.expr(e, f)
                 }
+                Sax(_, _, e) => out.expr(e, f),
                 Document(op, record, doc) => {
                     out.operation(&op.to_ascii_lowercase(), record);
                     out.expr(doc, f)
@@ -396,6 +397,13 @@ impl Program {
                             };
                             out.require("context", key, f.context.contains_key(key));
                         }
+                    }
+                }
+                RoutedMessage(_, args) => {
+                    out.expr(&args.0, f);
+                    out.expr(&args.1, f);
+                    if let Some(e) = &args.2 {
+                        out.expr(e, f)
                     }
                 }
                 BindData(_, target) => out.operation("addr", target),

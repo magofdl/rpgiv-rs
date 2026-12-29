@@ -1367,3 +1367,111 @@ fn performance_options() {
         }
     }
 }
+#[test]
+fn message_routing() {
+    let r = run(
+        "ctl-opt dftname(demo); a(); dcl-proc a; b(); end-proc; dcl-proc b; snd-msg 'here' %target(*self); snd-msg *status 'progress' %target(*ext); snd-msg 'step' %target('B':1); snd-msg 'top' %target(*caller:1); snd-msg 'group' %target(*pgmbdy); end-proc;",
+    );
+    let found: Vec<_> = r
+        .effects
+        .iter()
+        .map(|e| match e {
+            rpgiv_rs::Effect::RoutedMessage { target, .. } => target.as_str(),
+            _ => panic!(),
+        })
+        .collect();
+    assert_eq!(found, ["B", "*EXT", "A", "DEMO", "*PEP"]);
+    for bad in ["*escape 'x' %target(*ext)", "'x' %target(*ext:0)"] {
+        assert!(parse(&format!("**free\nsnd-msg {bad};")).is_err())
+    }
+    for bad in ["*caller:1", "'UNKNOWN'", "*self:-1", "*self:0.5"] {
+        assert!(
+            parse(&format!("**free\nsnd-msg 'x' %target({bad});"))
+                .unwrap()
+                .run(&Fixture::default())
+                .error
+                .is_some()
+        )
+    }
+}
+
+#[test]
+fn sax_events() {
+    let code = "**free
+ dcl-s total int(10);
+ xml-sax %handler(visit:total) %xml('<tree><leaf>hi</leaf><empty/></tree>');
+ dsply total;
+ dcl-proc visit;
+ dcl-pi *n int(10);
+    n int(10);
+    event int(10) value;
+    data pointer value;
+    size int(20) value;
+    exception int(10) value;
+ end-pi;
+ n+=1;
+ if event=*xml_start_document; dsply 'begin'; dsply size; endif;
+ if event=*xml_start_element; dsply %str(data:size); endif;
+ if event=*xml_chars; dsply %str(data:size); endif;
+ if event=*xml_end_element; dsply 'close'; endif;
+ if event=*xml_end_document; dsply 'end'; endif;
+ return exception;
+ end-proc;";
+    let p = parse(code).unwrap();
+    let r = p.run(&Fixture::default());
+    assert_eq!(r.error, None);
+    assert_eq!(
+        r.output(),
+        [
+            "begin", "-1", "tree", "leaf", "hi", "close", "empty", "close", "close", "end", "9"
+        ]
+    );
+    let early = parse(&code.replace("return exception", "return 1"))
+        .unwrap()
+        .run(&Fixture::default());
+    assert_eq!(early.error, None);
+    assert_eq!(early.output(), ["begin", "-1", "1"]);
+    for bad in [
+        "<a></b>",
+        "<a/><b/>",
+        "<a>&x;</a>",
+        "<!DOCTYPE a><a/>",
+        "<a x=\"x\"/>",
+        "<a>",
+    ] {
+        let r = parse(&code.replace("<tree><leaf>hi</leaf><empty/></tree>", bad))
+            .unwrap()
+            .run(&Fixture::default());
+        assert!(r.error.is_some(), "{bad}");
+    }
+    let r = parse(&code.replace("size int(20)", "size int(10)"))
+        .unwrap()
+        .run(&Fixture::default());
+    assert!(r.error.unwrap().contains("signature"));
+    assert!(
+        p.run_with_limit(&Fixture::default(), 7)
+            .error
+            .unwrap()
+            .contains("step limit")
+    );
+}
+
+#[test]
+fn signed_length() {
+    let r = run(
+        "dcl-s n int(20); n=*loval; dsply n; n=*hival; dsply n; dsply %size(n); dsply %len(n);",
+    );
+    assert_eq!(
+        r.output(),
+        ["-9223372036854775808", "9223372036854775807", "8", "20"]
+    );
+    for bad in ["-9223372036854775809", "9223372036854775808"] {
+        assert!(
+            parse(&format!("**free\ndcl-s n int(20); n={bad};"))
+                .unwrap()
+                .run(&Fixture::default())
+                .error
+                .is_some()
+        );
+    }
+}

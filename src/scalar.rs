@@ -433,6 +433,7 @@ impl Machine<'_> {
                     return Ok(integer(if k == "%LEN" { p } else { s } as usize));
                 }
                 Kind::Unsigned(p) => return Ok(integer(if k == "%LEN" { p as usize } else { 0 })),
+                Kind::Int20 => return Ok(integer(if k == "%LEN" { 20 } else { 0 })),
                 Kind::Int | Kind::Int3 => {
                     return Ok(integer(if k == "%DECPOS" {
                         0

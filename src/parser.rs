@@ -167,6 +167,7 @@ impl Tokens {
             let ty = match self.get()?.as_str() {
                 "3" => Kind::Int3,
                 "10" => Kind::Int,
+                "20" => Kind::Int20,
                 width => return Err(format!("unsupported INT({width})")),
             };
             self.need(")")?;
@@ -272,6 +273,9 @@ impl Tokens {
             "UDATE" | "UDAY" | "UMONTH" | "UYEAR" | "*DATE" | "*DAY" | "*MONTH" | "*YEAR" => {
                 Apply(format!("%{}", self.get()?), vec![])
             }
+            id if document::event_id(id).is_some() => Lit(decimal(
+                &document::event_id(&self.get()?).unwrap().to_string(),
+            )?),
             "*OMIT" => Fill(self.get()?),
             "*HIVAL" | "*LOVAL" => Fill(self.get()?),
             "*ALL" => {
@@ -1040,6 +1044,18 @@ impl Tokens {
             Op::Correspond(dest, self.field_name()?)
         } else if self.eat("SORTA") {
             Op::Sort(self.field_name()?)
+        } else if self.eat("XML-SAX") {
+            self.need("%HANDLER")?;
+            self.need("(")?;
+            let proc = self.name()?;
+            self.need(":")?;
+            let comm = self.field_name()?;
+            self.need(")")?;
+            self.need("%XML")?;
+            self.need("(")?;
+            let input = self.expr(0)?;
+            self.need(")")?;
+            Op::Sax(proc, comm, input)
         } else if matches!(self.peek(), "DATA-INTO" | "DATA-GEN" | "XML-INTO") {
             let op = self.get()?;
             let record = self.name()?;
@@ -1062,11 +1078,45 @@ impl Tokens {
             }
             Op::Document(op, record, doc)
         } else if self.eat("SND-MSG") {
-            let escape = self.eat("*ESCAPE");
-            if !escape {
-                self.eat("*INFO");
+            let kind = if matches!(
+                self.peek(),
+                "*ESCAPE" | "*INFO" | "*STATUS" | "*DIAG" | "*COMP"
+            ) {
+                self.get()?
+            } else {
+                "*INFO".into()
+            };
+            let message = self.expr(0)?;
+            if self.eat("%TARGET") {
+                self.need("(")?;
+                let dest = if matches!(
+                    self.peek(),
+                    "*SELF" | "*CALLER" | "*EXT" | "*PGMBDY" | "*CTLBDY"
+                ) {
+                    Expr::Fill(self.get()?)
+                } else {
+                    self.expr(0)?
+                };
+                let offset = if self.eat(":") {
+                    Some(self.expr(0)?)
+                } else {
+                    None
+                };
+                self.need(")")?;
+                if matches!(&dest,Expr::Fill(k) if k=="*EXT")
+                    && (offset.is_some() || kind == "*ESCAPE")
+                {
+                    return Err("invalid *EXT target".into());
+                }
+                Op::RoutedMessage(kind, Box::new((message, dest, offset)))
+            } else if matches!(kind.as_str(), "*INFO" | "*ESCAPE") {
+                Op::Message(kind == "*ESCAPE", message)
+            } else {
+                Op::RoutedMessage(
+                    kind,
+                    Box::new((message, Expr::Fill("*CALLER".into()), None)),
+                )
             }
-            Op::Message(escape, self.expr(0)?)
         } else if self.eat("EXCEPT") {
             Op::Except(if self.0.is_empty() {
                 String::new()
@@ -1486,7 +1536,7 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                     && tokens.0.get(1).is_some_and(|sep| sep == "-")
                     && matches!(
                         (tokens.peek(), tokens.0.get(2).map(String::as_str)),
-                        ("DATA", Some("GEN" | "INTO")) | ("XML", Some("INTO"))
+                        ("DATA", Some("GEN" | "INTO")) | ("XML", Some("INTO" | "SAX"))
                     )
                 {
                     let op = format!("{}-{}", tokens.peek(), tokens.0[2]);

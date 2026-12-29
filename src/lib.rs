@@ -61,6 +61,7 @@ pub enum Kind {
     Record(String),
     Int,
     Int3,
+    Int20,
     Unsigned(u32),
     Void,
     Decimal(u32, u32),
@@ -122,6 +123,7 @@ pub enum Op {
     ClockInit(String, Kind, bool),
     LayoutOnlyIo(String),
     Correspond(String, String),
+    RoutedMessage(String, Box<(Expr, Expr, Option<Expr>)>),
     Message(bool, Expr),
     Printer(printer::Printer),
     PrintCard(String),
@@ -203,6 +205,7 @@ pub enum Op {
     OnExit(Option<String>),
     Device(String, Expr, bool),
     Post(String),
+    Sax(String, String, Expr),
     Document(String, String, Expr),
     EndMon,
 }
@@ -307,7 +310,7 @@ impl Kind {
         match self {
             Self::Record(_) | Self::Void => Value::Unit,
             Self::Packed(p, s) => Self::Decimal(*p, *s).init(),
-            Self::Int | Self::Int3 | Self::Unsigned(_) => Value::Small(Compact::ZERO),
+            Self::Int | Self::Int3 | Self::Int20 | Self::Unsigned(_) => Value::Small(Compact::ZERO),
             Self::Decimal(_, s) if *s <= 18 => Value::Small(Compact::from_parts(0, *s).unwrap()),
             Self::Decimal(..) => Value::Num(Number::zero()),
             Self::VarChar(_) => Value::Text(String::new()),
@@ -338,6 +341,10 @@ impl Kind {
                     Err("unsigned overflow".into())
                 }
             }
+            (Self::Int20, v) => match Kind::Decimal(20, 0).cast(v)? {
+                v @ Value::Small(_) => Ok(v),
+                _ => Err("signed integer overflow".into()),
+            },
             (Self::Int | Self::Int3, v) => {
                 let i = Kind::Decimal(10, 0).cast(v)?;
                 if let Value::Small(n) = i
@@ -1246,6 +1253,7 @@ impl Machine<'_> {
                         | Kind::Decimal(..)
                         | Kind::Int
                         | Kind::Int3
+                        | Kind::Int20
                         | Kind::Unsigned(_)
                 ) {
                     return Err("RNF0361: %SUBST cannot write to a numeric field".into());
@@ -1314,6 +1322,21 @@ impl Machine<'_> {
                     self.eval(e)?
                 };
                 self.assign(k, v)?
+            }
+            RoutedMessage(kind, args) => {
+                let Value::Text(text) = self.eval(&args.0)? else {
+                    return Err("SND-MSG requires text".into());
+                };
+                let target = self.message_target(&args.1, args.2.as_ref())?;
+                self.charge(text.len() + target.len() + 80)?;
+                self.report.effects.push(Effect::RoutedMessage {
+                    kind: kind.clone(),
+                    target,
+                    text,
+                });
+                if kind == "*ESCAPE" {
+                    return Err("CPF9898 escape message".into());
+                }
             }
             Message(escape, e) => {
                 let Value::Text(text) = self.eval(e)? else {
@@ -1430,6 +1453,7 @@ impl Machine<'_> {
             },
             OnExit(_) => return Err("ON-EXIT outside procedure".into()),
             Device(file, expr, acquire) => self.device(file, expr, *acquire)?,
+            Sax(proc, comm, input) => self.sax(proc, comm, input)?,
             Document(format, record, document) => self.document(record, document, format)?,
             Post(file) => self.post(file)?,
             Workstation(k, lists, _) => self.open_station(k, lists)?,

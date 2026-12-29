@@ -25,7 +25,12 @@ impl Machine<'_> {
         let limit = self.eval(end)?;
         if !matches!(
             self.field(k)?.0,
-            Kind::Unsigned(_) | Kind::Int3 | Kind::Int | Kind::Decimal(_, 0) | Kind::Packed(_, 0)
+            Kind::Unsigned(_)
+                | Kind::Int20
+                | Kind::Int3
+                | Kind::Int
+                | Kind::Decimal(_, 0)
+                | Kind::Packed(_, 0)
         ) {
             return Err("FOR requires integer counter".into());
         }
@@ -64,6 +69,8 @@ impl Machine<'_> {
             (Kind::Unsigned(_), "*LOVAL") => decimal("0"),
             (Kind::Int, "*HIVAL") => decimal("2147483647"),
             (Kind::Int, "*LOVAL") => decimal("-2147483648"),
+            (Kind::Int20, "*HIVAL") => decimal("9223372036854775807"),
+            (Kind::Int20, "*LOVAL") => decimal("-9223372036854775808"),
             (Kind::Int3, "*HIVAL") => decimal("127"),
             (Kind::Int3, "*LOVAL") => decimal("-128"),
             (Kind::Decimal(p, scale) | Kind::Packed(p, scale), "*HIVAL" | "*LOVAL") => {
@@ -196,6 +203,7 @@ impl Kind {
         match self {
             Self::Char(w) => Some(*w),
             Self::Unsigned(_) => self.unsigned_max().map(|n| (n.count_ones() / 8) as usize),
+            Self::Int20 => Some(8),
             Self::Ind | Self::Int3 => Some(1),
             Self::Decimal(p, _) => Some(*p as usize),
             Self::Packed(p, _) => Some(*p as usize / 2 + 1),
@@ -248,6 +256,13 @@ pub(super) fn encode(ty: &Kind, value: &Value) -> Res<Vec<u8>> {
                 .map_err(|_| "expected UNS")?;
             Ok(n.to_be_bytes()[8 - ty.storage_width().ok_or("invalid UNS")?..].to_vec())
         }
+        Kind::Int20 => Ok(ty
+            .cast(value.clone())?
+            .render()
+            .parse::<i64>()
+            .map_err(|_| "invalid INT(20)")?
+            .to_be_bytes()
+            .to_vec()),
         Kind::Int3 => {
             let Value::Small(n) = ty.cast(value.clone())? else {
                 return Err("expected INT(3)".into());
@@ -274,6 +289,9 @@ pub(super) fn decode(ty: &Kind, key: &str, b: &[u8]) -> Res<Value> {
             let mut data = [0; 8];
             data[8 - b.len()..].copy_from_slice(b);
             u64::from_be_bytes(data).to_string()
+        }
+        Kind::Int20 => {
+            i64::from_be_bytes(b.try_into().map_err(|_| "invalid INT(20) width")?).to_string()
         }
         Kind::Int3 => {
             i8::from_be_bytes(b.try_into().map_err(|_| "invalid INT(3) width")?).to_string()

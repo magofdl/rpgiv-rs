@@ -484,3 +484,21 @@ Use fixture observations *PROFILE.ENTRY, *PROFILE.PROCEDURES and
 counts. PRFDTA(*COL) requires explicit OPTIMIZE(*FULL) and enables
 *PROFILE.STEPS for dispatched statements. These counters provide local
 instrumentation only. No optimizer or IBM performance collector runs.
+
+## Routed messages and SAX events
+
+SND-MSG with %TARGET records a RoutedMessage containing kind, destination
+and text. Targets resolve against active local procedures, a cycle main
+(default *MAIN), and a synthetic *PEP boundary. *PGMBDY and *CTLBDY share
+that boundary. *EXT records an external destination without sending a
+message. Escape messages still use the local CPF9898 error path.
+
+XML-SAX %HANDLER(visit:area) %XML(text) calls a local INT(10) procedure.
+Pass the communication area by reference, followed by INT(10), POINTER,
+INT(20) and INT(10) by value. The pointer expires after each callback.
+Use *XML_START_DOCUMENT, *XML_START_ELEMENT, *XML_CHARS, *XML_END_ELEMENT
+and *XML_END_DOCUMENT for comparisons. Numeric event codes are local.
+A nonzero return stops parsing. Plain ASCII tags and empty elements are
+supported to depth 64. Unsupported content and malformed documents raise
+local errors. There is no DTD, entity, attribute, namespace, external I/O,
+CCSID conversion or native XML exception handler.
