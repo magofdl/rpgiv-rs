@@ -159,6 +159,25 @@ dsply %max(scores(1) : scores(3));
   fixed CHAR fields. %CHARCOUNT is limited to ASCII text. RPG/400 TESTN
   recognizes decimal digits and a final ASCII overpunch.
 
+- Free-form ASSERT-T and ASSERT-F accept a condition and optional
+  `%MSG('text')`. A failure raises a local 00461 error that MONITOR can
+  catch. Use `ctl-opt assert(*warn);` to count failed assertions in
+  `diagnostics` and continue. The (A) extender forces exception behavior.
+  Both outcomes count toward branch coverage. Calls to external assertion
+  handlers and message-file lookup are unsupported.
+
+```rpgle
+**free
+ctl-opt assert(*excp);
+dcl-s count int(10) inz(0);
+dcl-s item char(8);
+for-each item in %split('red,,blue':',');
+  count += 1;
+endfor;
+assert-t count = 2 %msg('Unexpected item count');
+assert-f count in %range(3:9);
+```
+
 Review individual tests and the unmapped rows before relying on a feature.
 The listing bundles compare diagnostics and layouts only. Use a target
 system for native runtime confirmation.

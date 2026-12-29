@@ -128,6 +128,12 @@ pub enum Op {
     Delete(String),
     Unlock(String),
     File(FileSpec),
+    Assert {
+        condition: Expr,
+        expected: bool,
+        message: Option<Expr>,
+        warn: bool,
+    },
     Selector(usize, Expr),
     InitiallyClosed(String),
     FileState(String, bool),
@@ -1182,6 +1188,29 @@ impl Machine<'_> {
                     .map_err(|_| "invalid subfile key")?;
                 self.fetch_subfile(k, Some(n))?
             }
+            Assert {
+                condition,
+                expected,
+                message,
+                warn,
+            } => {
+                let pass = self.test(condition)? == *expected;
+                if !self.hit(pc, pass) {
+                    let mut msg = String::from("00461 assertion failed");
+                    if let Some(e) = message {
+                        let Value::Text(text) = self.eval(e)? else {
+                            return Err("expected assertion message text".into());
+                        };
+                        msg.push_str(": ");
+                        msg.push_str(&text)
+                    }
+                    if !warn {
+                        return Err(msg);
+                    }
+                    self.charge(msg.len() + 64)?;
+                    *self.report.diagnostics.entry(msg).or_default() += 1
+                }
+            }
             Selector(key, expr) => {
                 let v = self.eval(expr)?;
                 self.frames
@@ -1304,7 +1333,8 @@ impl Machine<'_> {
 }
 impl Program {
     fn handler(&self, pc: usize, error: &str) -> Option<usize> {
-        if !error.starts_with("permission denied ")
+        if !error.starts_with("00461 assertion failed")
+            && !error.starts_with("permission denied ")
             && !matches!(
                 error,
                 "no updatable record"

@@ -589,6 +589,28 @@ impl Tokens {
         } else if self.eat("MOVE") {
             let e = self.expr(0)?;
             Op::Move(self.name()?, e)
+        } else if matches!(
+            self.peek(),
+            "ASSERT-T" | "ASSERT-F" | "ASSERT-T(A)" | "ASSERT-F(A)"
+        ) {
+            let opcode = self.get()?;
+            let expected = opcode.starts_with("ASSERT-T");
+            let forced = opcode.ends_with("(A)");
+            let condition = self.expr(0)?;
+            let message = if self.eat("%MSG") {
+                self.need("(")?;
+                let text = self.expr(0)?;
+                self.need(")")?;
+                Some(text)
+            } else {
+                None
+            };
+            Op::Assert {
+                condition,
+                expected,
+                message,
+                warn: !forced,
+            }
         } else if self.eat("MONITOR") {
             Op::Monitor(0)
         } else if self.eat("ON-ERROR") {
@@ -818,6 +840,10 @@ fn lex(line: &str) -> Res<Vec<String>> {
                                 | "IF"
                                 | "ELSEIF"
                                 | "WHEN"
+                                | "ASSERT-T(A)"
+                                | "ASSERT-F(A)"
+                                | "ASSERT-T"
+                                | "ASSERT-F"
                                 | "WHEN-IS"
                                 | "DOW"
                                 | "DOU"
@@ -845,6 +871,7 @@ fn lex(line: &str) -> Res<Vec<String>> {
                     || s.eq_ignore_ascii_case("dcl")
                     || s.eq_ignore_ascii_case("end")
                     || s.eq_ignore_ascii_case("on")
+                    || s.eq_ignore_ascii_case("assert")
                     || s.eq_ignore_ascii_case("for")
                     || s.eq_ignore_ascii_case("when")
                     || s.eq_ignore_ascii_case("ctl"))
@@ -866,6 +893,16 @@ fn lex(line: &str) -> Res<Vec<String>> {
                 s.push(ch)
             }
             s.make_ascii_uppercase();
+            if matches!(s.as_str(), "ASSERT-T" | "ASSERT-F") && it.peek() == Some(&'(') {
+                let mut suffix = it.clone();
+                if suffix.next() == Some('(')
+                    && matches!(suffix.next(), Some('a' | 'A'))
+                    && suffix.next() == Some(')')
+                {
+                    it = suffix;
+                    s.push_str("(A)");
+                }
+            }
             if s.contains('ñ') {
                 s = s.replace('ñ', "Ñ");
             }
@@ -905,6 +942,7 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
         .is_some_and(|l| l.trim().eq_ignore_ascii_case("**free"));
     let mut free = full;
     let mut exports = std::collections::BTreeSet::new();
+    let mut warn_assert = None;
     let mut entry = None;
     let mut selections = Vec::new();
     let mut chains: Vec<usize> = vec![];
@@ -1174,7 +1212,7 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                         return Err("late CTL-OPT".into());
                     }
                     tokens
-                        .control(&mut entry)
+                        .control(&mut entry, &mut warn_assert)
                         .map_err(|e| format!("line {line}: {e}"))?;
                     continue;
                 }
@@ -1202,6 +1240,14 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                     .statement(tokens)
                     .map_err(|e| format!("line {line}: {e}"))?
                 {
+                    if let Op::Assert { warn, .. } = &mut op {
+                        *warn &= warn_assert.unwrap_or(false)
+                    }
+                    if fixed_op == "MVR"
+                        && !matches!(body.last(),Some(Statement{op:Op::Legacy(name,_),..}) if name=="DIV")
+                    {
+                        return Err(format!("line {line}: MVR must follow DIV"));
+                    }
                     if matches!(op, Op::EndDo(_)) && matches!(fixed_op.as_str(), "END" | "ENDDO") {
                         op = Op::FixedEnd(fixed_op == "END")
                     }
@@ -1709,12 +1755,25 @@ impl Declarations {
 }
 
 impl Tokens {
-    fn control(&mut self, entry: &mut Option<Option<String>>) -> Res<()> {
+    fn control(
+        &mut self,
+        entry: &mut Option<Option<String>>,
+        warn_assert: &mut Option<bool>,
+    ) -> Res<()> {
         if self.0.is_empty() {
             return Err("empty CTL-OPT".into());
         }
         while !self.0.is_empty() {
             match self.get()?.as_str() {
+                "ASSERT" if warn_assert.is_none() => {
+                    self.need("(")?;
+                    *warn_assert = Some(match self.get()?.as_str() {
+                        "*WARN" => true,
+                        "*EXCP" => false,
+                        _ => return Err("unsupported assertion mode".into()),
+                    });
+                    self.need(")")?
+                }
                 "MAIN" if entry.is_none() => {
                     self.need("(")?;
                     *entry = Some(Some(self.name()?));

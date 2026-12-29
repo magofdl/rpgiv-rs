@@ -40,6 +40,7 @@ impl Coverage<'_> {
         let mut covered = 0;
         for (pc, s) in self.program.body.iter().enumerate() {
             let (kind, key) = match s.op {
+                Op::Assert { .. } => ("assert", pc),
                 Op::If(..) => ("if", pc),
                 Op::While(..) => ("dow", pc),
                 Op::Until(..) => ("dou", pc),

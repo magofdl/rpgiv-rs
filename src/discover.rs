@@ -372,6 +372,14 @@ impl Program {
                 | Move(_, e)
                 | RightAdjust(_, e)
                 | MoveLeft(_, e) => out.expr(e, f),
+                Assert {
+                    condition, message, ..
+                } => {
+                    out.expr(condition, f);
+                    if let Some(text) = message {
+                        out.expr(text, f)
+                    }
+                }
                 For(_, a, b, c, ..) => {
                     out.expr(a, f);
                     out.expr(b, f);

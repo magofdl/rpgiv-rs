@@ -306,3 +306,50 @@ fn exact_squares_and_ranges() {
         );
     }
 }
+#[test]
+fn assertions() {
+    let ok = run("ctl-opt assert(*excp); assert-t 1=1; assert-f *off; dsply 'ok';");
+    assert_eq!(ok.output(), ["ok"]);
+    let r = run("assert-f 4 in %list(3:4) %msg('unexpected'); dsply 'bad';");
+    assert_eq!(
+        r.error.as_deref(),
+        Some("00461 assertion failed: unexpected")
+    );
+    assert!(r.output().is_empty());
+    let r =
+        run("ctl-opt assert(*warn); assert-t *off %msg('check'); dsply 'next'; assert-f(a) *on;");
+    assert_eq!(r.diagnostics["00461 assertion failed: check"], 1);
+    assert_eq!(r.output(), ["next"]);
+    assert_eq!(r.error.as_deref(), Some("00461 assertion failed"));
+    let r = run("monitor; assert-t 1=2; on-error; dsply 'caught'; endmon;");
+    assert_eq!(r.output(), ["caught"]);
+    for s in [
+        "ctl-opt assert(*call);",
+        "assert-t;",
+        "assert-f *on %msg('a':'b');",
+    ] {
+        assert!(parse(&format!("**free\n{s}")).is_err())
+    }
+    assert!(parse("     C                   MVR                     R").is_err());
+}
+#[test]
+fn documented_assertions() {
+    let source = include_str!("../compatibility/README.md")
+        .rsplit_once("```rpgle\n")
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0;
+    let p = parse(source).unwrap();
+    let mut c = p.coverage();
+    assert_eq!(c.run(&Fixture::default()).error, None);
+    assert_eq!(
+        c.report()
+            .branches
+            .iter()
+            .filter(|b| b.kind == "assert" && b.true_hits == 1)
+            .count(),
+        2
+    );
+}

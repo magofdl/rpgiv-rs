@@ -184,3 +184,6 @@ run inventory_more::context_and_bytes function %CHARCOUNT %PROC %SHTDN
 run inventory_more::context_and_bytes special *ALLX
 run inventory_more::context_and_bytes operation SHTDN
 run inventory_more::context_and_bytes legacy SHTDN
+run inventory_more::assertions operation ASSERT-T ASSERT-F
+run inventory_more::assertions control ASSERT
+run inventory_more::assertions function %MSG
