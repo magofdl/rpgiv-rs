@@ -143,6 +143,34 @@ pub(super) fn run(
             );
         }
     }
+    for key in &m.invalid_keywords {
+        r.report(
+            "keyword-operand",
+            None,
+            Certainty::Definite,
+            key,
+            format!("Invalid operand for {}.", key.text),
+            format!(
+                "Check the parameter type and permitted range for {}.",
+                key.text
+            ),
+            None,
+        );
+    }
+    for key in &m.invalid_controls {
+        r.report(
+            "control-operand",
+            None,
+            Certainty::Definite,
+            key,
+            format!("Invalid control operand for {}.", key.text),
+            format!(
+                "Check the allowed values for {} in the ILE RPG Reference.",
+                key.text
+            ),
+            None,
+        );
+    }
     for extra in &m.sql_trailing {
         r.gaps.push(Gap::new(
             "sql-trailing-code",
@@ -1432,6 +1460,31 @@ impl<'a> Rules<'a> {
     }
     /// File keywords whose parameter is a program variable.
     fn file_operands(&mut self, def: &Def) {
+        if def.has("IGNORE") && def.has("INCLUDE") {
+            self.report(
+                "format-selection",
+                None,
+                Certainty::Definite,
+                &def.tok,
+                "INCLUDE and IGNORE cannot be combined.".into(),
+                "Select formats with one of the two keywords.".into(),
+                None,
+            );
+        }
+        let number = |name: &str| def.key(name)?.args.first()?.text.parse::<u32>().ok();
+        if let (Some(length), Some(overflow)) = (number("FORMLEN"), number("FORMOFL"))
+            && overflow > length
+        {
+            self.report(
+                "form-overflow",
+                None,
+                Certainty::Definite,
+                &def.tok,
+                "FORMOFL exceeds FORMLEN.".into(),
+                "Choose an overflow line within the form.".into(),
+                None,
+            );
+        }
         for key in &def.keys {
             if matches!(
                 key.name.as_str(),

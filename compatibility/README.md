@@ -323,3 +323,18 @@ budgets. They do not create a spool file or include a host memory image.
 The template keyword tests check forbidden file options on TEMPLATE
 declarations. They provide static evidence only. They do not establish
 workstation, printer or device behavior.
+
+## Compiler option diagnostics
+
+`rpgiv check` validates selected literal operands on H cards and CTL-OPT,
+plus free-form file, field and procedure declarations. For example,
+`GENLVL(21)` is outside 0 through 20 and `FIXNBR(*ZONED:*NOZONED)`
+contains contradictory choices. The checker also flags a printer overflow
+line above the form length and conflicting INCLUDE and IGNORE lists.
+
+These are checks of individual operands. A valid operand does not guarantee
+that a keyword is legal in its enclosing declaration or supported by the
+runtime. Named constants, expressions, missing operands, version-specific
+options and interactions between options are only partially checked.
+The checker does not generate objects, configure threads, change authority
+or load external devices. The matrix keeps these tests in the check column.

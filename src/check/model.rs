@@ -75,6 +75,8 @@ pub(super) struct Model {
     pub strict_keys: bool,
     pub no_cycle: bool,
     pub program_only: Vec<Tok>,
+    pub invalid_controls: Vec<Tok>,
+    pub invalid_keywords: Vec<Tok>,
     pub options: std::collections::BTreeMap<String, String>,
     pub defs: Vec<Def>,
     pub calcs: Vec<Calc>,
@@ -529,6 +531,14 @@ impl Builder<'_> {
                 toks.truncate(end);
                 closed = true;
             }
+            if kind != Type::Constant && toks.len() > 1 {
+                let context = if kind == Type::File {
+                    super::control::Context::File
+                } else {
+                    super::control::Context::Definition
+                };
+                super::control::inspect(&toks[1..], &mut self.m.invalid_keywords, context);
+            }
             let mut def = self.def(kind, toks, &first);
             closed |= kind == Type::Ds && (def.has("LIKEDS") || def.has("LIKEREC"))
                 || def.has("OVERLOAD");
@@ -541,6 +551,11 @@ impl Builder<'_> {
         }
         match op {
             "DCL-PROC" => {
+                super::control::inspect(
+                    toks.get(2..).unwrap_or_default(),
+                    &mut self.m.invalid_keywords,
+                    super::control::Context::Procedure,
+                );
                 let name = toks.get(1).map_or("", |t| t.text.as_str());
                 let mut depth = 0usize;
                 let mut export = false;
@@ -765,6 +780,11 @@ const EXTENDED: [&str; 18] = [
 
 impl Model {
     fn control(&mut self, toks: &[Tok]) {
+        super::control::inspect(
+            toks,
+            &mut self.invalid_controls,
+            super::control::Context::Control,
+        );
         self.no_cycle |= toks.iter().any(|x| x.is("MAIN") || x.is("NOMAIN"));
         self.strict_keys |= strict_keys(toks);
         for k in keys(Type::Field, toks) {

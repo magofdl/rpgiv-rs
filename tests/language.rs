@@ -427,3 +427,199 @@ fn template_keywords() {
         );
     }
 }
+
+fn bad_controls(src: &str) -> Vec<String> {
+    use rpgiv_rs::check::{Catalog, Options, check};
+    let u = check(
+        "controls.rpgle",
+        src,
+        &|_: &str, _: &str| None,
+        &Catalog::default(),
+        &Options::default(),
+    );
+    u.findings
+        .into_iter()
+        .filter(|x| x.rule == "control-operand")
+        .map(|x| x.message)
+        .collect()
+}
+#[test]
+fn control_operands() {
+    for (key, good, bad) in [
+        ("ALLOC", "*TERASPACE", "*MIXED"),
+        ("ALTSEQ", "*EXT", "*JOB"),
+        ("ALWNULL", "*USRCTL", "*YES"),
+        ("ALWUPD", "*NO", "*ALWAYS"),
+        ("AUT", "*USE", "*YES"),
+        ("BNDDIR", "'LIB/A':'LIB/B'", "1"),
+        ("CCSID", "*EXACT", "*EXACT:555"),
+        ("CCSID", "*CHAR:*UTF8", "*UCS2:*UTF8"),
+        ("CCSIDCVT", "*LIST", "*NO"),
+        ("CHARCOUNT", "*NATURAL", "*UTF8"),
+        ("CHARCOUNTTYPES", "*UTF8:*UTF16", "*NATURAL"),
+        ("COPYRIGHT", "'Example'", "*NO"),
+        ("CVTOPT", "*NOGRAPHIC:*VARCHAR", "*VARCHAR:*NOVARCHAR"),
+        ("DATEDIT", "*DMY/", "*USA"),
+        ("DATEYY", "*WARN", "*NO"),
+        ("DCLOPT", "*NOCHGDSLEN", "*YES"),
+        ("DECPREC", "63", "64"),
+        ("DFTNAME", "TESTMOD", "123"),
+        ("ENBPFRCOL", "*PEP", "*DEBUG"),
+        ("FIXNBR", "*ZONED:*NOINPUTPACKED", "*ZONED:*NOZONED"),
+        ("FLTDIV", "*YES", "*FLOAT"),
+        ("FORMSALIGN", "*YES", "*RIGHT"),
+        ("FTRANS", "*SRC", "*YES"),
+        ("GENLVL", "20", "21"),
+        ("INDENT", "'..'", "'...'"),
+        ("INTPREC", "20", "21"),
+        ("LANGID", "*JOB", "*HEX"),
+        ("OPENOPT", "*INZOFL:*NOCVTDATA", "*CVTDATA:*NOCVTDATA"),
+        ("OPTIMIZE", "*BASIC", "*YES"),
+        ("PGMINFO", "*PCML:*MODULE:*V8", "*PCML:*V7:*V8"),
+        ("PRFDTA", "*COL", "*NO"),
+        ("REQPREXP", "*REQUIRE", "*YES"),
+        ("SRTSEQ", "*LANGIDSHR", "*NO"),
+        ("STGMDL", "*SNGLVL", "*ALL"),
+        ("TEXT", "'description'", "*YES"),
+        ("THREAD", "*SERIALIZE", "*YES"),
+        ("TRUNCNBR", "*NO", "*NONE"),
+        ("VALIDATE", "*NODATETIME", "*DATE"),
+    ] {
+        for (p, s) in [("**free\nctl-opt ", ";"), ("     H ", "")] {
+            let ok = format!("{p}{key}({good}){s}");
+            let err = format!("{p}{key}({bad}){s}");
+            assert!(bad_controls(&ok).is_empty(), "{ok}");
+            assert_eq!(
+                bad_controls(&err),
+                [format!("Invalid control operand for {key}.")],
+                "{err}"
+            );
+        }
+    }
+}
+#[test]
+fn control_bounds() {
+    for (key, width) in [("COPYRIGHT", 256), ("TEXT", 50)] {
+        for extra in 0..2 {
+            let src = format!("**free\nctl-opt {key}('{}');", "a".repeat(width + extra));
+            assert_eq!(bad_controls(&src).len(), extra);
+        }
+    }
+    assert_eq!(
+        bad_controls("**free\nctl-opt genlvl(35) intprec(2) text('genlvl(55)');").len(),
+        2
+    );
+}
+
+fn keyword_issues(source: &str) -> Vec<&'static str> {
+    use rpgiv_rs::check::{Catalog, Options, check};
+    check(
+        "keywords.rpgle",
+        &format!("**free\n{source}"),
+        &|_: &str, _: &str| None,
+        &Catalog::default(),
+        &Options::default(),
+    )
+    .findings
+    .into_iter()
+    .filter(|x| {
+        matches!(
+            x.rule,
+            "keyword-operand" | "format-selection" | "form-overflow"
+        )
+    })
+    .map(|x| x.rule)
+    .collect()
+}
+fn pair(prefix: &str, good: &str, bad: &str, suffix: &str) {
+    assert!(
+        keyword_issues(&format!("{prefix} {good};{suffix}")).is_empty(),
+        "{good}"
+    );
+    assert_eq!(
+        keyword_issues(&format!("{prefix} {bad};{suffix}")),
+        ["keyword-operand"],
+        "{bad}"
+    );
+}
+#[test]
+fn file_keywords() {
+    for (good, bad) in [
+        ("alias", "alias(*yes)"),
+        ("block(*yes)", "block(*none)"),
+        ("charcount(*natural)", "charcount(*ascii)"),
+        ("data(*cvt)", "data(*none)"),
+        ("extmbr('*FIRST')", "extmbr(*first)"),
+        ("printer(132) formlen(255)", "printer(132) formlen(256)"),
+        ("printer(132) formofl(40)", "printer(132) formofl(0)"),
+        ("handler('READIO')", "handler(4)"),
+        ("ignore(red:blue)", "ignore(red:3)"),
+        ("include(red)", "include(red:)"),
+        ("keyloc(1)", "keyloc(32767)"),
+        ("workstn maxdev(*file)", "workstn maxdev(*yes)"),
+        ("pass(*noind)", "pass(*no)"),
+        ("special(5) pgmname(worker)", "special(5) pgmname(8)"),
+        ("rafdata(datafile)", "rafdata(7)"),
+        ("seq(32766)", "seq(32767)"),
+        ("special(99999)", "special(100000)"),
+        ("static", "static(*yes)"),
+    ] {
+        pair("dcl-f sample", good, bad, "");
+    }
+    assert_eq!(
+        keyword_issues("dcl-f stock include(one) ignore(two);"),
+        ["format-selection"]
+    );
+    assert_eq!(
+        keyword_issues("dcl-f report printer(80) formlen(45) formofl(46);"),
+        ["form-overflow"]
+    );
+    assert!(keyword_issues("dcl-f report printer(80) formlen(45) formofl(45);").is_empty());
+}
+#[test]
+fn definitions() {
+    for (good, bad) in [
+        ("char(1) altseq(*none)", "char(1) altseq(*job)"),
+        ("bindec(9:2)", "bindec(9:10)"),
+        ("bindec(9)", "bindec(10)"),
+        (
+            "packed(5:0) dim(2) ctdata extfmt(s)",
+            "packed(5:0) dim(2) ctdata extfmt(q)",
+        ),
+        ("float(8)", "float(5)"),
+        (
+            "char(2) dim(2) fromfile(readin)",
+            "char(2) dim(2) fromfile(3)",
+        ),
+        ("char(2) dim(2) tofile(out)", "char(2) dim(2) tofile(1)"),
+        ("graph(8386552)", "graph(8386553)"),
+        ("int(10) noopt", "int(10) noopt(*yes)"),
+        ("object(*java:'java.lang.String')", "object(*other:'X')"),
+        ("ucs2(1)", "ucs2(0)"),
+        ("vargraph(3:2)", "vargraph(3:3)"),
+        ("varucs2(8:4)", "varucs2(8386551:4)"),
+    ] {
+        pair("dcl-s sample", good, bad, "");
+    }
+    pair("dcl-ds info", "psds", "psds(1)", "\nend-ds;");
+    pair("dcl-ds record", "ext", "ext(1)", "\nend-ds;");
+    pair("dcl-pr put", "opdesc", "opdesc(*yes)", "\nend-pr;");
+    pair(
+        "dcl-pr get",
+        "int(10) rtnparm",
+        "int(10) rtnparm(*yes)",
+        "\nend-pr;",
+    );
+    pair("dcl-pr val", "overload(a:b)", "overload(a:2)", "");
+    pair("dcl-pi *n", "reqproto(*no)", "reqproto(*yes)", "\nend-pi;");
+}
+#[test]
+fn procedures() {
+    for (good, bad) in [
+        ("pgminfo(*yes)", "pgminfo(*all)"),
+        ("reqproto(*no)", "reqproto(*yes)"),
+        ("serialize", "serialize(*yes)"),
+    ] {
+        pair("dcl-proc worker export", good, bad, "\nend-proc;");
+    }
+}
