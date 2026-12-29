@@ -338,3 +338,27 @@ runtime. Named constants, expressions, missing operands, version-specific
 options and interactions between options are only partially checked.
 The checker does not generate objects, configure threads, change authority
 or load external devices. The matrix keeps these tests in the check column.
+
+## Scalar initialization and null indicators
+
+With `ctl-opt alwnull(*usrctl);`, declare a standalone scalar with
+`dcl-s amount packed(7:2) nullind;` or use `nullind(flag)` after declaring
+a writable IND in the same scope. Assign and read `%nullind(amount)`
+independently of the value. Local scalar reference parameters can use
+`options(*nullind)`. CONST prevents writes. This implementation excludes
+arrays, record maps, external calls and database null propagation.
+
+Global qualified typed enumerations accept literal members and one optional
+DFT. A standalone LIKE field starts with the default (first member if DFT
+is absent) unless INZ overrides it. CLEAR restores the default and RESET
+restores the initial value. This does not enforce enum membership at assignment.
+Global DATE and TIME fields can use INZ(*SYS) with fixture date and context
+TIME. DATE INZ(*JOB) requires a separate ISO date in context JOBDATE.
+The interpreter never reads the host clock for these initializers.
+
+Fixed ILE C cards support a leading *ENTRY PLIST with up to 32 distinct
+PARM names declared beforehand. Supply each input in fixture context
+under `ENTRY:NAME`. Named reusable lists and implicit field definitions
+are outside this subset. The static model computes positioned packed
+precision as twice the byte width minus two with PACKEVEN, minus one
+otherwise. This affects the width diagnostic for TEST(D).

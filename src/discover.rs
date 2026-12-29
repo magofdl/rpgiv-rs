@@ -361,9 +361,31 @@ impl Program {
                     out.references.insert(k.clone());
                     out.args(args, f)
                 }
+                ClockInit(_, _, true) => {
+                    out.require("context", "JOBDATE", f.context.contains_key("JOBDATE"))
+                }
+                ClockInit(name, _, false) | SetClock(name) => {
+                    if let Some(crate::check::pointers::Shape::Temporal(fmt, _)) =
+                        p.shared.shapes.get(name)
+                    {
+                        if fmt.starts_with("DATE(") {
+                            out.require("date", "", f.date.is_some());
+                        } else {
+                            let key = if *fmt == "TIMESTAMP" {
+                                "TIMESTAMP"
+                            } else {
+                                "TIME"
+                            };
+                            out.require("context", key, f.context.contains_key(key));
+                        }
+                    }
+                }
                 BindData(_, target) => out.operation("addr", target),
                 Invoke(_, false, args) => out.args(args, f),
                 Declare(_, _, Some(e))
+                | Nullable(_, _, Some(e), _)
+                | EnumField(_, _, Some(e), _)
+                | SetNull(_, e)
                 | Like(_, _, Some(e))
                 | Set(_, e)
                 | Message(_, e)

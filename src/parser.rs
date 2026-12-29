@@ -69,7 +69,13 @@ impl Tokens {
         };
         let mode = if self.eat("OPTIONS") {
             self.need("(")?;
-            if kind == Kind::HeapPointer && mode == Mode::Value {
+            if self.eat("*NULLIND") {
+                if mode == Mode::Value || matches!(kind, Kind::Record(_)) {
+                    return Err("NULLIND requires a scalar reference".into());
+                }
+                self.need(")")?;
+                Mode::NullRef(mode == Mode::Const)
+            } else if kind == Kind::HeapPointer && mode == Mode::Value {
                 let mut convert = None;
                 let mut trim = false;
                 loop {
@@ -665,7 +671,25 @@ impl Tokens {
                 return Ok(Op::Like(k, src, init));
             }
             let mut t = self.kind()?;
+            let null = if self.eat("NULLIND") {
+                Some(if self.eat("(") {
+                    let id = self.name()?;
+                    self.need(")")?;
+                    Some(id)
+                } else {
+                    None
+                })
+            } else {
+                None
+            };
             let persistent = self.eat("STATIC");
+            if null.is_some()
+                && (persistent
+                    || matches!(self.peek(), "DIM" | "VARYING")
+                    || matches!(t, Kind::Record(_)))
+            {
+                return Err("unsupported NULLIND declaration".into());
+            }
             if persistent
                 && (!matches!(
                     t,
@@ -706,7 +730,9 @@ impl Tokens {
             } else {
                 None
             };
-            if persistent {
+            if let Some(id) = null {
+                Op::Nullable(k, t, v, id)
+            } else if persistent {
                 Op::Static(k, t, v)
             } else {
                 Op::Declare(k, t, v)
@@ -776,6 +802,16 @@ impl Tokens {
             Op::EndMon
         } else if self.eat("ITER") {
             Op::Iter(0)
+        } else if self.peek() == "%NULLIND"
+            || self.peek() == "EVAL" && self.0.get(1).is_some_and(|s| s == "%NULLIND")
+        {
+            self.eat("EVAL");
+            self.need("%NULLIND")?;
+            self.need("(")?;
+            let key = self.name()?;
+            self.need(")")?;
+            self.need("=")?;
+            Op::SetNull(key, self.expr(0)?)
         } else if self.peek() == "%OCCUR"
             || self.peek() == "EVAL" && self.0.get(1).is_some_and(|s| s == "%OCCUR")
         {
@@ -1168,6 +1204,7 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
     let mut free = full;
     let mut exports = std::collections::BTreeSet::new();
     let mut edit = scalar::EditOptions::default();
+    let mut user_nulls = false;
     let mut warn_assert = None;
     let mut debug = None;
     let mut entry = None;
@@ -1175,6 +1212,8 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
     let mut chains: Vec<usize> = vec![];
     let mut decl = Declarations::default();
     let mut lists = Map::<String, Vec<Expr>>::new();
+    let mut entry_fields = std::collections::BTreeSet::new();
+    let mut reading_entry = false;
     let mut active = None::<String>;
     let mut in_ds = false;
     let mut in_case = false;
@@ -1396,6 +1435,36 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                 {
                     continue;
                 }
+                if reading_entry && tokens.peek() != "PARM" {
+                    if entry_fields.is_empty() {
+                        return Err("empty entry PLIST".into());
+                    }
+                    reading_entry = false;
+                }
+                if fixed_op == "PLIST" && tokens.eat("PLIST") {
+                    tokens.need("ENTRY")?;
+                    if !entry_fields.is_empty()
+                        || entry.is_some()
+                        || !tokens.0.is_empty()
+                        || body.iter().any(|s| {
+                            !matches!(
+                                s.op,
+                                Op::Declare(..)
+                                    | Op::Constant(..)
+                                    | Op::Like(..)
+                                    | Op::File(..)
+                                    | Op::Prototype(..)
+                                    | Op::Array(..)
+                                    | Op::Positioned(..)
+                            )
+                        })
+                    {
+                        return Err("expected one entry PLIST after declarations".into());
+                    }
+                    reading_entry = true;
+                    active = None;
+                    continue;
+                }
                 if decl.block.is_none() && tokens.eat("KLIST") {
                     let name = tokens.name()?;
                     if !tokens.0.is_empty() || lists.insert(name.clone(), vec![]).is_some() {
@@ -1418,6 +1487,25 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                 }
                 active = None;
                 if decl.block.is_none() && tokens.eat("PARM") {
+                    if reading_entry {
+                        let k = tokens.name()?;
+                        if fixed_op != "PARM"
+                            || !tokens.0.is_empty()
+                            || entry_fields.len() >= 32
+                            || !entry_fields.insert(k.clone())
+                        {
+                            return Err("invalid entry PARM".into());
+                        }
+                        let key = format!("ENTRY:{k}");
+                        body.push(Statement {
+                            line,
+                            op: Op::Legacy(
+                                "INPUT".into(),
+                                vec![Expr::Var(k), Expr::Lit(Value::Text(key))],
+                            ),
+                        });
+                        continue;
+                    }
                     let Some(Statement {
                         op: Op::ExternalCall(_, args),
                         ..
@@ -1466,7 +1554,13 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                         return Err("late CTL-OPT".into());
                     }
                     tokens
-                        .control(&mut entry, &mut warn_assert, &mut debug, &mut edit)
+                        .control(
+                            &mut entry,
+                            &mut warn_assert,
+                            &mut debug,
+                            &mut edit,
+                            &mut user_nulls,
+                        )
                         .map_err(|e| format!("line {line}: {e}"))?;
                     continue;
                 }
@@ -1479,6 +1573,9 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                 }
                 if tokens.peek() == "DCL-PROC" && tokens.0.get(2).is_some_and(|x| x == "EXPORT") {
                     exports.insert(tokens.0[1].clone());
+                }
+                if !user_nulls && tokens.0.iter().any(|s| s == "*NULLIND" || s == "%NULLIND") {
+                    return Err("null indicators require ALWNULL(*USRCTL)".into());
                 }
                 data.options(&mut tokens)?;
                 let mut area = None;
@@ -1523,6 +1620,9 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                     .statement(tokens)
                     .map_err(|e| format!("line {line}: {e}"))?
                 {
+                    if matches!(op, Op::Nullable(..)) && !user_nulls {
+                        return Err("NULLIND requires ALWNULL(*USRCTL)".into());
+                    }
                     if let Op::Dump(enabled) = &mut op {
                         *enabled |= debug.unwrap_or(false)
                     }
@@ -1541,6 +1641,8 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                         && !matches!(
                             op,
                             Op::Declare(..)
+                                | Op::Nullable(..)
+                                | Op::EnumField(..)
                                 | Op::Constant(..)
                                 | Op::Like(..)
                                 | Op::Array(..)
@@ -1635,6 +1737,9 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
     }
     if entry.is_some() {
         return Err("missing module procedures".into());
+    }
+    if reading_entry && entry_fields.is_empty() {
+        return Err("empty entry PLIST".into());
     }
     if lists.values().any(Vec::is_empty) {
         return Err("empty KLIST".into());
@@ -1835,6 +1940,7 @@ pub(super) fn link(
 
 enum Declaration {
     Enumeration(String, Option<Kind>),
+    Typed(String, Kind, Option<Value>, bool),
     ExternalEnd,
     Structure,
     Positioned(String, usize, Vec<(String, Kind, usize)>),
@@ -1844,6 +1950,8 @@ enum Declaration {
 }
 #[derive(Default)]
 struct Declarations {
+    enums: Map<String, (Kind, Value)>,
+    in_proc: bool,
     next_overlay: Map<String, usize>,
     occurrences: Option<usize>,
     block: Option<Declaration>,
@@ -1856,6 +1964,29 @@ impl Declarations {
         let op = match self.block.take() {
             None if t.eat("DCL-ENUM") => {
                 let name = t.name()?;
+                if !t.0.is_empty() && t.peek() != "QUALIFIED" {
+                    if self.in_proc {
+                        return Err("local typed enums are unsupported".into());
+                    }
+                    let kind = t.kind()?;
+                    if !matches!(
+                        kind,
+                        Kind::VarChar(_)
+                            | Kind::Char(_)
+                            | Kind::Int
+                            | Kind::Packed(..)
+                            | Kind::Decimal(..)
+                            | Kind::Ind
+                    ) {
+                        return Err("unsupported enumeration type".into());
+                    }
+                    t.need("QUALIFIED")?;
+                    if !t.0.is_empty() {
+                        return Err("unexpected enumeration option".into());
+                    }
+                    self.block = Some(Typed(name, kind, None, false));
+                    return Ok(None);
+                }
                 let prefix = if t.eat("QUALIFIED") {
                     format!("{name}.")
                 } else {
@@ -1863,6 +1994,40 @@ impl Declarations {
                 };
                 self.block = Some(Enumeration(prefix, None));
                 None
+            }
+            Some(Typed(id, kind, mut default, explicit)) => {
+                if t.eat("END-ENUM") {
+                    if self
+                        .enums
+                        .insert(id, (kind, default.ok_or("empty enumeration")?))
+                        .is_some()
+                    {
+                        return Err("duplicate typed enumeration".into());
+                    }
+                    None
+                } else {
+                    t.eat("DCL-C");
+                    let dft = t.0.back().is_some_and(|x| x == "DFT");
+                    if dft {
+                        if explicit {
+                            return Err("duplicate DFT".into());
+                        }
+                        t.0.pop_back();
+                    }
+                    t.0.push_front("DCL-C".into());
+                    let Op::Constant(name, _, value) = t.op()? else {
+                        return Err("expected enumeration constant".into());
+                    };
+                    if matches!(kind,Kind::Char(n)|Kind::VarChar(n) if value.render().len()>n) {
+                        return Err("enumeration value too long".into());
+                    }
+                    let value = kind.cast(value)?;
+                    if default.is_none() || dft {
+                        default = Some(value.clone())
+                    }
+                    self.block = Some(Typed(id.clone(), kind.clone(), default, explicit || dft));
+                    return Ok(Some(Op::Constant(format!("{id}.{name}"), kind, value)));
+                }
             }
             Some(Enumeration(prefix, ty)) => {
                 if t.eat("END-ENUM") {
@@ -2140,7 +2305,25 @@ impl Declarations {
                 self.block = Some(Prototype(name, kind, ptr, vec![]));
                 None
             }
-            None => return t.op().map(Some),
+            None => {
+                if t.peek() == "DCL-PROC" {
+                    self.in_proc = true
+                } else if t.peek() == "END-PROC" {
+                    self.in_proc = false
+                }
+                let op = t.op()?;
+                if let Op::Like(name, src, init) = &op
+                    && let Some((kind, value)) = self.enums.get(src)
+                {
+                    return Ok(Some(Op::EnumField(
+                        name.clone(),
+                        kind.clone(),
+                        init.clone(),
+                        value.clone(),
+                    )));
+                }
+                return Ok(Some(op));
+            }
         };
         if !t.0.is_empty() {
             return Err(format!("unexpected {}", t.peek()));
@@ -2156,12 +2339,19 @@ impl Tokens {
         warn_assert: &mut Option<bool>,
         debug: &mut Option<bool>,
         edit: &mut scalar::EditOptions,
+        user_nulls: &mut bool,
     ) -> Res<()> {
         if self.0.is_empty() {
             return Err("empty CTL-OPT".into());
         }
         while !self.0.is_empty() {
             match self.get()?.as_str() {
+                "ALWNULL" if !*user_nulls => {
+                    self.need("(")?;
+                    self.need("*USRCTL")?;
+                    self.need(")")?;
+                    *user_nulls = true;
+                }
                 "DECEDIT" if edit.decimal.is_none() => {
                     self.need("(")?;
                     let raw = self.get()?;

@@ -1019,6 +1019,7 @@ fn positioned_member(card: &[char]) -> Option<crate::Kind> {
     let code = columns(card, 40, 40);
     let (width, ty) = match code.as_str() {
         "" if !scale.is_empty() => (bytes, "S"),
+        "P" if lex(card, 44, 80, (0, 0)).iter().any(|t| t.is("PACKEVEN")) => ((bytes - 1) * 2, "P"),
         "P" => (bytes * 2 - 1, "P"),
         other => (bytes, other),
     };
@@ -1103,5 +1104,16 @@ fn fixed_definition(b: &mut Builder, spec: char, card: &[char], at: (usize, usiz
         b.open.push(def);
     } else {
         b.m.defs.push(def);
+    }
+}
+
+#[test]
+fn even_positioned_packed() {
+    for (kw, precision) in [("", 7), ("PACKEVEN", 6)] {
+        let card = format!("{:25}{:>7}{:>7}P 2 {kw}", "     D amount", 1, 4);
+        assert_eq!(
+            positioned_member(&card.chars().collect::<Vec<_>>()),
+            Some(crate::Kind::Packed(precision, 2))
+        );
     }
 }

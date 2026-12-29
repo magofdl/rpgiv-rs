@@ -546,6 +546,8 @@ fn pair(prefix: &str, good: &str, bad: &str, suffix: &str) {
 fn file_keywords() {
     for (good, bad) in [
         ("alias", "alias(*yes)"),
+        ("datfmt(*ymd)", "datfmt(*hms)"),
+        ("timfmt(*hms)", "timfmt(*ymd)"),
         ("block(*yes)", "block(*none)"),
         ("charcount(*natural)", "charcount(*ascii)"),
         ("data(*cvt)", "data(*none)"),
@@ -587,6 +589,11 @@ fn definitions() {
             "packed(5:0) dim(2) ctdata extfmt(q)",
         ),
         ("float(8)", "float(5)"),
+        ("char(1) ccsid(*utf8)", "char(1) ccsid(*bogus)"),
+        (
+            "object(*java:'Test')",
+            "object(*java:'Test') class(*java:'Test')",
+        ),
         (
             "char(2) dim(2) fromfile(readin)",
             "char(2) dim(2) fromfile(3)",
@@ -622,4 +629,93 @@ fn procedures() {
     ] {
         pair("dcl-proc worker export", good, bad, "\nend-proc;");
     }
+}
+#[test]
+fn typed_defaults() {
+    assert_eq!(run("dcl-enum sizes varchar(8) qualified; small 'S'; large 'Big' dft; end-enum;
+ dcl-s a like(sizes); dcl-s b like(sizes) inz(sizes.small); dsply a; dsply b; clear b; dsply b; reset b; dsply b;").output(),["Big","S","Big","S"]);
+    assert_eq!(run("dcl-enum color int(10) qualified; red 3; blue 4; end-enum; dcl-s c like(color); dsply c;").output(),["3"]);
+    for items in ["", "a 1 dft; b 2 dft;", "a 'text';"] {
+        assert!(
+            parse(&format!(
+                "**free\ndcl-enum sizes int(10) qualified; {items} end-enum;"
+            ))
+            .is_err()
+        )
+    }
+}
+#[test]
+fn null_flags() {
+    assert_eq!(run("ctl-opt alwnull(*usrctl); dcl-s flag ind; dcl-s a int(10) nullind(flag); dcl-s b char(2) nullind;
+ %nullind(a)=*on; if flag; dsply 'set'; endif; flag=*off; if not %nullind(a); dsply 'off'; endif;
+ mark(b); if %nullind(b); dsply 'null'; endif;
+ dcl-proc mark; dcl-pi *n; p char(2) options(*nullind); end-pi; eval %nullind(p)=*on; end-proc;").output(),["set","off","null"]);
+    assert!(parse("**free\ndcl-s x char(1) nullind;").is_err());
+    for src in [
+        "dcl-s x int(10); %nullind(x)=*on;",
+        "dcl-s i char(1); dcl-s x int(10) nullind(i);",
+        "dcl-s a int(10) nullind; f(a); dcl-proc f; dcl-pi *n; p int(10) const options(*nullind); end-pi; %nullind(p)=*on; end-proc;",
+    ] {
+        assert!(
+            parse(&format!("**free\nctl-opt alwnull(*usrctl); {src}"))
+                .unwrap()
+                .run(&Fixture::default())
+                .error
+                .is_some()
+        )
+    }
+}
+
+#[test]
+fn clock_defaults() {
+    let src = "**free\ndcl-s today date inz(*sys); dcl-s job date(*dmy) inz(*job); dcl-s now time(*hms) inz(*sys); dsply today; dsply job; dsply now;";
+    let program = parse(src).unwrap();
+    let mut f = Fixture {
+        date: Some("2028-02-29".into()),
+        context: [("TIME".into(), "12:34:56".into())].into(),
+        ..Default::default()
+    };
+    assert!(program.run(&f).error.is_some());
+    let deps = program.dependencies(&f).unwrap();
+    assert!(deps.dependencies["context"].contains("JOBDATE"));
+    assert!(deps.dependencies["context"].contains("TIME"));
+    assert!(deps.dependencies.contains_key("date"));
+    f.context.insert("JOBDATE".into(), "2028-02-28".into());
+    let r = program.run(&f);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["2028-02-29", "28/02/28", "12:34:56"]);
+}
+#[test]
+fn positioned_precision() {
+    use rpgiv_rs::check::{Catalog, Options, check};
+    for (kw, count) in [("PACKEVEN", 0), ("", 1)] {
+        let src = format!(
+            "     D                 DS\n     D  {:17}{:7}{:7}P 0 {kw}\n     c     *YMD          test(de)                STAMP\n       *inlr = *on;",
+            "STAMP", 1, 4
+        );
+        let unit = check(
+            "stamp.rpgle",
+            &src,
+            &|_: &str, _: &str| None,
+            &Catalog::default(),
+            &Options::default(),
+        );
+        assert_eq!(unit.warnings.len(), count, "{kw}");
+    }
+}
+#[test]
+fn entry_list() {
+    let head = "     DX                S              3A\n     C     *ENTRY        PLIST";
+    let parm = "     C                   PARM                    X";
+    let program = parse(&format!("{head}\n{parm}\n     C     X             DSPLY")).unwrap();
+    assert!(program.run(&Fixture::default()).error.is_some());
+    let fixture = Fixture {
+        context: [("ENTRY:X".into(), "ABC".into())].into(),
+        ..Default::default()
+    };
+    let r = program.run(&fixture);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["ABC"]);
+    assert!(parse(head).is_err());
+    assert!(parse(&format!("{head}\n{parm}\n{parm}")).is_err());
 }

@@ -272,7 +272,7 @@ impl Machine<'_> {
         if params.is_some_and(|params| {
             params
                 .iter()
-                .any(|p| matches!(p.mode, Mode::Optional { .. }))
+                .any(|p| matches!(p.mode, Mode::NullRef(_) | Mode::Optional { .. }))
         }) {
             return Err("optional external parameters unsupported".into());
         }

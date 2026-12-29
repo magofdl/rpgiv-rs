@@ -507,6 +507,9 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                 "CALL" | "CALLB" if a.is_empty() && !b.is_empty() && r.is_empty() => {
                     format!("{op} {b}")
                 }
+                "PLIST" if a.eq_ignore_ascii_case("*ENTRY") && b.is_empty() && r.is_empty() => {
+                    "plist entry".into()
+                }
                 "KLIST" if !a.is_empty() && b.is_empty() && r.is_empty() => format!("klist {a}"),
                 "KFLD" | "PARM" if a.is_empty() && b.is_empty() && !r.is_empty() => {
                     format!("{op} {r}")

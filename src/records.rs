@@ -1,12 +1,79 @@
 //! Record fields use qualified names. References point at an existing frame,
 //! including when forwarded through several procedure calls.
 use super::*;
+pub(super) enum NullIndicator {
+    Named(String),
+    Anonymous(bool),
+}
 pub(super) struct Target {
     depth: usize,
     key: String,
     readonly: bool,
 }
 impl Machine<'_> {
+    pub(super) fn bind_null(&mut self, k: &str, id: Option<&str>) -> Res<()> {
+        let frame = self.frames.last().filter(|f| f.locals.is_some());
+        if let Some(id) = id {
+            let fields = frame.and_then(|f| f.locals.as_ref()).unwrap_or(&self.vars);
+            if !matches!(fields.get(id), Some((Kind::Ind, _))) || self.readonly(id) {
+                return Err("NULLIND requires a writable indicator in the same scope".into());
+            }
+        }
+        self.charge(64 + k.len() + id.map_or(0, str::len))?;
+        self.frames
+            .last_mut()
+            .filter(|f| f.locals.is_some())
+            .map(|f| &mut f.nulls)
+            .unwrap_or(&mut self.nulls)
+            .insert(
+                k.to_owned(),
+                id.map_or(NullIndicator::Anonymous(false), |id| {
+                    NullIndicator::Named(id.to_owned())
+                }),
+            );
+        Ok(())
+    }
+    pub(super) fn null_flag(&mut self, k: &str, write: Option<bool>) -> Res<bool> {
+        let mut t = if let Some(target) = self.resolve(k) {
+            if !self.frames.last().is_some_and(|f| f.null_refs.contains(k)) {
+                return Err("parameter lacks OPTIONS(*NULLIND)".into());
+            }
+            target
+        } else {
+            let local = self
+                .frames
+                .last()
+                .is_some_and(|f| f.locals.as_ref().is_some_and(|vars| vars.contains_key(k)));
+            Target {
+                depth: if local { self.frames.len() } else { 0 },
+                key: k.to_owned(),
+                readonly: self.readonly(k),
+            }
+        };
+        if write.is_some() && t.readonly {
+            return Err("read-only null indicator".into());
+        }
+        let map = if t.depth == 0 {
+            &mut self.nulls
+        } else {
+            &mut self.frames[t.depth - 1].nulls
+        };
+        match map.get_mut(&t.key).ok_or("field is not null-capable")? {
+            NullIndicator::Anonymous(flag) => {
+                if let Some(v) = write {
+                    *flag = v
+                }
+                Ok(*flag)
+            }
+            NullIndicator::Named(id) => {
+                t.key = id.clone();
+                if let Some(v) = write {
+                    self.store_bound(&t, Value::Flag(v))?
+                }
+                Ok(matches!(self.bound(&t)?.1, Value::Flag(true)))
+            }
+        }
+    }
     pub(super) fn resolve(&self, k: &str) -> Option<Target> {
         let frame = self.frames.last()?;
         if frame.aliases.is_empty() {
@@ -72,7 +139,7 @@ impl Machine<'_> {
                 readonly: self.readonly(k),
             }
         });
-        if param.mode == Mode::Const {
+        if param.mode.constant() {
             t.readonly = true
         } else if t.readonly {
             return Err("mutable reference to CONST".into());
@@ -129,7 +196,13 @@ impl Machine<'_> {
             let v = if let Some(from) = src {
                 self.field(from)?.1.clone()
             } else {
-                ty.init()
+                let defaults = self
+                    .frames
+                    .last()
+                    .filter(|f| f.locals.as_ref().is_some_and(|vars| vars.contains_key(k)))
+                    .map(|f| &f.defaults)
+                    .unwrap_or(&self.defaults);
+                defaults.get(k).cloned().unwrap_or_else(|| ty.init())
             };
             self.assign(k, v)
         }

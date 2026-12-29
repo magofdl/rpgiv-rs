@@ -104,6 +104,9 @@ pub enum Op {
     Legacy(String, Vec<Expr>),
     Static(String, Kind, Option<Expr>),
     Declare(String, Kind, Option<Expr>),
+    Nullable(String, Kind, Option<Expr>, Option<String>),
+    SetNull(String, Expr),
+    EnumField(String, Kind, Option<Expr>, Value),
     Constant(String, Kind, Value),
     ResultField(String, Kind),
     Occurrences(String, usize),
@@ -112,6 +115,7 @@ pub enum Op {
     Set(String, Expr),
     BindData(String, String),
     SetClock(String),
+    ClockInit(String, Kind, bool),
     LayoutOnlyIo(String),
     Correspond(String, String),
     Message(bool, Expr),
@@ -441,6 +445,7 @@ type Fields = Map<String, (Kind, Value)>;
 type Layouts = Map<String, Vec<(String, Kind, u32)>>;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mode {
+    NullRef(bool),
     CString {
         convert: bool,
         trim: bool,
@@ -467,6 +472,7 @@ impl Mode {
         matches!(
             self,
             Self::Const
+                | Self::NullRef(true)
                 | Self::Adjusted { constant: true, .. }
                 | Self::Optional { constant: true, .. }
         )
@@ -475,6 +481,7 @@ impl Mode {
         matches!(
             self,
             Self::Ref
+                | Self::NullRef(_)
                 | Self::Optional {
                     constant: false,
                     ..
@@ -491,6 +498,9 @@ pub struct Parameter {
 type Prototypes = Map<String, (Kind, String, Vec<Parameter>)>;
 #[derive(Default)]
 struct Frame {
+    null_refs: std::collections::BTreeSet<String>,
+    nulls: Map<String, records::NullIndicator>,
+    defaults: Map<String, Value>,
     initial: Map<String, Value>,
     iterations: Map<usize, std::vec::IntoIter<Value>>,
     selections: Map<usize, Value>,
@@ -507,6 +517,8 @@ struct Frame {
     sequences: Map<String, bool>,
 }
 struct Machine<'a> {
+    nulls: Map<String, records::NullIndicator>,
+    defaults: Map<String, Value>,
     sequences: Map<String, bool>,
     global_constants: std::collections::BTreeSet<String>,
     addresses: Row,
@@ -1023,6 +1035,11 @@ impl Machine<'_> {
             LayoutOnlyIo(op) => {
                 return Err(format!("unsupported execution of {op} on layout-only file"));
             }
+            ClockInit(k, t, job) => {
+                let v = self.clock_value(k, *job)?;
+                self.remember_initial(k, &v)?;
+                self.declare(k.clone(), t, v)?;
+            }
             SetClock(k) => {
                 let v = self.temporal_value(k)?;
                 self.assign(k, v)?;
@@ -1078,11 +1095,30 @@ impl Machine<'_> {
                 }
             }
             Static(k, t, e) => self.bind_static(pc, k, t, e.as_ref())?,
-            Declare(k, t, e) => {
+            SetNull(k, e) => {
+                let value = self.test(e)?;
+                self.null_flag(k, Some(value))?;
+            }
+            Nullable(k, t, e, _) | EnumField(k, t, e, _) | Declare(k, t, e) => {
+                let mut default = None;
+                match &p.body[pc].op {
+                    Nullable(_, _, _, id) => self.bind_null(k, id.as_deref())?,
+                    EnumField(_, _, _, d) => {
+                        self.charge(64 + d.render().len())?;
+                        self.frames
+                            .last_mut()
+                            .filter(|f| f.locals.is_some())
+                            .map(|f| &mut f.defaults)
+                            .unwrap_or(&mut self.defaults)
+                            .insert(k.clone(), d.clone());
+                        default = Some(d.clone());
+                    }
+                    _ => (),
+                }
                 let v = if let Some(e) = e {
                     t.cast(self.for_target(t, e)?)?
                 } else {
-                    t.init()
+                    default.unwrap_or_else(|| t.init())
                 };
                 self.remember_initial(k, &v)?;
                 self.declare(k.clone(), t, v)?
@@ -1661,6 +1697,8 @@ impl Program {
         let mut m = Machine {
             sequences: Map::new(),
             global_constants: Default::default(),
+            nulls: Default::default(),
+            defaults: Default::default(),
             addresses: Default::default(),
             invalid_packed: Default::default(),
             hits,

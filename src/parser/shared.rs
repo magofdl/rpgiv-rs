@@ -119,14 +119,23 @@ impl State {
         if let ["DCL-S", name, ty @ ..] = a.as_slice()
             && matches!(ty.first(), Some(&"DATE" | &"TIME"))
             && !self.procedure
-            && let Some(shape @ Shape::Temporal(_, width)) = self.layout.resolve(ty)
+            && let (base, init) = (match ty {
+                [base @ .., "INZ", "(", "*SYS", ")"] => (base, Some(false)),
+                ["DATE", rest @ .., "INZ", "(", "*JOB", ")"] => (&ty[..1 + rest.len()], Some(true)),
+                _ => (ty, None),
+            })
+            && let Some(shape @ Shape::Temporal(_, width)) = self.layout.resolve(base)
         {
             let mut decl = Tokens(t.0.clone());
             decl.need("DCL-S")?;
             decl.name()?;
             self.shared.shapes.insert(name.to_string(), shape.clone());
             self.layout.fields.insert(name.to_string(), shape);
-            emit(Op::Declare(name.to_string(), Kind::Char(width), None));
+            if let Some(job) = init {
+                emit(Op::ClockInit(name.to_string(), Kind::Char(width), job))
+            } else {
+                emit(Op::Declare(name.to_string(), Kind::Char(width), None));
+            }
             return Ok(true);
         }
         let clock = match a.as_slice() {
@@ -343,6 +352,9 @@ impl State {
 
 impl Machine<'_> {
     pub(crate) fn temporal_value(&self, k: &str) -> Res<Value> {
+        self.clock_value(k, false)
+    }
+    pub(crate) fn clock_value(&self, k: &str, job: bool) -> Res<Value> {
         let shared = &self.program.shared;
         let Shape::Temporal(fmt, width) = shared.shapes[k] else {
             return Err("expected temporal field".into());
@@ -369,7 +381,15 @@ impl Machine<'_> {
         }
         let value = match fmt {
             label if label.starts_with("DATE(") => {
-                let date = self.fixture.date.as_deref().ok_or("missing date")?;
+                let date = if job {
+                    self.fixture
+                        .context
+                        .get("JOBDATE")
+                        .ok_or("missing JOBDATE")?
+                        .as_str()
+                } else {
+                    self.fixture.date.as_deref().ok_or("missing date")?
+                };
                 let (y, m, d) = functions::components(date)?;
                 if width == 8 && !(1940..=2039).contains(&y) {
                     return Err("two-digit RPG date requires a year from 1940 to 2039".into());

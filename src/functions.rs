@@ -323,9 +323,15 @@ impl Machine<'_> {
                     self.copy_argument(src, name, locals)?;
                     continue;
                 }
-                frame
-                    .aliases
-                    .insert(name.clone(), self.reference(arg, param)?);
+                let target = self.reference(arg, param)?;
+                if matches!(mode, Mode::NullRef(_)) {
+                    let Expr::Var(src) = arg else {
+                        return Err("expected field".into());
+                    };
+                    self.null_flag(src, None)?;
+                    frame.null_refs.insert(name.clone());
+                }
+                frame.aliases.insert(name.clone(), target);
             } else {
                 if mode.constant() {
                     frame.constants.push(name.clone())

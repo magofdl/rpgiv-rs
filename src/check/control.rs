@@ -170,6 +170,8 @@ fn names(args: &[Tok]) -> bool {
 fn file(k: &str, a: &[Tok]) -> bool {
     match k {
         "ALIAS" | "STATIC" => false,
+        "DATFMT" => !matches!(a,[x,..] if x.is("*HMS")),
+        "TIMFMT" => !matches!(a,[x,..] if ["*YMD","*MDY","*DMY","*JUL"].iter().any(|v|x.is(v))),
         "BLOCK" => matches!(a,[x] if x.is("*YES")||x.is("*NO")),
         "CHARCOUNT" => valid(k, a),
         "DATA" => matches!(a,[x] if x.is("*CVT")||x.is("*NOCVT")),
@@ -196,6 +198,10 @@ fn file(k: &str, a: &[Tok]) -> bool {
 }
 fn definition(k: &str, a: &[Tok]) -> bool {
     match k {
+        "CCSID" => {
+            !matches!(a,[x] if x.text.starts_with('*')&&!["*DFT","*EXACT","*NOEXACT","*HEX","*JOBRUN","*JOBRUNMIX","*UTF8","*UTF16"].iter().any(|v|x.is(v)))
+        }
+        "CLASS" => false,
         "EXT" | "PSDS" | "NOOPT" | "OPDESC" | "PACKEVEN" | "RTNPARM" => false,
         "REQPROTO" => matches!(a,[x] if x.is("*NO")),
         "ALTSEQ" => matches!(a,[x] if x.is("*NONE")),

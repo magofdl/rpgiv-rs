@@ -241,3 +241,13 @@ check language::file_keywords file ALIAS BLOCK CHARCOUNT DATA EXTMBR FORMLEN FOR
 check language::file_keywords special *FILE
 check language::definitions definition ALTSEQ BINDEC EXTFMT FLOAT FROMFILE GRAPH NOOPT OBJECT OPDESC OVERLOAD PSDS REQPROTO RTNPARM TOFILE UCS2 VARGRAPH VARUCS2 EXT
 check language::procedures procedure PGMINFO REQPROTO SERIALIZE
+run language::typed_defaults definition DFT
+run language::clock_defaults special *SYS *JOB
+run language::null_flags control ALWNULL
+run language::null_flags definition NULLIND
+run language::null_flags function %NULLIND
+run language::null_flags special *NULLIND
+check language::file_keywords file DATFMT TIMFMT
+check language::definitions definition CLASS CCSID
+check language::positioned_precision definition PACKEVEN
+run language::entry_list operation PLIST
