@@ -191,7 +191,7 @@ impl Machine<'_> {
         let mut values = vec![];
         for name in fields {
             let end = pos + self.width(&name)?;
-            let v = decode(&self.field(&name)?.0, &name, &text[pos..end])?;
+            let v = self.decode_local(&self.field(&name)?.0, &name, &text[pos..end])?;
             values.push((name, v));
             pos = end;
         }

@@ -503,6 +503,7 @@ pub enum Mode {
         trim: bool,
     },
     Adjusted {
+        exact: bool,
         constant: bool,
         trim: bool,
         right: bool,
@@ -813,6 +814,9 @@ impl Machine<'_> {
         let Expr::Binary(op, l, r) = e else {
             return None;
         };
+        if op == "/" && self.current_module().first("FLTDIV") == Some("*YES") {
+            return None;
+        }
         self.scalar(l)?.binary(op, self.scalar(r)?)
     }
     fn test(&mut self, e: &Expr) -> Res<bool> {
@@ -1089,7 +1093,11 @@ impl Machine<'_> {
             Expr::Binary(op, l, r) if op == "%DIV" => {
                 binary(op, self.div_operand(l)?, self.div_operand(r)?)
             }
-            Expr::Binary(op, l, r) => binary(op, self.eval(l)?, self.eval(r)?),
+            Expr::Binary(op, l, r) => {
+                let a = self.eval(l)?;
+                let b = self.eval(r)?;
+                self.module_binary(op, l, r, a, b)
+            }
         }
     }
     fn charge(&mut self, n: usize) -> Res<()> {

@@ -221,10 +221,15 @@ impl Machine<'_> {
                     .ok_or_else(|| format!("missing context {key}"))?;
                 self.assign(k, self.convert(k, raw)?)
             }
+            "TRUNC" => {
+                let value = self.eval(&args[1])?;
+                let v = self.fixed_result(k, value)?;
+                self.assign(k, v)
+            }
             "DIV" => {
                 let a = self.eval(&args[1])?;
                 let b = self.eval(&args[2])?;
-                let q = self.field(k)?.0.cast(binary("/", a.clone(), b.clone())?)?;
+                let q = self.fixed_result(k, binary("/", a.clone(), b.clone())?)?;
                 self.remainder = Some(binary("-", a, binary("*", q.clone(), b)?)?);
                 self.assign(k, q)
             }

@@ -5,6 +5,8 @@ use std::sync::{Mutex, MutexGuard};
 
 #[derive(Debug, Default)]
 pub struct ModuleInfo {
+    pub(crate) collation: Map<u8, u8>,
+    pub(crate) normal: BTreeSet<String>,
     pub(crate) arrays: array_io::Arrays,
     pub(crate) attributes: Map<String, Vec<String>>,
     pub(crate) exempt: BTreeSet<String>,
@@ -34,6 +36,29 @@ impl ModuleInfo {
         }
     }
     pub(super) fn finish(&mut self, p: &Program) -> Res<()> {
+        if self
+            .attributes
+            .get("FIXNBR")
+            .is_some_and(|v| v.iter().any(|s| s == "*INPUTPACKED"))
+        {
+            return Err("FIXNBR(*INPUTPACKED) requires physical input specifications".into());
+        }
+        if self.collation.is_empty() == (self.first("ALTSEQ") == Some("*SRC")) {
+            return Err("ALTSEQ(*SRC) requires matching **ALTSEQ data".into());
+        }
+        if self.first("ALTSEQ") == Some("*EXT") {
+            match (self.first("SRTSEQ"), self.first("LANGID")) {
+                (Some("*LANGIDSHR"), Some("ENU")) => {
+                    for c in b'a'..=b'z' {
+                        self.collation.insert(c, c.to_ascii_uppercase());
+                    }
+                }
+                (Some("*HEX"), None) => (),
+                _ => return Err("unsupported external collation".into()),
+            }
+        } else if self.first("LANGID").is_some() || self.first("SRTSEQ").is_some() {
+            return Err("sort options require ALTSEQ(*EXT)".into());
+        }
         if self.first("PRFDTA") == Some("*COL") && self.first("OPTIMIZE") != Some("*FULL") {
             return Err("PRFDTA(*COL) requires OPTIMIZE(*FULL)".into());
         }
@@ -211,5 +236,108 @@ impl Machine<'_> {
             .and_then(|i| i.checked_sub(distance))
             .map(|i| stack[i].to_owned())
             .ok_or_else(|| "message target outside local call stack".into())
+    }
+}
+
+impl ModuleInfo {
+    pub(super) fn collation_cards<'a>(&mut self, src: &'a str) -> Res<&'a str> {
+        let mut offset = 0;
+        for raw in src.split_inclusive('\n') {
+            if raw.trim_end().eq_ignore_ascii_case("**ALTSEQ") {
+                for card in src[offset + raw.len()..].lines() {
+                    let card = card.trim_end();
+                    if !card.is_ascii()
+                        || card.len() < 14
+                        || !card[..10].eq_ignore_ascii_case("ALTSEQ    ")
+                        || !(card.len() - 10).is_multiple_of(4)
+                    {
+                        return Err("invalid ALTSEQ card".into());
+                    }
+                    let byte = |i: usize| {
+                        u8::from_str_radix(&card[i..i + 2], 16).map_err(|_| "invalid ALTSEQ weight")
+                    };
+                    for i in (10..card.len()).step_by(4) {
+                        if self.collation.insert(byte(i)?, byte(i + 2)?).is_some() {
+                            return Err("duplicate ALTSEQ weight".into());
+                        }
+                    }
+                }
+                if self.collation.is_empty() {
+                    return Err("empty ALTSEQ".into());
+                }
+                return Ok(&src[..offset]);
+            }
+            offset += raw.len();
+        }
+        Ok(src)
+    }
+}
+impl Machine<'_> {
+    pub(super) fn current_module(&self) -> &ModuleInfo {
+        &self.program.modules[self.frames.last().map_or(0, |f| f.unit)]
+    }
+    pub(super) fn module_binary(
+        &self,
+        op: &str,
+        l: &Expr,
+        r: &Expr,
+        a: Value,
+        b: Value,
+    ) -> Res<Value> {
+        let m = self.current_module();
+        if op == "/" && m.first("FLTDIV") == Some("*YES") {
+            let float = |x| Kind::Float(8).cast(x);
+            return float(binary("/", float(a)?, float(b)?)?);
+        }
+        if !m.collation.is_empty()
+            && matches!(op, "=" | "<>" | "<" | ">" | "<=" | ">=")
+            && matches!((&a, &b), (Value::Text(_), Value::Text(_)))
+            && ![l, r]
+                .iter()
+                .any(|x| matches!(x,Expr::Var(k) if m.normal.contains(k)))
+        {
+            let width = a.bytes()?.len().max(b.bytes()?.len());
+            let weights = |value: Value| -> Res<Value> {
+                let mut data = value.bytes()?;
+                data.resize(width, b' ');
+                for c in &mut data {
+                    *c = m.collation.get(c).copied().unwrap_or(*c)
+                }
+                Ok(Value::Bytes(data))
+            };
+            return binary(op, weights(a)?, weights(b)?);
+        }
+        binary(op, a, b)
+    }
+    pub(super) fn fixed_result(&self, k: &str, v: Value) -> Res<Value> {
+        let t = &self.field(k)?.0;
+        if self.current_module().first("TRUNCNBR") == Some("*YES")
+            && let Kind::Packed(p, s) | Kind::Decimal(p, s) = t
+        {
+            let Value::Num(n) = v.promote() else {
+                return Err("expected numeric calculation".into());
+            };
+            let units = (n * pow(*s)).to_integer() % pow(*p);
+            return t.cast(Value::Num(Number::new(units, pow(*s))));
+        }
+        t.cast(v)
+    }
+    pub(super) fn repair_zoned(&self) -> bool {
+        self.current_module()
+            .attributes
+            .get("FIXNBR")
+            .is_some_and(|v| v.iter().any(|s| s == "*ZONED"))
+    }
+    pub(super) fn decode_local(&self, t: &Kind, key: &str, raw: &[u8]) -> Res<Value> {
+        if matches!(t, Kind::Decimal(..)) && self.repair_zoned() {
+            let mut data = raw.to_vec();
+            for (i, c) in data.iter_mut().enumerate() {
+                if !(c.is_ascii_digit() || i + 1 == raw.len() && b"}JKLMNOPQR".contains(c)) {
+                    *c = b'0'
+                }
+            }
+            return layout::decode(t, key, &data);
+        }
+        layout::decode(t, key, raw)
     }
 }

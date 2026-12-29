@@ -304,6 +304,26 @@ impl Machine<'_> {
     }
 }
 
+impl Machine<'_> {
+    pub(super) fn check_exact(&self, p: &Parameter, e: &Expr) -> Res<()> {
+        if matches!(p.mode, Mode::Adjusted { exact: true, .. })
+            && let Kind::Char(max) | Kind::VarChar(max) = p.kind
+        {
+            let width = match e {
+                Expr::Var(k) => match self.field(k)?.0 {
+                    Kind::Char(w) | Kind::VarChar(w) => w,
+                    _ => return Err("*EXACT requires character data".into()),
+                },
+                Expr::Lit(Value::Text(v)) => v.len(),
+                _ => return Err("*EXACT requires a field or literal".into()),
+            };
+            if width > max {
+                return Err("*EXACT argument exceeds parameter width".into());
+            }
+        }
+        Ok(())
+    }
+}
 impl Parameter {
     pub(super) fn input(&self, value: Value) -> Res<Value> {
         let Mode::Adjusted { trim, right, .. } = self.mode else {

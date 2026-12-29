@@ -559,3 +559,12 @@ field aliases to program variables. EXTMBR('RED') selects the table
 reads and positioning. Random writes by number are unsupported.
 BLOCK(*YES) prevalidates groups of 16 rows on independent sequential
 input. This local batch size makes conversion errors reproducible.
+
+For character comparisons, a final **ALTSEQ section maps local bytes to
+sort weights. ALTSEQ(*NONE) on a standalone character operand bypasses
+the mapping. External sorting supports *HEX and an ASCII case-folding
+subset of ENU *LANGIDSHR. These weights do not change database key order.
+OPTIONS(*EXACT) checks character field and literal widths for CONST and
+VALUE. FLTDIV casts division operands and results to binary64. FIXNBR
+supports *ZONED on local decimal images. TRUNCNBR(*YES) keeps low decimal
+digits on fixed ADD, SUB, MULT, Z-ADD and DIV. EVAL still checks overflow.

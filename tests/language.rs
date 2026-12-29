@@ -1708,3 +1708,101 @@ fn input_blocks() {
             .is_some()
     );
 }
+
+#[test]
+fn alternate_weights() {
+    let body = "dcl-s term char(1) inz('a'); dcl-s code char(1) altseq(*none) inz('a'); if term='A'; dsply 'term'; endif; if code='A'; dsply 'code'; endif;";
+    assert_eq!(
+        run(&format!(
+            "ctl-opt altseq(*src); {body}\n**ALTSEQ\nALTSEQ    6141"
+        ))
+        .output(),
+        ["term"]
+    );
+    assert_eq!(
+        run(&format!(
+            "ctl-opt altseq(*ext) srtseq(*langidshr) langid('ENU'); {body}"
+        ))
+        .output(),
+        ["term"]
+    );
+    assert!(
+        run(&format!("ctl-opt altseq(*ext) srtseq(*hex); {body}"))
+            .output()
+            .is_empty()
+    );
+    for bad in ["ALTSEQ    61416142", "ALTSEQ    xx41", "ALTSEQ    61"] {
+        assert!(parse(&format!("**free\nctl-opt altseq; {body}\n**ALTSEQ\n{bad}")).is_err());
+    }
+}
+#[test]
+fn numeric_options() {
+    let expr = "dcl-s n packed(19:18); n=1 / 10; dsply n;";
+    let exact = run(&format!("ctl-opt fltdiv(*no); {expr}"));
+    let approx = run(&format!("ctl-opt fltdiv; {expr}"));
+    assert_ne!(exact.output(), approx.output());
+    let bad = "dcl-ds image len(4); digits zoned(4:1) pos(1); end-ds; image='1 3?'; dsply digits;";
+    assert_eq!(
+        run(&format!("ctl-opt fixnbr(*zoned); {bad}")).output(),
+        ["103"]
+    );
+    assert!(
+        parse(&format!("**free\nctl-opt fixnbr(*nozoned); {bad}"))
+            .unwrap()
+            .run(&Fixture::default())
+            .error
+            .is_some()
+    );
+}
+#[test]
+fn fixed_overflow() {
+    let src = [
+        "     H TRUNCNBR(*YES)".to_string(),
+        print_card(&[(6, "DN"), (24, "S"), (39, "3P 0")]),
+        print_card(&[(6, "C"), (12, "998"), (26, "ADD"), (36, "13"), (50, "N")]),
+        print_card(&[(6, "C"), (12, "N"), (26, "DSPLY")]),
+    ]
+    .join("\n");
+    let r = parse(&src).unwrap().run(&Fixture::default());
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["11"]);
+    assert!(
+        parse(&src.replace("*YES", "*NO"))
+            .unwrap()
+            .run(&Fixture::default())
+            .error
+            .is_some()
+    );
+    assert!(
+        parse("**free\nctl-opt truncnbr(*yes); dcl-s n packed(3); n=998+13;")
+            .unwrap()
+            .run(&Fixture::default())
+            .error
+            .is_some()
+    );
+}
+
+#[test]
+fn exact_width() {
+    let src = "**free\ndcl-s x varchar(4) inz('a'); show(x); dcl-proc show; dcl-pi *n; a char(4) const options(*exact); end-pi; dsply %trim(a); end-proc;";
+    for mode in ["value", "const"] {
+        let src = src.replace("const", mode);
+        assert_eq!(
+            parse(&src).unwrap().run(&Fixture::default()).output(),
+            ["a"]
+        );
+        for bad in [
+            src.replace("varchar(4)", "varchar(5)"),
+            src.replace("show(x)", "show('12345')"),
+        ] {
+            assert!(
+                parse(&bad)
+                    .unwrap()
+                    .run(&Fixture::default())
+                    .error
+                    .unwrap()
+                    .contains("*EXACT")
+            );
+        }
+    }
+}

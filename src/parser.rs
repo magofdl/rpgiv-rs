@@ -94,14 +94,15 @@ impl Tokens {
                     convert: convert.ok_or("missing pointer conversion")?,
                     trim,
                 }
-            } else if matches!(self.peek(), "*TRIM" | "*RIGHTADJ") {
+            } else if matches!(self.peek(), "*TRIM" | "*RIGHTADJ" | "*EXACT") {
                 if mode == Mode::Ref || !matches!(kind, Kind::Char(_) | Kind::VarChar(_)) {
                     return Err("character options require CONST or VALUE".into());
                 }
-                let (mut trim, mut right) = (false, false);
+                let (mut trim, mut right, mut exact) = (false, false, false);
                 loop {
                     match self.get()?.as_str() {
                         "*TRIM" if !trim => trim = true,
+                        "*EXACT" if !trim && !right && !exact => exact = true,
                         "*RIGHTADJ" if !right && matches!(kind, Kind::Char(_)) => right = true,
                         _ => return Err("invalid character parameter option".into()),
                     }
@@ -110,7 +111,11 @@ impl Tokens {
                     }
                 }
                 self.need(")")?;
+                if exact && (trim || right) {
+                    return Err("unsupported combination with *EXACT".into());
+                }
                 Mode::Adjusted {
+                    exact,
                     constant: mode == Mode::Const,
                     trim,
                     right,
@@ -1372,6 +1377,7 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
         return Err("expected source <= 1 MB".into());
     }
     let mut module = ModuleInfo::default();
+    let src = module.collation_cards(src)?;
     let src = module.arrays.split(src)?;
     let (src, mut data) = ctdata::Data::split(src)?;
     let mut body: Block = vec![];
@@ -1838,6 +1844,26 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                     return Err("null indicators require ALWNULL(*USRCTL)".into());
                 }
                 if tokens.peek() == "DCL-S"
+                    && tokens
+                        .0
+                        .get(2)
+                        .is_some_and(|t| matches!(t.as_str(), "CHAR" | "VARCHAR"))
+                    && let Some(i) =
+                        tokens.0.iter().enumerate().skip(3).find_map(|(i, t)| {
+                            (t == "ALTSEQ" && tokens.0[i - 1] != "(").then_some(i)
+                        })
+                {
+                    let mut option = Tokens(tokens.0.split_off(i));
+                    option.need("ALTSEQ")?;
+                    option.need("(")?;
+                    option.need("*NONE")?;
+                    option.need(")")?;
+                    if !module.normal.insert(tokens.0[1].clone()) {
+                        return Err("duplicate ALTSEQ".into());
+                    }
+                    tokens.0.extend(option.0);
+                }
+                if tokens.peek() == "DCL-S"
                     && tokens.0.iter().any(|s| s == "DIM")
                     && tokens
                         .0
@@ -1898,6 +1924,12 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                     }
                     if let Op::Assert { warn, .. } = &mut op {
                         *warn &= warn_assert.unwrap_or(false)
+                    }
+                    if matches!(fixed_op.as_str(), "ADD" | "SUB" | "MULT" | "Z-ADD")
+                        && module.first("TRUNCNBR") == Some("*YES")
+                        && let Op::Set(k, e) = op
+                    {
+                        op = Op::Legacy("TRUNC".into(), vec![Expr::Var(k), e])
                     }
                     if fixed_op == "MVR"
                         && !matches!(body.last(),Some(Statement{op:Op::Legacy(name,_),..}) if name=="DIV")
@@ -2733,10 +2765,21 @@ impl Tokens {
                     }
                     self.need(")")?
                 }
-                key @ ("CHARCOUNT" | "CHARCOUNTTYPES" | "FTRANS" | "GENLVL" | "PGMINFO"
-                | "REQPREXP" | "THREAD" | "DFTNAME" | "OPTIMIZE" | "PRFDTA" | "STGMDL"
-                | "ALLOC" | "COPYRIGHT" | "TEXT" | "AUT" | "BNDDIR" | "INDENT"
-                | "ENBPFRCOL") => {
+                key @ ("FLTDIV" | "ALTSEQ") if self.peek() != "(" => {
+                    let v = if key == "FLTDIV" { "*YES" } else { "*SRC" };
+                    if module
+                        .attributes
+                        .insert(key.into(), vec![v.into()])
+                        .is_some()
+                    {
+                        return Err(format!("duplicate {key}"));
+                    }
+                }
+                key @ ("ALTSEQ" | "SRTSEQ" | "LANGID" | "ALWUPD" | "FLTDIV" | "FIXNBR"
+                | "TRUNCNBR" | "CHARCOUNT" | "CHARCOUNTTYPES" | "FTRANS" | "GENLVL"
+                | "PGMINFO" | "REQPREXP" | "THREAD" | "DFTNAME" | "OPTIMIZE" | "PRFDTA"
+                | "STGMDL" | "ALLOC" | "COPYRIGHT" | "TEXT" | "AUT" | "BNDDIR"
+                | "INDENT" | "ENBPFRCOL") => {
                     self.need("(")?;
                     let mut raw = vec![];
                     while !self.eat(")") {

@@ -341,6 +341,7 @@ impl Machine<'_> {
                 locals.insert(name.clone(), (ty.clone(), ty.init()));
                 continue;
             }
+            self.check_exact(param, arg)?;
             if mode.reference() || matches!(ty, Kind::Record(_)) {
                 if *mode == Mode::Value {
                     let Expr::Var(src) = arg else {

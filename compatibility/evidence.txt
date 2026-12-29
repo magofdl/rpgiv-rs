@@ -305,3 +305,9 @@ run language::natural_counts control CHARCOUNT CHARCOUNTTYPES
 run language::natural_counts directive /CHARCOUNT
 run language::disk_selection file ALIAS EXTMBR INCLUDE IGNORE RECNO
 run language::input_blocks file BLOCK
+run language::alternate_weights control ALTSEQ SRTSEQ LANGID
+run language::alternate_weights definition ALTSEQ
+run language::alternate_weights special *ALTSEQ
+run language::numeric_options control FLTDIV FIXNBR
+run language::fixed_overflow control TRUNCNBR
+run language::exact_width special *EXACT

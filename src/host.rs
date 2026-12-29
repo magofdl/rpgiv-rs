@@ -324,6 +324,7 @@ impl Machine<'_> {
                 if matches!(p.mode, Mode::CString { .. }) {
                     return Err("temporary string pointers require local procedures".into());
                 }
+                self.check_exact(p, e)?;
                 let v = p.input(self.eval(e)?)?.render();
                 self.charge(v.len())?;
                 inputs.push(v);

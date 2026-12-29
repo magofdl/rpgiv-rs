@@ -113,6 +113,10 @@ impl Machine<'_> {
             }
             let t = &self.vars[key].0;
             let raw = &bytes[*a..*b];
+            if matches!(t, Kind::Decimal(..)) && self.repair_zoned() {
+                edits.push((key, Some(self.decode_local(t, key, raw)?)));
+                continue;
+            }
             if matches!(t, Kind::Decimal(..))
                 && raw.contains(&b' ')
                 && raw.iter().all(|b| *b == b' ' || b.is_ascii_digit())
