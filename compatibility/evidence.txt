@@ -229,3 +229,5 @@ run language::fixed_occurrence operation OCCUR
 run language::old_occurrence legacy OCUR
 run language::procptr definition PROCPTR
 run language::exception operation ON-EXCP
+run language::defaults directive /SET /RESTORE
+run language::temporal_cards definition DATFMT TIMFMT

@@ -4,6 +4,7 @@ use crate::check::pointers::{Shape, linked_layout, temporal_format};
 #[derive(Default)]
 pub(super) struct Layout {
     options: Row,
+    saved: Map<String, Vec<Option<String>>>,
     pub(super) type_files: std::collections::BTreeSet<String>,
     pub(super) fields: Map<String, Shape>,
     block: Option<(String, Option<String>)>,
@@ -16,6 +17,38 @@ pub(super) fn kind(s: &Shape) -> Kind {
     }
 }
 impl Layout {
+    pub fn formats(&mut self, mut t: Tokens, set: bool) -> Res<()> {
+        let mut used = std::collections::BTreeSet::new();
+        while !t.0.is_empty() {
+            let k = t.get()?;
+            let code = match k.as_str() {
+                "DATFMT" => 'L',
+                "TIMFMT" => 'T',
+                _ => return Err("unsupported format directive".into()),
+            };
+            if !used.insert(k.clone()) {
+                return Err("duplicate format directive keyword".into());
+            }
+            let history = self.saved.entry(k.clone()).or_default();
+            if set {
+                t.need("(")?;
+                let v = t.get()?;
+                t.need(")")?;
+                if history.len() >= 64 || temporal_format(code, Some(&v)).is_none() {
+                    return Err("invalid format or nesting limit".into());
+                }
+                history.push(self.options.insert(k, v));
+            } else if let Some(v) = history.pop().ok_or("unmatched /RESTORE")? {
+                self.options.insert(k, v);
+            } else {
+                self.options.remove(&k);
+            }
+        }
+        if used.is_empty() {
+            return Err("missing format keyword".into());
+        }
+        Ok(())
+    }
     pub fn finish(&self) -> Res<()> {
         if self.block.is_some() {
             return Err("unclosed aligned DS".into());

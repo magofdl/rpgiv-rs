@@ -35,7 +35,7 @@ impl Shared {
 }
 #[derive(Default)]
 pub(super) struct State {
-    layout: shared_layout::Layout,
+    pub(super) layout: shared_layout::Layout,
     private: Row,
     implicit: std::collections::BTreeSet<String>,
     pub shared: Shared,
@@ -116,21 +116,38 @@ impl State {
             ));
             return Ok(true);
         }
-        if let [ds, ".", member, "=", fun, "(", ")"] = a.as_slice() {
-            let k = format!("{ds}.{member}");
-            if let Some(Shape::Temporal(fmt, _)) = self.shared.shapes.get(&k) {
-                let compatible = match *fun {
-                    "%DATE" => fmt.starts_with("DATE("),
-                    "%TIME" => fmt.starts_with("TIME("),
-                    "%TIMESTAMP" => *fmt == "TIMESTAMP",
-                    _ => false,
-                };
-                if !compatible {
-                    return Err("incompatible temporal assignment".into());
-                }
-                emit(Op::SetClock(k));
-                return Ok(true);
+        if let ["DCL-S", name, ty @ ..] = a.as_slice()
+            && matches!(ty.first(), Some(&"DATE" | &"TIME"))
+            && !self.procedure
+            && let Some(shape @ Shape::Temporal(_, width)) = self.layout.resolve(ty)
+        {
+            let mut decl = Tokens(t.0.clone());
+            decl.need("DCL-S")?;
+            decl.name()?;
+            self.shared.shapes.insert(name.to_string(), shape.clone());
+            self.layout.fields.insert(name.to_string(), shape);
+            emit(Op::Declare(name.to_string(), Kind::Char(width), None));
+            return Ok(true);
+        }
+        let clock = match a.as_slice() {
+            [ds, ".", member, "=", fun, "(", ")"] => Some((format!("{ds}.{member}"), fun)),
+            [field, "=", fun, "(", ")"] => Some((field.to_string(), fun)),
+            _ => None,
+        };
+        if let Some((k, fun)) = clock
+            && let Some(Shape::Temporal(fmt, _)) = self.shared.shapes.get(&k)
+        {
+            let compatible = match *fun {
+                "%DATE" => fmt.starts_with("DATE("),
+                "%TIME" => fmt.starts_with("TIME("),
+                "%TIMESTAMP" => *fmt == "TIMESTAMP",
+                _ => false,
+            };
+            if !compatible {
+                return Err("incompatible temporal assignment".into());
             }
+            emit(Op::SetClock(k));
+            return Ok(true);
         }
         match a.as_slice() {
             [op @ ("OPEN" | "CLOSE"), file] if self.layout.type_files.contains(*file) => {

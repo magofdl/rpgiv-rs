@@ -1170,6 +1170,18 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
         if full && i == 0 || raw.trim().is_empty() {
             continue;
         }
+        let word = raw.split_whitespace().next().unwrap_or("");
+        if word.eq_ignore_ascii_case("/set") || word.eq_ignore_ascii_case("/restore") {
+            if !buf.is_empty() || decl.block.is_some() || sql.is_some() {
+                return Err(format!("line {line}: misplaced format directive"));
+            }
+            let args = lex(&raw.trim_start()[word.len()..])?;
+            state
+                .layout
+                .formats(Tokens(args.into()), word.eq_ignore_ascii_case("/set"))
+                .map_err(|e| format!("line {line}: {e}"))?;
+            continue;
+        }
         if !full {
             if raw.trim().eq_ignore_ascii_case("/free") && !free {
                 free = true;
@@ -1345,7 +1357,22 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                 if members.is_some() {
                     state.prepare(&mut tokens, decl.block.as_ref(), unit)?;
                 }
-                if let Some(members) = members
+                let standalone = members.is_none()
+                    && decl.block.is_none()
+                    && (tokens.peek() == "DCL-S"
+                        && tokens
+                            .0
+                            .get(2)
+                            .is_some_and(|s| matches!(s.as_str(), "DATE" | "TIME"))
+                        || tokens.peek() == "CTL-OPT"
+                            && tokens
+                                .0
+                                .iter()
+                                .any(|s| matches!(s.as_str(), "DATFMT" | "TIMFMT"))
+                        || state.shared.shapes.contains_key(tokens.peek())
+                            && tokens.0.get(1).is_some_and(|s| s == "="));
+                let empty = Row::new();
+                if let Some(members) = members.or(standalone.then_some(&empty))
                     && decl.block.is_none()
                     && state
                         .adapt(&mut tokens, &mut body, line, members)

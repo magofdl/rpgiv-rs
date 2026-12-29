@@ -270,3 +270,57 @@ fn procptr() {
     assert_eq!(r.error, None);
     assert_eq!(r.output(), ["7"]);
 }
+
+fn calendar(source: &str) -> Vec<String> {
+    let f = Fixture {
+        date: Some("2028-02-29".into()),
+        context: [("TIME".into(), "19:23:59".into())].into(),
+        ..Default::default()
+    };
+    let r = parse(source).unwrap().run(&f);
+    assert_eq!(r.error, None);
+    r.output().into_iter().map(String::from).collect()
+}
+#[test]
+fn defaults() {
+    let s = "**free
+ctl-opt datfmt(*iso) timfmt(*iso);
+/set datfmt(*dmy) timfmt(*hms)
+dcl-s a date;
+dcl-s b time;
+/set datfmt(*usa)
+dcl-s c date;
+/restore datfmt
+dcl-s d date;
+/restore timfmt datfmt
+dcl-s e date;
+dcl-s f time;
+a=%date(); b=%time(); c=%date(); d=%date(); e=%date(); f=%time();
+dsply a; dsply b; dsply c; dsply d; dsply e; dsply f;";
+    assert_eq!(
+        calendar(s),
+        [
+            "29/02/28",
+            "19:23:59",
+            "02/29/2028",
+            "29/02/28",
+            "2028-02-29",
+            "19.23.59"
+        ]
+    );
+    for bad in [
+        "/restore datfmt",
+        "/set timfmt(*dmy)",
+        "/set datfmt(*usa) datfmt(*dmy)",
+    ] {
+        assert!(parse(&format!("**free\n{bad}")).is_err())
+    }
+}
+#[test]
+fn temporal_cards() {
+    let s = format!(
+        "     D{:17}S{:15}D   DATFMT(*EUR)\n     D{:17}S{:15}T   TIMFMT(*HMS)\n      /free\n       day=%date(); clock=%time(); dsply day; dsply clock;\n      /end-free",
+        "DAY", "", "CLOCK", ""
+    );
+    assert_eq!(calendar(&s), ["29.02.2028", "19:23:59"]);
+}

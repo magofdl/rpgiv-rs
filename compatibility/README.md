@@ -295,3 +295,14 @@ block can have one ON-EXCP clause for literal RNX0100 or RNX0112 message
 IDs, followed by an optional ON-ERROR fallback. Other IDs, patterns and
 message queues are unsupported. Branch coverage records whether the
 monitor caught an error, regardless of which clause handled it.
+
+## Scoped calendar defaults
+
+Use `/set datfmt(*dmy) timfmt(*hms)` before a group of declarations
+and `/restore datfmt timfmt` afterward. Date and time defaults have
+independent stacks with a maximum depth of 64. Explicit DATE and TIME
+formats override those defaults. Fixed standalone D cards accept DATFMT
+on D fields and TIMFMT on T fields. Assign %DATE() and %TIME() using
+the scenario date and TIME context. These scalar fields carry formatted
+text images. Native calendar arithmetic, custom separators and arbitrary
+temporal conversions are outside this subset.

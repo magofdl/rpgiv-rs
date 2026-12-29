@@ -90,6 +90,23 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                 "U" if matches!(len, "3" | "5" | "10" | "20") && matches!(d, "" | "0") => {
                     format!("uns({len})")
                 }
+                ty @ ("D" | "T") if len.is_empty() && d.is_empty() => {
+                    let (name_type, key) = if ty == "D" {
+                        ("date", "DATFMT")
+                    } else {
+                        ("time", "TIMFMT")
+                    };
+                    let options = col(44, 80).to_ascii_uppercase();
+                    let format = if options.is_empty() {
+                        ""
+                    } else {
+                        options
+                            .strip_prefix(key)
+                            .filter(|s| s.starts_with('(') && s.ends_with(')'))
+                            .ok_or("expected temporal format")?
+                    };
+                    return Ok(format!("dcl-s {name} {name_type}{format};"));
+                }
                 "I" if len == "10" && matches!(d, "" | "0") => "int(10)".into(),
                 "" if len.is_empty()
                     && d.is_empty()
