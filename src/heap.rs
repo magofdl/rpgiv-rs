@@ -89,3 +89,16 @@ impl Machine<'_> {
         Ok(Value::Heap(self.heap.next))
     }
 }
+
+impl Heap {
+    pub(super) fn temporary(&mut self, mut text: Vec<u8>) -> usize {
+        self.next += 1;
+        text.push(0);
+        self.blocks
+            .insert(self.next, text.into_iter().map(Some).collect());
+        self.next
+    }
+    pub(super) fn discard(&mut self, id: usize) {
+        self.blocks.remove(&id);
+    }
+}

@@ -211,3 +211,15 @@ check check::catalog_checks_fields_and_formats definition LIKEREC
 run stateful::optional definition OPTIONS
 run stateful::optional function %OMITTED
 run stateful::optional special *OMIT
+run language::tables definition CTDATA ALT PERRCD
+run language::tables function %TLOOKUP %TLOOKUPLE %TLOOKUPLT %TLOOKUPGE %TLOOKUPGT %TLOOKUPNE
+run language::views definition OVERLAY SAMEPOS
+run language::total legacy XFOOT
+run language::varying definition VARYING
+run language::persistent definition STATIC
+run language::adjusted special *RIGHTADJ *TRIM
+run language::strings special *STRING *CONVERT
+run language::nesting control COPYNEST
+run language::unsigned definition UNS
+run language::legacy_lookup legacy LOKUP
+run language::branch operation CAB

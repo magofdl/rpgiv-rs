@@ -69,25 +69,67 @@ impl Tokens {
         };
         let mode = if self.eat("OPTIONS") {
             self.need("(")?;
-            if mode == Mode::Value || matches!(kind, Kind::Record(_)) {
-                return Err("OPTIONS requires scalar reference".into());
-            }
-            let (mut omit, mut nopass) = (false, false);
-            loop {
-                match self.get()?.as_str() {
-                    "*NOPASS" if !nopass => nopass = true,
-                    "*OMIT" if !omit => omit = true,
-                    _ => return Err("unsupported or duplicate parameter option".into()),
+            if kind == Kind::HeapPointer && mode == Mode::Value {
+                let mut convert = None;
+                let mut trim = false;
+                loop {
+                    match self.get()?.as_str() {
+                        "*STRING" if convert.is_none() => convert = Some(false),
+                        "*CONVERT" if convert.is_none() => convert = Some(true),
+                        "*TRIM" if !trim => trim = true,
+                        _ => return Err("invalid pointer option".into()),
+                    }
+                    if !self.eat(":") {
+                        break;
+                    }
                 }
-                if !self.eat(":") {
-                    break;
+                self.need(")")?;
+                Mode::CString {
+                    convert: convert.ok_or("missing pointer conversion")?,
+                    trim,
                 }
-            }
-            self.need(")")?;
-            Mode::Optional {
-                constant: mode == Mode::Const,
-                omit,
-                nopass,
+            } else if matches!(self.peek(), "*TRIM" | "*RIGHTADJ") {
+                if mode == Mode::Ref || !matches!(kind, Kind::Char(_) | Kind::VarChar(_)) {
+                    return Err("character options require CONST or VALUE".into());
+                }
+                let (mut trim, mut right) = (false, false);
+                loop {
+                    match self.get()?.as_str() {
+                        "*TRIM" if !trim => trim = true,
+                        "*RIGHTADJ" if !right && matches!(kind, Kind::Char(_)) => right = true,
+                        _ => return Err("invalid character parameter option".into()),
+                    }
+                    if !self.eat(":") {
+                        break;
+                    }
+                }
+                self.need(")")?;
+                Mode::Adjusted {
+                    constant: mode == Mode::Const,
+                    trim,
+                    right,
+                }
+            } else {
+                if mode == Mode::Value || matches!(kind, Kind::Record(_)) {
+                    return Err("OPTIONS requires scalar reference".into());
+                }
+                let (mut omit, mut nopass) = (false, false);
+                loop {
+                    match self.get()?.as_str() {
+                        "*NOPASS" if !nopass => nopass = true,
+                        "*OMIT" if !omit => omit = true,
+                        _ => return Err("unsupported or duplicate parameter option".into()),
+                    }
+                    if !self.eat(":") {
+                        break;
+                    }
+                }
+                self.need(")")?;
+                Mode::Optional {
+                    constant: mode == Mode::Const,
+                    omit,
+                    nopass,
+                }
             }
         } else {
             mode
@@ -104,6 +146,15 @@ impl Tokens {
             let name = self.name()?;
             self.need(")")?;
             return Ok(Kind::Record(name));
+        }
+        if t == "UNS" {
+            self.need("(")?;
+            let width = self.size()?;
+            self.need(")")?;
+            if !matches!(width, 3 | 5 | 10 | 20) {
+                return Err("invalid unsigned precision".into());
+            }
+            return Ok(Kind::Unsigned(width));
         }
         if t == "INT" {
             self.need("(")?;
@@ -613,7 +664,22 @@ impl Tokens {
                 }
                 return Ok(Op::Like(k, src, init));
             }
-            let t = self.kind()?;
+            let mut t = self.kind()?;
+            let persistent = self.eat("STATIC");
+            if persistent
+                && (!matches!(
+                    t,
+                    Kind::Char(_) | Kind::Int | Kind::Packed(..) | Kind::Decimal(..) | Kind::Ind
+                ) || self.peek() == "DIM")
+            {
+                return Err("unsupported STATIC type".into());
+            }
+            if self.eat("VARYING") {
+                let Kind::Char(width) = t else {
+                    return Err("VARYING requires CHAR".into());
+                };
+                t = Kind::VarChar(width);
+            }
             if self.eat("DIM") {
                 self.need("(")?;
                 let n = self.size()?;
@@ -640,7 +706,11 @@ impl Tokens {
             } else {
                 None
             };
-            Op::Declare(k, t, v)
+            if persistent {
+                Op::Static(k, t, v)
+            } else {
+                Op::Declare(k, t, v)
+            }
         } else if self.eat("EXEC") {
             self.sql()?
         } else if matches!(self.peek(), "OPEN" | "CLOSE") && self.0.get(1).is_some_and(|s| s != "=")
@@ -1022,16 +1092,20 @@ fn lex(line: &str) -> Res<Vec<String>> {
     }
     Ok(out)
 }
+mod ctdata;
 pub(super) mod shared;
 mod shared_layout;
 pub fn parse(src: &str) -> Res<Program> {
     if src.len() > 1_000_000 {
         return Err("expected source <= 1 MB".into());
     }
-    if src
-        .lines()
-        .any(|line| line.trim_start().starts_with('/') && !line.trim_start().starts_with("//"))
-    {
+    if src.lines().any(|line| {
+        line.trim_start()
+            .get(..7)
+            .is_some_and(|s| s.eq_ignore_ascii_case("CTL-OPT"))
+            && line.to_ascii_uppercase().contains("COPYNEST")
+            || line.trim_start().starts_with('/') && !line.trim_start().starts_with("//")
+    }) {
         return parse_unit(&source::expand_members(src, &Row::new())?, None, 0);
     }
     parse_unit(src, None, 0)
@@ -1041,6 +1115,7 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
     if src.len() > 1_000_000 {
         return Err("expected source <= 1 MB".into());
     }
+    let (src, mut data) = ctdata::Data::split(src)?;
     let mut body: Block = vec![];
     let mut buf = VecDeque::new();
 
@@ -1335,6 +1410,7 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                 if tokens.peek() == "DCL-PROC" && tokens.0.get(2).is_some_and(|x| x == "EXPORT") {
                     exports.insert(tokens.0[1].clone());
                 }
+                data.options(&mut tokens)?;
                 let mut area = None;
                 if tokens.peek() == "DCL-S"
                     && let Some(idx) =
@@ -1510,6 +1586,7 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
             a.keys = keys.clone();
         }
     }
+    data.load(&mut body)?;
     let mut result = link(body, decl.templates, exports)?;
     state.collect(&mut result.body, unit)?;
     result.edit = edit;
@@ -1623,8 +1700,16 @@ pub(super) fn link(
             {
                 return Err(format!("line {line}: expected global declaration"));
             }
+            Array(name, ..) | OrderedArray(name, ..)
+                if name.starts_with("TAB") && !stack.is_empty() =>
+            {
+                return Err("tables require global scope".into());
+            }
+            Static(..) if stack.len() != 1 || !matches!(body[stack[0]].op, Begin(_, true, _)) => {
+                return Err("STATIC requires procedure scope".into());
+            }
             Declare(..) | Constant(..) | Like(..) | Array(..) | OrderedArray(..)
-            | LikeRecord(..) | ExternalDs(..)
+            | DataArray(..) | LikeRecord(..) | ExternalDs(..)
                 if !(stack.is_empty()
                     || stack.len() == 1 && matches!(body[stack[0]].op, Begin(_, true, _))) =>
             {
@@ -1680,6 +1765,7 @@ enum Declaration {
 }
 #[derive(Default)]
 struct Declarations {
+    next_overlay: Map<String, usize>,
     block: Option<Declaration>,
     templates: Layouts,
     external: std::collections::BTreeSet<String>,
@@ -1727,9 +1813,45 @@ impl Declarations {
                 } else {
                     let k = t.name()?;
                     let ty = t.kind()?;
-                    t.need("POS")?;
-                    t.need("(")?;
-                    let start = t.size()? as usize;
+                    let start = if t.eat("POS") {
+                        t.need("(")?;
+                        t.size()? as usize
+                    } else {
+                        let same = t.eat("SAMEPOS");
+                        if !same {
+                            t.need("OVERLAY")?;
+                        }
+                        t.need("(")?;
+                        let base = t.name()?;
+                        let (_, base_ty, pos) = fields
+                            .iter()
+                            .find(|(key, _, _)| key == &base)
+                            .ok_or("unknown position reference")?;
+                        let width = ty.storage_width().ok_or("invalid overlay type")?;
+                        let offset = if !same && t.eat(":") {
+                            if t.eat("*NEXT") {
+                                self.next_overlay.get(&base).copied().unwrap_or(0)
+                            } else {
+                                (t.size()? as usize)
+                                    .checked_sub(1)
+                                    .ok_or("invalid overlay position")?
+                            }
+                        } else {
+                            0
+                        };
+                        if !same {
+                            if offset + width
+                                > base_ty.storage_width().ok_or("invalid overlay base")?
+                            {
+                                return Err("overlay exceeds base field".into());
+                            }
+                            self.next_overlay
+                                .entry(base)
+                                .and_modify(|n| *n = (*n).max(offset + width))
+                                .or_insert(offset + width);
+                        }
+                        pos + offset
+                    };
                     t.need(")")?;
                     fields.push((k, ty, start));
                     self.block = Some(Positioned(name, len, fields));
@@ -1799,7 +1921,17 @@ impl Declarations {
                         t.0[0] = format!("ARG{}", params.len() + 1);
                     }
                     let param = t.parameter(&params)?;
-                    if ptr.starts_with("PGM:") && param.mode == Mode::Value {
+                    if ptr.starts_with("PGM:")
+                        && matches!(
+                            param.mode,
+                            Mode::Value
+                                | Mode::CString { .. }
+                                | Mode::Adjusted {
+                                    constant: false,
+                                    ..
+                                }
+                        )
+                    {
                         return Err("EXTPGM VALUE unsupported".into());
                     }
                     params.push(param);
@@ -1813,6 +1945,7 @@ impl Declarations {
                     t.need("(")?;
                     let len = t.size()? as usize;
                     t.need(")")?;
+                    self.next_overlay.clear();
                     self.block = Some(Positioned(name, len, vec![]));
                     None
                 } else if t.eat("LIKEREC") {

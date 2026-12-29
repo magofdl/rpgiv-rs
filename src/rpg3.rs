@@ -56,6 +56,7 @@ struct Structure {
     fields: Vec<(usize, String)>,
 }
 struct CompileData {
+    scale: Option<usize>,
     fields: Vec<(String, usize)>,
     per_line: usize,
     count: usize,
@@ -80,7 +81,20 @@ impl CompileData {
             self.loaded += 1;
             for (k, width) in &self.fields {
                 let literal = text[pos..pos + width].replace('\'', "''");
-                initial.push((line, format!("{k}({})='{literal}';", self.loaded)));
+                let value = if let Some(scale) = self.scale.filter(|_| k == &self.fields[0].0) {
+                    if !literal.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err("invalid numeric array data".into());
+                    }
+                    let (whole, fraction) = literal.split_at(width - scale);
+                    if scale == 0 {
+                        literal
+                    } else {
+                        format!("0{whole}.{fraction}")
+                    }
+                } else {
+                    format!("'{literal}'")
+                };
+                initial.push((line, format!("{k}({})={value};", self.loaded)));
                 pos += width;
             }
         }
@@ -330,7 +344,8 @@ impl Draft {
             && self.arrays.is_none()
             && col(7, 26).is_empty()
             && name(col(27, 32))
-            && col(43, 45).is_empty()
+            && col(43, 43).is_empty()
+            && col(45, 45).is_empty()
             && col(55, 57).is_empty()
         {
             let number = |s: &str, limit| {
@@ -351,11 +366,28 @@ impl Draft {
             if fields.iter().map(|(_, n)| n).sum::<usize>() * per_line > 256 {
                 return Err("compile-time record width limit".into());
             }
-            for (k, w) in &fields {
+            let scale = if col(44, 44).is_empty() {
+                None
+            } else {
+                Some(
+                    col(44, 44)
+                        .parse::<usize>()
+                        .map_err(|_| "invalid array scale")?,
+                )
+            };
+            if scale.is_some_and(|s| s > fields[0].1 || fields[0].1 > 30) {
+                return Err("invalid numeric array".into());
+            }
+            for (index, (k, w)) in fields.iter().enumerate() {
+                let ty = match scale {
+                    Some(s) if index == 0 => format!("zoned({w}:{s})"),
+                    _ => format!("char({w})"),
+                };
                 self.fields
-                    .push((line, format!("dcl-s {k} char({w}) dim({count});")));
+                    .push((line, format!("dcl-s {k} {ty} dim({count});")));
             }
             self.arrays = Some(CompileData {
+                scale,
                 fields,
                 per_line,
                 count,
@@ -709,6 +741,7 @@ impl Draft {
                     | "SETLL"
                     | "SETGT"
                     | "COMP"
+                    | "LOKUP"
                     | "Z-ADD"
                     | "Z-SUB"
                     | "ADD"
@@ -760,6 +793,7 @@ impl Draft {
                     | "DO"
                     | "SQRT"
                     | "MVR"
+                    | "XFOOT"
                     | "TIME"
                     | "MOVE"
                     | "MOVEL"
@@ -924,6 +958,23 @@ impl Draft {
                     return Err("invalid CAT".into());
                 }
                 format!("r3 cat{ext}({r}:{a}:{value}:{space});")
+            }
+            "LOKUP"
+                if operand(a)
+                    && name(b)
+                    && b.to_ascii_uppercase().starts_with("TAB")
+                    && flags[0].is_empty()
+                    && flags[1].is_empty()
+                    && !flags[2].is_empty() =>
+            {
+                let alt = if r.is_empty() {
+                    String::new()
+                } else if name(r) && r.to_ascii_uppercase().starts_with("TAB") {
+                    format!(":{r}")
+                } else {
+                    return Err("expected alternate table".into());
+                };
+                format!("{}=%tlookup({a}:{b}{alt});", indicator(flags[2])?)
             }
             "COMP" if operand(a) && operand(b) && r.is_empty() && !col(54, 59).is_empty() => {
                 comparisons(a, b, flags)?

@@ -234,3 +234,47 @@ also allow *NOPASS. %PARMS counts explicit *OMIT arguments. %OMITTED is
 true only for an explicit *OMIT, and %PASSED is true only for a supplied
 value. Reading an absent argument fails even if a global has the same name.
 External call doubles, VALUE and record parameters reject these options.
+
+## Compile-time data, layouts and procedure arguments
+
+Run the synthetic examples with `cargo test --locked --test language`.
+The following program displays `03`. The second physical record supplies
+the final key and its value.
+
+```rpgle
+**free
+dcl-s tabkey char(2) dim(3) ascend ctdata perrcd(2);
+dcl-s tabval char(2) dim(3) alt(tabkey);
+if %tlookupge('BC':tabkey:tabval);
+  dsply tabval;
+endif;
+**CTDATA tabkey
+AA01BB02
+CC03
+```
+
+* Named CTDATA blocks accept fixed-width ASCII CHAR records, one optional
+  alternating array and up to 65,535 elements total. Supply every element
+  including trailing spaces. Table names start with TAB. A successful
+  lookup changes the current element in the search table and the optional
+  second table. A miss preserves both positions. Relative searches other
+  than NE require ASCEND or DESCEND. Ordering uses local byte values.
+* RPG/400 E cards also accept unsigned digit input with implied decimals
+  in the first array, with the scale in column 44. LOKUP supports equality
+  on a table with an EQ indicator. XFOOT sums numeric arrays. Fixed ILE
+  CAB compares both operands and branches to a TAG unconditionally.
+* In a global DS with LEN, OVERLAY references an earlier field and accepts
+  a one-based position or *NEXT. SAMEPOS shares its start. UNS accepts
+  precisions 3, 5, 10 and 20 with 1, 2, 4 and 8 bytes in big-endian order.
+  Standalone CHAR VARYING uses the existing VARCHAR representation.
+* Local scalar STATIC values persist across calls within one run. CONST
+  and VALUE text arguments support OPTIONS(*TRIM) and fixed CHAR also
+  supports *RIGHTADJ. Local POINTER VALUE arguments support *STRING for
+  text and *CONVERT for text and numbers. Temporary strings use local
+  bytes and a zero terminator. Their addresses expire on return.
+* Put `ctl-opt copynest(2);` on its own line before the first copy to
+  limit in-memory member expansion. The local ceiling is 16.
+
+These examples do not establish support for full IBM i collating sequences,
+CCSID conversion, activation groups, native pointer interoperation or
+arbitrary externally loaded table formats.

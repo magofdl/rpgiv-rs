@@ -230,3 +230,60 @@ impl Machine<'_> {
         Ok(())
     }
 }
+
+impl Parameter {
+    pub(super) fn input(&self, value: Value) -> Res<Value> {
+        let Mode::Adjusted { trim, right, .. } = self.mode else {
+            return self.kind.cast(value);
+        };
+        let bytes = value.bytes()?;
+        let part = if trim { trim_blanks(&bytes) } else { &bytes };
+        if right && let Kind::Char(width) = self.kind {
+            let n = width.min(part.len());
+            let mut out = vec![b' '; width];
+            out[width - n..].copy_from_slice(&part[part.len() - n..]);
+            return Ok(Value::image(out));
+        }
+        self.kind.cast(Value::image(part.to_vec()))
+    }
+}
+impl Machine<'_> {
+    pub(super) fn bind_static(
+        &mut self,
+        pc: usize,
+        k: &str,
+        t: &Kind,
+        init: Option<&Expr>,
+    ) -> Res<()> {
+        let key = format!(":static:{pc}");
+        if !self.vars.contains_key(&key) {
+            let value = if let Some(expr) = init {
+                t.cast(self.for_target(t, expr)?)?
+            } else {
+                t.init()
+            };
+            self.charge(128 + value.render().len())?;
+            if self.reset_targets.contains(k) {
+                self.initial.insert(key.clone(), value.clone());
+            }
+            self.vars.insert(key.clone(), (t.clone(), value));
+        }
+        let frame = self.frames.last_mut().ok_or("STATIC outside procedure")?;
+        if frame.locals.as_ref().is_none_or(|l| l.contains_key(k)) || frame.aliases.contains_key(k)
+        {
+            return Err(format!("duplicate {k}"));
+        }
+        if let Some(v) = self.initial.get(&key) {
+            frame.initial.insert(k.into(), v.clone());
+        }
+        frame.aliases.insert(
+            k.to_owned(),
+            Target {
+                depth: 0,
+                key,
+                readonly: false,
+            },
+        );
+        Ok(())
+    }
+}

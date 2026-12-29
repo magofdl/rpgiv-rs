@@ -25,7 +25,7 @@ impl Machine<'_> {
         let limit = self.eval(end)?;
         if !matches!(
             self.field(k)?.0,
-            Kind::Int3 | Kind::Int | Kind::Decimal(_, 0) | Kind::Packed(_, 0)
+            Kind::Unsigned(_) | Kind::Int3 | Kind::Int | Kind::Decimal(_, 0) | Kind::Packed(_, 0)
         ) {
             return Err("FOR requires integer counter".into());
         }
@@ -58,6 +58,10 @@ impl Machine<'_> {
             }
             (Kind::Char(w), "*ZERO" | "*ZEROS") => Ok(Value::Text("0".repeat(*w))),
             (_, "*ZERO" | "*ZEROS") => self.eval(e),
+            (Kind::Unsigned(_), "*HIVAL") => {
+                decimal(&t.unsigned_max().ok_or("invalid UNS")?.to_string())
+            }
+            (Kind::Unsigned(_), "*LOVAL") => decimal("0"),
             (Kind::Int, "*HIVAL") => decimal("2147483647"),
             (Kind::Int, "*LOVAL") => decimal("-2147483648"),
             (Kind::Int3, "*HIVAL") => decimal("127"),
@@ -179,9 +183,19 @@ impl Machine<'_> {
     }
 }
 impl Kind {
+    pub(super) fn unsigned_max(&self) -> Option<u64> {
+        match self {
+            Self::Unsigned(3) => Some(u8::MAX.into()),
+            Self::Unsigned(5) => Some(u16::MAX.into()),
+            Self::Unsigned(10) => Some(u32::MAX.into()),
+            Self::Unsigned(20) => Some(u64::MAX),
+            _ => None,
+        }
+    }
     pub(super) fn storage_width(&self) -> Option<usize> {
         match self {
             Self::Char(w) => Some(*w),
+            Self::Unsigned(_) => self.unsigned_max().map(|n| (n.count_ones() / 8) as usize),
             Self::Ind | Self::Int3 => Some(1),
             Self::Decimal(p, _) => Some(*p as usize),
             Self::Packed(p, _) => Some(*p as usize / 2 + 1),
@@ -226,6 +240,14 @@ pub(super) fn encode(ty: &Kind, value: &Value) -> Res<Vec<u8>> {
                 Ok(encode_decimal(&raw, *p as usize)?.into_bytes())
             }
         }
+        Kind::Unsigned(_) => {
+            let n = ty
+                .cast(value.clone())?
+                .render()
+                .parse::<u64>()
+                .map_err(|_| "expected UNS")?;
+            Ok(n.to_be_bytes()[8 - ty.storage_width().ok_or("invalid UNS")?..].to_vec())
+        }
         Kind::Int3 => {
             let Value::Small(n) = ty.cast(value.clone())? else {
                 return Err("expected INT(3)".into());
@@ -245,6 +267,14 @@ pub(super) fn decode(ty: &Kind, key: &str, b: &[u8]) -> Res<Value> {
         return Ok(Value::image(b.to_vec()));
     }
     let raw = match ty {
+        Kind::Unsigned(_) => {
+            if Some(b.len()) != ty.storage_width() {
+                return Err("invalid UNS width".into());
+            }
+            let mut data = [0; 8];
+            data[8 - b.len()..].copy_from_slice(b);
+            u64::from_be_bytes(data).to_string()
+        }
         Kind::Int3 => {
             i8::from_be_bytes(b.try_into().map_err(|_| "invalid INT(3) width")?).to_string()
         }

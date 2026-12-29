@@ -335,9 +335,9 @@ fn assertions() {
 #[test]
 fn documented_assertions() {
     let source = include_str!("../compatibility/README.md")
-        .rsplit_once("```rpgle\n")
+        .split("```rpgle\n")
+        .find(|s| s.starts_with("**free\nctl-opt assert(*excp);"))
         .unwrap()
-        .1
         .split_once("```")
         .unwrap()
         .0;

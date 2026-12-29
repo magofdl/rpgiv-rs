@@ -5,6 +5,9 @@ use num_traits::Signed;
 
 pub(super) fn arity(k: &str) -> Option<std::ops::RangeInclusive<usize>> {
     Some(match k {
+        "%TLOOKUP" | "%TLOOKUPGE" | "%TLOOKUPGT" | "%TLOOKUPLE" | "%TLOOKUPLT" | "%TLOOKUPNE" => {
+            2..=3
+        }
         "%ALLOC" => 1..=1,
         "%REALLOC" => 2..=2,
         "%STR" => 1..=2,
@@ -186,6 +189,36 @@ impl Machine<'_> {
             };
             return calendar::shift(text(&base)?, k, n, false);
         }
+        if k.starts_with("%TLOOKUP") {
+            let Expr::Var(table) = &args[1] else {
+                return Err("expected table".into());
+            };
+            let n = self.tables.get(table).ok_or("expected table")?.1;
+            let alt = if let Some(other) = args.get(2) {
+                let Expr::Var(name) = other else {
+                    return Err("expected alternate table".into());
+                };
+                if self.tables.get(name).is_none_or(|(_, m)| *m != n) {
+                    return Err("invalid alternate table".into());
+                }
+                Some(name)
+            } else {
+                None
+            };
+            let index = if k == "%TLOOKUP" {
+                self.lookup(&args[..2])?
+            } else {
+                self.relative_lookup(&k.replacen("%T", "%", 1), &args[..2])?
+            };
+            let i = count(&index)?;
+            if i != 0 {
+                self.tables.get_mut(table).unwrap().0 = i;
+                if let Some(name) = alt {
+                    self.tables.get_mut(name).unwrap().0 = i;
+                }
+            }
+            return Ok(Value::Flag(i != 0));
+        }
         if k.starts_with("%LOOKUP") {
             return self.relative_lookup(k, args);
         }
@@ -309,6 +342,7 @@ impl Machine<'_> {
                 Kind::Decimal(p, s) | Kind::Packed(p, s) => {
                     return Ok(integer(if k == "%LEN" { p } else { s } as usize));
                 }
+                Kind::Unsigned(p) => return Ok(integer(if k == "%LEN" { p as usize } else { 0 })),
                 Kind::Int | Kind::Int3 => {
                     return Ok(integer(if k == "%DECPOS" {
                         0

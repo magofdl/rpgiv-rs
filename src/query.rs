@@ -142,7 +142,11 @@ impl Machine<'_> {
                         |(_, t)| {
                             matches!(
                                 t,
-                                Kind::Decimal(..) | Kind::Packed(..) | Kind::Int | Kind::Int3
+                                Kind::Decimal(..)
+                                    | Kind::Packed(..)
+                                    | Kind::Unsigned(_)
+                                    | Kind::Int
+                                    | Kind::Int3
                             )
                         },
                     );

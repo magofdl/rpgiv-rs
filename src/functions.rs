@@ -280,6 +280,7 @@ impl Machine<'_> {
             locals: Some(Map::new()),
             ..Frame::default()
         };
+        let mut strings = Vec::new();
         for (index, param) in params.iter().enumerate() {
             let Parameter {
                 name,
@@ -329,7 +330,28 @@ impl Machine<'_> {
                 if mode.constant() {
                     frame.constants.push(name.clone())
                 }
-                let value = ty.cast(self.eval(arg)?)?;
+                let actual = self.eval(arg)?;
+                let value = if let Mode::CString { convert, trim } = mode {
+                    match actual {
+                        Value::Heap(_) => actual,
+                        Value::Proc(ref name) if name.is_empty() => Value::Heap(0),
+                        _ => {
+                            let bytes = match &actual {
+                                Value::Text(_) | Value::Bytes(_) => actual.bytes()?,
+                                Value::Small(_) | Value::Num(_) if *convert => {
+                                    actual.render().into_bytes()
+                                }
+                                _ => return Err("expected string or pointer".into()),
+                            };
+                            let part = if *trim { trim_blanks(&bytes) } else { &bytes };
+                            self.charge(2 * part.len() + 66)?;
+                            strings.push((name.clone(), part.to_vec()));
+                            Value::Heap(0)
+                        }
+                    }
+                } else {
+                    param.input(actual)?
+                };
                 self.charge(if let Kind::Char(w) | Kind::VarChar(w) = ty {
                     *w
                 } else {
@@ -338,9 +360,18 @@ impl Machine<'_> {
                 locals.insert(name.clone(), (ty.clone(), value));
             }
         }
+        let mut temporary = Vec::new();
+        for (name, bytes) in strings {
+            let id = self.heap.temporary(bytes);
+            temporary.push(id);
+            frame.locals.as_mut().unwrap().get_mut(&name).unwrap().1 = Value::Heap(id);
+        }
         self.frames.push(frame);
         let res = self.function_body(start + offset, depth + 1);
         self.frames.truncate(depth);
+        for id in temporary {
+            self.heap.discard(id)
+        }
         if bad_result && res.is_ok() {
             return Err(format!("MCH1202 Decimal data error receiving {name}"));
         }

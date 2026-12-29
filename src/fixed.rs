@@ -78,6 +78,9 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
         {
             let (name, len, d) = (col(7, 21), col(33, 39), col(41, 42));
             let kind = match col(40, 40).to_ascii_uppercase().as_str() {
+                "U" if matches!(len, "3" | "5" | "10" | "20") && matches!(d, "" | "0") => {
+                    format!("uns({len})")
+                }
                 "I" if len == "10" && matches!(d, "" | "0") => "int(10)".into(),
                 "" if len.is_empty()
                     && d.is_empty()
@@ -294,6 +297,29 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                         stmt += &format!("; *in{eq}=%{}({b})", if seek { "equal" } else { "eof" })
                     }
                     stmt
+                }
+                "CAB"
+                    if !a.is_empty()
+                        && !b.is_empty()
+                        && !r.is_empty()
+                        && col(64, 70).is_empty()
+                        && col(77, 80).is_empty() =>
+                {
+                    let mut out = vec![];
+                    for (pos, cmp) in [(71, ">"), (73, "<"), (75, "=")] {
+                        let flag = col(pos, pos + 1);
+                        if !flag.is_empty() {
+                            if flag.len() != 2 || !matches!(flag.parse::<u8>(), Ok(1..=99)) {
+                                return Err("invalid CAB indicator".into());
+                            }
+                            out.push(format!("*in{flag}=({a} {cmp} {b})"))
+                        }
+                    }
+                    if out.is_empty() {
+                        out.push(format!("if {a} = {b}; r3 goto {r}; endif"))
+                    }
+                    out.push(format!("r3 goto {r}"));
+                    out.join("; ")
                 }
                 "COMP" | "SETON" | "SETOFF"
                     if col(64, 70).is_empty()

@@ -57,6 +57,7 @@ pub enum Kind {
     Record(String),
     Int,
     Int3,
+    Unsigned(u32),
     Void,
     Decimal(u32, u32),
     Packed(u32, u32),
@@ -101,6 +102,7 @@ pub enum Op {
     Label(String),
     Branch(String, usize),
     Legacy(String, Vec<Expr>),
+    Static(String, Kind, Option<Expr>),
     Declare(String, Kind, Option<Expr>),
     Constant(String, Kind, Value),
     ResultField(String, Kind),
@@ -169,6 +171,7 @@ pub enum Op {
     Clear(String),
     Iter(usize),
     Procedure(String, Vec<Expr>),
+    DataArray(String, Vec<String>, Option<bool>),
     Array(String, Kind, u32),
     OrderedArray(String, Kind, u32, bool),
     Sort(String),
@@ -246,6 +249,15 @@ fn format_num(n: &Number, scale: u32) -> String {
     }
     s
 }
+fn trim_blanks(mut part: &[u8]) -> &[u8] {
+    while part.first() == Some(&b' ') {
+        part = &part[1..]
+    }
+    while part.last() == Some(&b' ') {
+        part = &part[..part.len() - 1]
+    }
+    part
+}
 impl Value {
     fn render(&self) -> String {
         match self {
@@ -271,7 +283,7 @@ impl Kind {
         match self {
             Self::Record(_) | Self::Void => Value::Unit,
             Self::Packed(p, s) => Self::Decimal(*p, *s).init(),
-            Self::Int | Self::Int3 => Value::Small(Compact::ZERO),
+            Self::Int | Self::Int3 | Self::Unsigned(_) => Value::Small(Compact::ZERO),
             Self::Decimal(_, s) if *s <= 18 => Value::Small(Compact::from_parts(0, *s).unwrap()),
             Self::Decimal(..) => Value::Num(Number::zero()),
             Self::VarChar(_) => Value::Text(String::new()),
@@ -288,6 +300,19 @@ impl Kind {
             (Self::Char(w), Value::Bytes(mut b)) => {
                 b.resize(*w, b' ');
                 Ok(Value::image(b))
+            }
+            (Self::Unsigned(p), v) => {
+                let i = Self::Decimal(*p, 0).cast(v)?;
+                let Value::Num(n) = i.clone().promote() else {
+                    return Err("expected number".into());
+                };
+                if u64::try_from(n.to_integer())
+                    .is_ok_and(|x| x <= self.unsigned_max().unwrap_or_default())
+                {
+                    Ok(i)
+                } else {
+                    Err("unsigned overflow".into())
+                }
             }
             (Self::Int | Self::Int3, v) => {
                 let i = Kind::Decimal(10, 0).cast(v)?;
@@ -411,6 +436,15 @@ type Fields = Map<String, (Kind, Value)>;
 type Layouts = Map<String, Vec<(String, Kind, u32)>>;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mode {
+    CString {
+        convert: bool,
+        trim: bool,
+    },
+    Adjusted {
+        constant: bool,
+        trim: bool,
+        right: bool,
+    },
     Value,
     Const,
     Ref,
@@ -425,7 +459,12 @@ impl Mode {
         matches!(self, Self::Optional { nopass: true, .. })
     }
     fn constant(&self) -> bool {
-        matches!(self, Self::Const | Self::Optional { constant: true, .. })
+        matches!(
+            self,
+            Self::Const
+                | Self::Adjusted { constant: true, .. }
+                | Self::Optional { constant: true, .. }
+        )
     }
     fn reference(&self) -> bool {
         matches!(
@@ -490,6 +529,7 @@ struct Machine<'a> {
     globals_selected: Map<usize, Value>,
     initial: Map<String, Value>,
     reset_targets: std::collections::BTreeSet<&'a str>,
+    tables: Map<String, (usize, usize)>,
     heap: heap::Heap,
     frames: Vec<Frame>,
     report: Report,
@@ -505,6 +545,9 @@ static OFF: (Kind, Value) = (Kind::Ind, Value::Flag(false));
 impl Machine<'_> {
     #[inline]
     fn field(&self, k: &str) -> Res<&(Kind, Value)> {
+        if let Some((index, _)) = self.tables.get(k) {
+            return self.field(&format!("{k}({index})"));
+        }
         if self.invalid_packed.contains(k)
             || self
                 .frames
@@ -546,6 +589,9 @@ impl Machine<'_> {
         self.slot(k)
     }
     fn slot(&self, k: &str) -> Res<&(Kind, Value)> {
+        if let Some((index, _)) = self.tables.get(k) {
+            return self.slot(&format!("{k}({index})"));
+        }
         let k = if k == "SQLCOD" && self.vars.contains_key("SQLCODE") {
             "SQLCODE"
         } else {
@@ -594,6 +640,9 @@ impl Machine<'_> {
         Ok(())
     }
     fn assign(&mut self, k: &str, v: Value) -> Res<()> {
+        if let Some((index, _)) = self.tables.get(k) {
+            return self.assign(&format!("{k}({index})"), v);
+        }
         if self.readonly(k) {
             return Err(format!("assignment to CONST {k}"));
         }
@@ -1014,6 +1063,7 @@ impl Machine<'_> {
                     self.global_constants.insert(k.clone());
                 }
             }
+            Static(k, t, e) => self.bind_static(pc, k, t, e.as_ref())?,
             Declare(k, t, e) => {
                 let v = if let Some(e) = e {
                     t.cast(self.for_target(t, e)?)?
@@ -1076,7 +1126,26 @@ impl Machine<'_> {
             }
             Monitor(_) | EndMon => (),
             Sort(k) => self.sort_array(k)?,
+            DataArray(k, values, order) => {
+                if let Some(desc) = order {
+                    self.sequences.insert(k.clone(), *desc);
+                }
+                if k.starts_with("TAB") {
+                    self.tables.insert(k.clone(), (1, values.len()));
+                }
+                for (i, value) in values.iter().enumerate() {
+                    self.tick()?;
+                    self.declare(
+                        format!("{k}({})", i + 1),
+                        &Kind::Char(value.len()),
+                        Value::Text(value.clone()),
+                    )?;
+                }
+            }
             Array(k, t, n) | OrderedArray(k, t, n, _) => {
+                if k.starts_with("TAB") && self.frames.is_empty() {
+                    self.tables.insert(k.clone(), (1, *n as usize));
+                }
                 if let OrderedArray(_, _, _, desc) = &p.body[pc].op {
                     if let Some(f) = self.frames.last_mut().filter(|f| f.locals.is_some()) {
                         f.sequences.insert(k.clone(), *desc);
@@ -1091,7 +1160,11 @@ impl Machine<'_> {
             Substring(k, parts) => {
                 if matches!(
                     self.slot(k)?.0,
-                    Kind::Packed(..) | Kind::Decimal(..) | Kind::Int | Kind::Int3
+                    Kind::Packed(..)
+                        | Kind::Decimal(..)
+                        | Kind::Int
+                        | Kind::Int3
+                        | Kind::Unsigned(_)
                 ) {
                     return Err("RNF0361: %SUBST cannot write to a numeric field".into());
                 }
@@ -1559,6 +1632,7 @@ impl Program {
                     }
                 })
                 .collect(),
+            tables: Map::new(),
             heap: Default::default(),
             frames: vec![],
             report: Report::default(),

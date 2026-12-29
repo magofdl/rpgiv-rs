@@ -24,7 +24,7 @@ pub(crate) fn expand_tracking(
         depth: u8,
         state: &mut Expansion,
     ) -> Res<()> {
-        if depth > 16 {
+        if depth > state.limit.unwrap_or(16) {
             return Err("copy nesting limit".into());
         }
         let mut branches = Vec::<BranchState>::new();
@@ -35,6 +35,13 @@ pub(crate) fn expand_tracking(
         for (i, line) in src.lines().enumerate() {
             if data.is_none() && depth > 0 && i == 0 && line.trim().eq_ignore_ascii_case("**free") {
                 continue;
+            }
+            if line
+                .get(..8)
+                .is_some_and(|s| s.eq_ignore_ascii_case("**CTDATA"))
+                && branches.is_empty()
+            {
+                *data = Some(true)
             }
             if data.is_some() && line.starts_with("**") {
                 *data = Some(true)
@@ -82,8 +89,31 @@ pub(crate) fn expand_tracking(
                 out.push('\n');
                 continue;
             }
+            if data.is_none()
+                && word == "CTL-OPT"
+                && line.trim_start()[7..]
+                    .trim_start()
+                    .to_ascii_uppercase()
+                    .starts_with("COPYNEST")
+            {
+                let code = line.split("//").next().unwrap().trim().to_ascii_uppercase();
+                let n = code["CTL-OPT".len()..]
+                    .trim()
+                    .strip_prefix("COPYNEST")
+                    .and_then(|s| s.trim().strip_prefix('('))
+                    .and_then(|s| s.strip_suffix(");"))
+                    .and_then(|s| s.trim().parse::<u8>().ok())
+                    .filter(|n| (1..=16).contains(n))
+                    .ok_or("expected standalone COPYNEST(1..16)")?;
+                if depth != 0 || state.copied || state.limit.replace(n).is_some() {
+                    return Err("late or duplicate COPYNEST".into());
+                }
+                out.push('\n');
+                continue;
+            }
             match word.as_str() {
                 "/COPY" | "/INCLUDE" => {
+                    state.copied = true;
                     let token = words.next().ok_or("missing member")?;
                     let key = if token.starts_with(['\'', '"']) {
                         token[1..]
@@ -134,6 +164,8 @@ pub(crate) fn expand_tracking(
         0,
         &mut Expansion {
             budget: 2_000_000,
+            limit: None,
+            copied: false,
             defined: Default::default(),
         },
     )?;
@@ -269,6 +301,8 @@ pub fn link_modules(main: &str, modules: &[&str], members: &Row) -> Res<Program>
 
 // Symbols are shared across copies. Conditional blocks must balance in each member.
 struct Expansion {
+    limit: Option<u8>,
+    copied: bool,
     budget: usize,
     defined: std::collections::BTreeSet<String>,
 }

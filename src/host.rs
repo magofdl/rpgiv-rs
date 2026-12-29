@@ -127,7 +127,9 @@ impl Machine<'_> {
             Kind::HeapPointer | Kind::Pointer => return Err("cannot load pointer".into()),
             Kind::Char(_) | Kind::VarChar(_) => Value::Text(raw.to_owned()),
             Kind::Void | Kind::Record(_) => return Err("expected scalar".into()),
-            Kind::Int3 | Kind::Int | Kind::Decimal(..) | Kind::Packed(..) => decimal(raw)?,
+            Kind::Unsigned(_) | Kind::Int3 | Kind::Int | Kind::Decimal(..) | Kind::Packed(..) => {
+                decimal(raw)?
+            }
             Kind::Ind => Value::Flag(match raw {
                 "1" => true,
                 "0" => false,
@@ -290,7 +292,10 @@ impl Machine<'_> {
                 if response.contains_key(&position) {
                     return Err("assignment to CONST or VALUE argument".into());
                 }
-                let v = p.kind.cast(self.eval(e)?)?.render();
+                if matches!(p.mode, Mode::CString { .. }) {
+                    return Err("temporary string pointers require local procedures".into());
+                }
+                let v = p.input(self.eval(e)?)?.render();
                 self.charge(v.len())?;
                 inputs.push(v);
                 continue;
