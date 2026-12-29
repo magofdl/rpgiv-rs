@@ -7,7 +7,7 @@ Counting files, comparing lengths or requiring zero diagnostics misses the probl
 
 ## Try the synthetic case
 
-Build this unreleased command from the repository root. The example uses a
+Build the CLI from the repository root. The example uses a
 public test digest. Never reuse it as a production policy.
 
 ```sh

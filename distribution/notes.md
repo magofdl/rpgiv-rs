@@ -1,14 +1,13 @@
-## RPG IV and RPG/400 execution and diagnostics
+## SQL diagnostics and catalog approval
 
-- Exercise file templates, shared cursors, external field names, array I/O, printer output, procedure calls and local transactions with synthetic fixtures.
-- Check source units, binding and runtime dependencies before compiling on IBM i.
-- Reproduce the [compatibility matrix](https://github.com/magofdl/rpgiv-rs/blob/v0.1.6/compatibility/README.md) with `python3 compatibility/report.py`. All 653 inventory entries have a passing local example. This count does not measure all variants, branch coverage or native equivalence.
-
-External devices and Java callbacks use local simulations. Validate critical behavior on the target IBM i system. Rust consumers should review changes to public enums and file specifications before upgrading.
+- Distinguish SQL nulls, blanks and zero. Inspect SQLCODE, SQLSTATE, indicators and the ordered diagnostic trace after a recoverable error.
+- Test cursor snapshots, selected exact decimal aggregates, date and time conversions, and nullable DDS input files.
+- Check argument types, substring operands and message statements. Use [catalog approval](https://github.com/magofdl/rpgiv-rs/blob/v0.1.7/docs/catalog-approval.md) to verify source and copy hashes against independent evidence. The gate rejects embedded SQL and incomplete analysis.
+- Review changes to public Rust enum variants and SQL targets. The [compatibility matrix](https://github.com/magofdl/rpgiv-rs/blob/v0.1.7/compatibility/README.md) tracks 653 entries with local examples. Validate critical behavior on IBM i.
 
 ## Upgrade
 
-For a portable v0.1.5 installation run `rpgiv update`, then `rpgiv --version`. Use `rpgiv update --rollback` to restore the previous executable.
+For a portable v0.1.6 installation run `rpgiv update`, then `rpgiv --version`. Use `rpgiv update --rollback` to restore the previous executable.
 
 ## Installation
 

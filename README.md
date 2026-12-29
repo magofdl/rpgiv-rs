@@ -4,9 +4,9 @@
 
 [Install the CLI on Windows, Linux or macOS](#install-the-cli) · [Download a release](https://github.com/magofdl/rpgiv-rs/releases/latest)
 
-## Local candidate 0.1.7-rc.1
+## What's new in [v0.1.7](https://github.com/magofdl/rpgiv-rs/releases/tag/v0.1.7)
 
-Build this candidate with `cargo build --release --locked`. The release links below still refer to stable builds.
+Run `rpgiv update` on a portable installation or [download the CLI](#install-the-cli).
 
 - [SQL cursors](#sql-cursors) now expose recoverable errors through SQLCODE and SQLSTATE. Check both after each statement. A normal return can include handled SQL errors. JSON `null`, zero and blanks are distinct.
 - Reports include diagnostic counts and an ordered `diagnostic_trace`. Each pair gives the number of preceding effects and the diagnostic. Two runs can differ even if the final values and counts agree.
@@ -163,7 +163,7 @@ Keep plans, reports, and saved failures local when inputs are private. They can 
 
 ## Require catalog evidence for migration approval
 
-**Unreleased.** Build from this branch to use `rpgiv approve SNAPSHOT REFERENCE.json`. A stale file description can hide a type error even when every local test passes. The [catalog approval guide](docs/catalog-approval.md) shows how to pin an independent IBM i extraction in CI, check every unit and copy, and try the [synthetic example](examples/approval).
+Use `rpgiv approve SNAPSHOT REFERENCE.json`. A stale file description can hide a type error even when every local test passes. The [catalog approval guide](docs/catalog-approval.md) shows how to pin an independent IBM i extraction in CI, check every unit and copy, and try the [synthetic example](examples/approval).
 
 Only `approve` can report local catalog approval. Require its exit code 0 and `approved: true` for the same inputs you test. Treat `check`, `diff`, generated fixtures and `verify` as separate evidence. Keep native compilation and behavior validation as separate requirements.
 
@@ -292,17 +292,17 @@ Use trusted inputs locally. When contributing examples or fixtures to this publi
 
 ## Install the CLI
 
-Choose your operating system and CPU below, then verify the archive against [SHA256SUMS](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.6/SHA256SUMS). The CLI includes SQLite and runs offline without Rust, Python or an IBM i connection.
+Choose your operating system and CPU below, then verify the archive against [SHA256SUMS](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.7/SHA256SUMS). The CLI includes SQLite and runs offline without Rust, Python or an IBM i connection.
 
-| Platform | v0.1.6 download |
+| Platform | v0.1.7 download |
 | --- | --- |
-| Windows x64 | [rpgiv-windows-x64.zip](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.6/rpgiv-windows-x64.zip) |
-| Linux x86_64 | [rpgiv-linux-x64.tar.gz](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.6/rpgiv-linux-x64.tar.gz) |
-| Linux aarch64 | [rpgiv-linux-arm64.tar.gz](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.6/rpgiv-linux-arm64.tar.gz) |
-| macOS Intel | [rpgiv-macos-x64.tar.gz](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.6/rpgiv-macos-x64.tar.gz) |
-| macOS Apple Silicon | [rpgiv-macos-arm64.tar.gz](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.6/rpgiv-macos-arm64.tar.gz) |
+| Windows x64 | [rpgiv-windows-x64.zip](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.7/rpgiv-windows-x64.zip) |
+| Linux x86_64 | [rpgiv-linux-x64.tar.gz](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.7/rpgiv-linux-x64.tar.gz) |
+| Linux aarch64 | [rpgiv-linux-arm64.tar.gz](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.7/rpgiv-linux-arm64.tar.gz) |
+| macOS Intel | [rpgiv-macos-x64.tar.gz](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.7/rpgiv-macos-x64.tar.gz) |
+| macOS Apple Silicon | [rpgiv-macos-arm64.tar.gz](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.7/rpgiv-macos-arm64.tar.gz) |
 
-All five targets passed [native build and package tests](https://github.com/magofdl/rpgiv-rs/actions/runs/52455993834) and [upgrade and rollback tests](https://github.com/magofdl/rpgiv-rs/actions/runs/52456826609) from v0.1.5 to v0.1.6 and back. For an existing portable installation, see [update instructions](#update-an-existing-installation). For other versions, use the archive and checksum file from the same [release](https://github.com/magofdl/rpgiv-rs/releases).
+For an existing portable installation, see [update instructions](#update-an-existing-installation). For other versions, use the archive and checksum file from the same [release](https://github.com/magofdl/rpgiv-rs/releases).
 
 On Windows, open PowerShell in the download directory. Check the hash before extracting into a fresh directory.
 
