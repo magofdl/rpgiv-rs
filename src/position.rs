@@ -25,16 +25,14 @@ impl Machine<'_> {
         let mut bytes = vec![b' '; len];
         self.declare(name.into(), &Kind::Char(len), Value::Text(" ".repeat(len)))?;
         for (field, ty, start) in fields {
-            let w = ty
-                .storage_width()
-                .filter(|_| !matches!(ty, Kind::Ind))
-                .ok_or("invalid positional type")?;
+            let w = ty.storage_width().ok_or("invalid positional type")?;
             if *start == 0 || start - 1 + w > len {
                 return Err("field exceeds positional layout".into());
             }
             if matches!(
                 ty,
-                Kind::Wide(_)
+                Kind::Ind
+                    | Kind::Wide(_)
                     | Kind::Int20
                     | Kind::Float(_)
                     | Kind::BinaryDecimal(..)

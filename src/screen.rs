@@ -38,6 +38,7 @@ pub struct ConcurrentChange {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScreenInput {
+    pub device: Option<String>,
     pub concurrent: Option<ConcurrentChange>,
     pub format: String,
     pub key: String,
@@ -49,6 +50,9 @@ pub struct ScreenInput {
 
 #[derive(Default)]
 pub(super) struct Terminal {
+    active: Row,
+    initial: Map<String, Snapshot>,
+    snapshots: Map<(String, String), Snapshot>,
     devices: BTreeSet<(String, String)>,
     next: Map<String, usize>,
     owners: Row,
@@ -123,11 +127,22 @@ impl<'a> Machine<'a> {
         self.charge(96 + name.len() + file.len())?;
         let pair = (file.to_owned(), name.to_owned());
         if acquire {
+            if self.panel(file).multiple == Some(false)
+                && self.terminal.devices.iter().any(|(k, _)| k == file)
+            {
+                return Err("MAXDEV(*ONLY) exceeded".into());
+            }
             if !self.terminal.devices.insert(pair) {
                 return Err("device already acquired".into());
             }
         } else if !self.terminal.devices.remove(&pair) {
             return Err("device not acquired".into());
+        }
+        if !acquire {
+            self.terminal.snapshots.remove(&(file.into(), name.into()));
+            if self.terminal.active.get(file).is_some_and(|n| n == name) {
+                self.terminal.active.remove(file);
+            }
         }
         self.report.effects.push(Effect::Device {
             file: file.into(),
@@ -157,6 +172,13 @@ impl<'a> Machine<'a> {
                 self.declare(k.clone(), t, t.init())?;
                 self.terminal.declared.insert(k.clone());
             }
+        }
+        let opts = self.panel(file);
+        if let Some(k) = opts.device {
+            self.declare(k, &Kind::Char(10), Kind::Char(10).init())?
+        }
+        if let Some(k) = opts.line {
+            self.declare(k, &Kind::Decimal(2, 0), Kind::Decimal(2, 0).init())?
         }
         let mut limits = Map::new();
         let mut indicators = BTreeSet::new();
@@ -294,9 +316,23 @@ impl<'a> Machine<'a> {
             }
             return self.store_subfile(fmt, false);
         }
+        let opts = self.panel(file);
+        if let Some(k) = &opts.line {
+            let line = self
+                .formatted(k)?
+                .parse::<usize>()
+                .map_err(|_| "invalid SLN")?;
+            if !(1..=99).contains(&line) {
+                return Err("invalid SLN".into());
+            }
+            self.report.effects.push(Effect::StartLine {
+                format: fmt.into(),
+                line,
+            });
+        }
         let row = self.screen_row(def)?;
         if let Some(id) = &def.clear
-            && matches!(self.field(&ind(id)?)?.1, Value::Flag(true))
+            && self.panel_flag(file, id)?
         {
             let sf = def.subfile.as_ref().unwrap();
             let list = self.terminal.lists.get_mut(sf).unwrap();
@@ -355,14 +391,31 @@ impl<'a> Machine<'a> {
             }
             changes.push((rrn, values));
         }
+        self.switch_panel(file, &opts, event.device.as_deref())?;
         if let Some(change) = &event.concurrent {
             self.concurrent_change(change)?;
         }
         for (k, v) in fields {
             self.assign(&k, v)?
         }
-        for k in self.terminal.keys[file].clone() {
-            self.assign(&k, Value::Flag(response.as_ref() == Some(&k)))?;
+        if let Some(ds) = &opts.indicators {
+            let mut raw = self.field(ds)?.1.bytes()?;
+            if raw.len() != 99 || !self.views.owner.contains_key(ds) {
+                return Err("INDDS requires a 99-byte positional structure".into());
+            }
+            for k in &self.terminal.keys[file] {
+                let i = k[3..].parse::<usize>().map_err(|_| "invalid indicator")?;
+                raw[i - 1] = if response.as_ref() == Some(k) {
+                    b'1'
+                } else {
+                    b'0'
+                }
+            }
+            self.assign(ds, Value::image(raw))?
+        } else {
+            for k in self.terminal.keys[file].clone() {
+                self.assign(&k, Value::Flag(response.as_ref() == Some(&k)))?;
+            }
         }
         const KEYS: &[u8] = b"ABCDEFGHIJKLMNPQRSTUVWXY";
         let pressed = if event.key == "ENTER" {
@@ -427,7 +480,7 @@ impl<'a> Machine<'a> {
         self.charge(fmt.len() + 64)?;
         let row = self.screen_row(def)?;
         let requeue = if let Some(id) = &def.next_changed {
-            matches!(self.field(&ind(id)?)?.1, Value::Flag(true))
+            self.panel_flag(file, id)?
         } else {
             false
         };
@@ -492,6 +545,106 @@ impl<'a> Machine<'a> {
             } else {
                 self.eof.insert(k.into(), rrn.is_none());
             }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Panel {
+    pub device: Option<String>,
+    pub saved: Option<String>,
+    pub indicators: Option<String>,
+    pub count: usize,
+    pub multiple: Option<bool>,
+    pub line: Option<String>,
+}
+#[derive(Clone)]
+struct Snapshot {
+    flags: Vec<bool>,
+    image: Option<Value>,
+}
+impl Machine<'_> {
+    fn panel_flag(&self, file: &str, id: &str) -> Res<bool> {
+        let key = ind(id)?;
+        if let Some(ds) = self.panel(file).indicators {
+            let raw = self.field(&ds)?.1.bytes()?;
+            if raw.len() != 99 {
+                return Err("invalid INDDS length".into());
+            }
+            return Ok(raw[id.parse::<usize>().map_err(|_| "invalid indicator")? - 1] == b'1');
+        }
+        Ok(matches!(self.field(&key)?.1, Value::Flag(true)))
+    }
+    fn panel(&self, file: &str) -> Panel {
+        self.program.modules[0]
+            .panels
+            .get(file)
+            .cloned()
+            .unwrap_or_default()
+    }
+    fn switch_panel(&mut self, file: &str, opts: &Panel, event: Option<&str>) -> Res<()> {
+        if opts.multiple != Some(true) {
+            if event.is_some() {
+                return Err("device event requires MAXDEV(*FILE)".into());
+            }
+            return Ok(());
+        }
+        let target = if let Some(k) = &opts.device {
+            self.formatted(k)?.trim_end().to_string()
+        } else {
+            String::new()
+        };
+        let next = event.unwrap_or(&target);
+        for name in [next, target.as_str()] {
+            if !name.is_empty() && !self.terminal.devices.contains(&(file.into(), name.into())) {
+                return Err("device not acquired".into());
+            }
+        }
+        let previous = self.terminal.active.get(file).cloned().unwrap_or_default();
+        if previous != next && (opts.count != 0 || opts.saved.is_some()) {
+            let mut flags = Vec::new();
+            for n in 1..=opts.count {
+                flags.push(matches!(
+                    self.field(&format!("*IN{n:02}"))?.1,
+                    Value::Flag(true)
+                ))
+            }
+            let image = if let Some(ds) = &opts.saved {
+                if !self.views.owner.contains_key(ds) {
+                    return Err("SAVEDS requires positional structure".into());
+                }
+                let value = self.field(ds)?.1.clone();
+                self.charge(value.bytes()?.len())?;
+                Some(value)
+            } else {
+                None
+            };
+            self.charge(128 + file.len() + opts.count)?;
+            let snap = Snapshot { flags, image };
+            self.terminal
+                .initial
+                .entry(file.into())
+                .or_insert_with(|| snap.clone());
+            self.terminal
+                .snapshots
+                .insert((file.into(), previous), snap);
+            let restored = self
+                .terminal
+                .snapshots
+                .get(&(file.into(), next.into()))
+                .cloned()
+                .unwrap_or_else(|| self.terminal.initial[file].clone());
+            for (i, on) in restored.flags.iter().enumerate() {
+                self.assign(&format!("*IN{:02}", i + 1), Value::Flag(*on))?
+            }
+            if let (Some(k), Some(v)) = (&opts.saved, restored.image) {
+                self.assign(k, v)?
+            }
+        }
+        self.terminal.active.insert(file.into(), next.into());
+        if let Some(k) = &opts.device {
+            self.assign(k, Value::Text(next.into()))?
         }
         Ok(())
     }

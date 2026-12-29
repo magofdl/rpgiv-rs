@@ -7,6 +7,7 @@ use std::sync::{Mutex, MutexGuard};
 pub struct ModuleInfo {
     pub(crate) collation: Map<u8, u8>,
     pub(crate) normal: BTreeSet<String>,
+    pub(crate) panels: Map<String, screen::Panel>,
     pub(crate) arrays: array_io::Arrays,
     pub(crate) attributes: Map<String, Vec<String>>,
     pub(crate) exempt: BTreeSet<String>,

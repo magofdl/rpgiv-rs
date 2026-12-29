@@ -1873,6 +1873,76 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                 {
                     tokens.array_transfer(&mut module.arrays)?;
                 }
+                if tokens.peek() == "DCL-F"
+                    && tokens.0.get(2).is_some_and(|s| s == "WORKSTN")
+                    && tokens.0.len() > 3
+                {
+                    let mut options = Tokens(tokens.0.split_off(3));
+                    let mut panel = screen::Panel::default();
+                    while !options.0.is_empty() {
+                        let key = options.get()?;
+                        options.need("(")?;
+                        match key.as_str() {
+                            "SFILE" => {
+                                let fmt = options.name()?;
+                                options.need(":")?;
+                                let rrn = options.name()?;
+                                tokens.0.extend([
+                                    "SFILE".into(),
+                                    "(".into(),
+                                    fmt,
+                                    ":".into(),
+                                    rrn,
+                                    ")".into(),
+                                ]);
+                            }
+                            "MAXDEV" if panel.multiple.is_none() => {
+                                panel.multiple = Some(if options.eat("*FILE") {
+                                    true
+                                } else {
+                                    options.need("*ONLY")?;
+                                    false
+                                })
+                            }
+                            "DEVID" if panel.device.is_none() => {
+                                panel.device = Some(options.name()?)
+                            }
+                            "SAVEIND" if panel.count == 0 => {
+                                panel.count = options.size()? as usize;
+                                if !(1..=99).contains(&panel.count) {
+                                    return Err("invalid SAVEIND".into());
+                                }
+                            }
+                            "SAVEDS" if panel.saved.is_none() => {
+                                panel.saved = Some(options.name()?)
+                            }
+                            "INDDS" if panel.indicators.is_none() => {
+                                panel.indicators = Some(options.name()?)
+                            }
+                            "SLN" if panel.line.is_none() => panel.line = Some(options.name()?),
+                            "INFDS" => {
+                                let ds = options.name()?;
+                                tokens
+                                    .0
+                                    .extend(["INFDS".into(), "(".into(), ds, ")".into()])
+                            }
+                            _ => return Err(format!("unsupported WORKSTN keyword {key}")),
+                        }
+                        options.need(")")?
+                    }
+                    if panel.line.is_some() && tokens.0.iter().any(|t| t == "SFILE") {
+                        return Err("SLN conflicts with SFILE".into());
+                    }
+                    if panel.device.is_some() || panel.saved.is_some() || panel.count != 0 {
+                        if panel.multiple == Some(false) {
+                            return Err("device state requires MAXDEV(*FILE)".into());
+                        }
+                        panel.multiple = Some(true)
+                    }
+                    if module.panels.insert(tokens.0[1].clone(), panel).is_some() {
+                        return Err("duplicate workstation".into());
+                    }
+                }
                 data.options(&mut tokens)?;
                 let mut area = None;
                 if tokens.peek() == "DCL-S"

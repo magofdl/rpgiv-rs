@@ -311,3 +311,5 @@ run language::alternate_weights special *ALTSEQ
 run language::numeric_options control FLTDIV FIXNBR
 run language::fixed_overflow control TRUNCNBR
 run language::exact_width special *EXACT
+run language::device_contexts file DEVID MAXDEV SAVEDS SAVEIND INDDS SLN
+run language::device_contexts special *FILE

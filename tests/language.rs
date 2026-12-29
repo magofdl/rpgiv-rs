@@ -1806,3 +1806,35 @@ fn exact_width() {
         }
     }
 }
+
+#[test]
+fn device_contexts() {
+    let f:Fixture=serde_json::from_value(serde_json::json!({"workstations":{"DSP":{"formats":{"CARD":{"keys":{"F03":"03"}}},"events":[{"device":"A","format":"CARD","key":"ENTER"},{"device":"B","format":"CARD","key":"ENTER"},{"device":"A","format":"CARD","key":"F03"}]}}})).unwrap();
+    let src = "**free
+ dcl-f dsp workstn maxdev(*file) devid(id) saveds(state) saveind(2) indds(buttons) sln(line);
+ dcl-ds state len(3); code char(3) pos(1); end-ds;
+ dcl-ds buttons len(99); quit ind pos(3); end-ds;
+ acq 'A' dsp; acq 'B' dsp; line=4; exfmt card; dsply %trim(id);
+ code='ONE'; *in02=*on; exfmt card; dsply %trim(id); if *in02 or code='ONE'; dsply 'leak'; endif;
+ code='TWO'; *in02=*off; exfmt card; dsply %trim(id); dsply code;
+ if *in02 and quit and not *in03; dsply 'ok'; endif;";
+    let r = parse(src).unwrap().run(&f);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["A", "B", "A", "ONE", "ok"]);
+    assert_eq!(
+        r.effects
+            .iter()
+            .filter(|e| matches!(e, rpgiv_rs::Effect::StartLine { line: 4, .. }))
+            .count(),
+        3
+    );
+    assert!(parse(&src.replace("*file", "*only")).is_err());
+    assert!(
+        parse(&src.replace("acq 'B' dsp;", ""))
+            .unwrap()
+            .run(&f)
+            .error
+            .unwrap()
+            .contains("not acquired")
+    );
+}

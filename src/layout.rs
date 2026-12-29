@@ -308,6 +308,13 @@ pub(super) fn decode(ty: &Kind, key: &str, b: &[u8]) -> Res<Value> {
         return Ok(Value::image(b.to_vec()));
     }
     let raw = match ty {
+        Kind::Ind => {
+            return match b {
+                b"0" => Ok(Value::Flag(false)),
+                b"1" => Ok(Value::Flag(true)),
+                _ => Err("invalid indicator image".into()),
+            };
+        }
         Kind::Wide(w) => return w.decode(b),
         Kind::Float(n) => return float_value(*n, b),
         Kind::BinaryDecimal(_, scale) => {

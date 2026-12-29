@@ -568,3 +568,10 @@ OPTIONS(*EXACT) checks character field and literal widths for CONST and
 VALUE. FLTDIV casts division operands and results to binary64. FIXNBR
 supports *ZONED on local decimal images. TRUNCNBR(*YES) keeps low decimal
 digits on fixed ADD, SUB, MULT, Z-ADD and DIV. EVAL still checks overflow.
+
+Workstation events may specify a `device` name for MAXDEV(*FILE). Use
+ACQ before sending input from a named device. EXFMT updates DEVID and
+switches SAVEIND and positional SAVEDS state. New devices start with
+the initial snapshot. INDDS maps response keys to a positional 99-byte
+structure. SLN emits a StartLine effect for an ordinary format. The
+fixture models logical events, without terminal rendering or scheduling.
