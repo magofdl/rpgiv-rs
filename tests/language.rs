@@ -2198,3 +2198,89 @@ fn alignment() {
         assert_eq!(printed(&r).len(), n)
     }
 }
+#[test]
+fn local_policy() {
+    let mut p = parse("**free\nctl-opt aut(*exclude) alwupd(*yes); dsply 'initial';").unwrap();
+    let mut f = Fixture::default();
+    f.context.insert("AUTHORITY".into(), "*PUBLIC".into());
+    assert!(p.run(&f).error.unwrap().contains("excluded"));
+    let src = "**free\nctl-opt aut(*use) alwupd(*no) text('Demo') copyright('First') copyright('Second') indent('..');\nif *on;\ndsply 'new';\nendif;";
+    p.update_local(parse(src).unwrap()).unwrap();
+    assert!(
+        p.update_local(parse("**free\ndsply 'bad';").unwrap())
+            .is_err()
+    );
+    f.observe = vec!["*MODULE.TEXT".into(), "*MODULE.COPYRIGHT".into()];
+    let r = p.run(&f);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["new"]);
+    assert_eq!(r.observed["*MODULE.TEXT"], "Demo");
+    assert_eq!(r.observed["*MODULE.COPYRIGHT"], "First\nSecond");
+    assert!(p.statement_listing().contains(&"..4".to_owned()));
+}
+#[test]
+fn allocation_and_binding() {
+    let f:Fixture=serde_json::from_value(serde_json::json!({"calls":{"A/GET":{"$RETURN":"8"},"B/GET":{"$RETURN":"5"}},"observe":["*HEAP.TERASPACE","*HEAP.SNGLVL"]})).unwrap();
+    for (dirs, model, val, n) in [
+        ("'A':'B'", "*teraspace", "8", "1"),
+        ("'B':'A'", "*snglvl", "5", "0"),
+    ] {
+        let src = format!(
+            "**free\nctl-opt bnddir({dirs}) alloc({model}); dcl-pr number int(10) extproc('GET'); end-pr; dcl-s p pointer; p=%alloc(2); dsply number(); dealloc(n) p;"
+        );
+        let p = parse(&src).unwrap();
+        let deps = p.dependencies(&f).unwrap();
+        assert!(deps.dependencies["calls"].contains(if val == "8" { "A/GET" } else { "B/GET" }));
+        let r = p.run(&f);
+        assert_eq!(r.error, None);
+        assert_eq!(r.output(), [val]);
+        assert_eq!(r.observed["*HEAP.TERASPACE"], n);
+        assert_ne!(r.observed["*HEAP.SNGLVL"], n);
+    }
+}
+#[test]
+fn instance_method() {
+    let src = "**free\ndcl-pr visit ind extproc(*java:'Shape':'inspect'); end-pr; dsply visit(); dcl-proc inspect export; dcl-pi *n ind; end-pi; dcl-s me object(*java:'Shape'); me=%this; return me<>*null and me=%this; end-proc;";
+    let p = parse(src).unwrap();
+    let mut f = Fixture::default();
+    assert!(p.run(&f).error.unwrap().contains("receiver"));
+    f.context.insert("JAVA:Shape:inspect".into(), "7".into());
+    assert!(p.dependencies(&f).unwrap().dependencies["context"].contains("JAVA:Shape:inspect"));
+    let r = p.run(&f);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["1"]);
+    assert!(
+        parse(&src.replace("object(*java:'Shape')", "object(*java:'Other')"))
+            .unwrap()
+            .run(&f)
+            .error
+            .is_some()
+    );
+    assert!(
+        parse("**free\ndsply %this;")
+            .unwrap()
+            .run(&f)
+            .error
+            .unwrap()
+            .contains("instance")
+    );
+}
+#[test]
+fn class_card() {
+    let src = [
+        print_card(&[
+            (6, "DREF"),
+            (24, "S"),
+            (40, "O"),
+            (44, "CLASS(*JAVA:'Shape')"),
+        ]),
+        "      /free".into(),
+        "       ref=*null; dsply ref=*null;".into(),
+        "      /end-free".into(),
+    ]
+    .join("\n");
+    let r = parse(&src).unwrap().run(&Fixture::default());
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["1"]);
+    assert!(parse(&src.replace("CLASS", "OTHER")).is_err());
+}

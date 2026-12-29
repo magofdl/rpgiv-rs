@@ -619,3 +619,23 @@ copy count in context key `ALIGN:filename` (uppercase file name, 1 to 100).
 DCLOPT(*NOCHGDSLEN) permits a declaration width from %SIZE of an earlier
 positional structure. These cases do not model a physical terminal, printer,
 all CCSIDs or all compiler layout rules.
+
+### Assembly and instance fixtures
+
+The local model searches a directly supplied procedure stub before the
+declared BNDDIR entries (fixture call key `directory/SYMBOL`). The heap
+records allocation counts under `*HEAP.SNGLVL` and `*HEAP.TERASPACE`.
+These are logical pools with the same safety bounds. No host address space
+is selected. Observe `*MODULE.TEXT` and `*MODULE.COPYRIGHT` for build metadata.
+`Program::statement_listing()` emits line numbers and nesting markers.
+`Program::update_local` checks ALWUPD before replacing an in-memory assembly.
+Set fixture context `AUTHORITY` to `*PUBLIC` to exercise AUT, with `CRTAUT`
+for library defaults or `AUTL:name` for a scripted grant. These checks are
+test scenarios and do not enforce operating system permissions.
+
+For an instance prototype such as `extproc(*java:'Shape':'inspect')`, supply
+the context entry `"JAVA:Shape:inspect": "7"` and a matching exported
+RPG procedure. The fixture substitutes for the Java caller. %THIS returns
+a typed opaque identity in that invocation. Fixed D type O with CLASS and
+free OBJECT support null, assignment and equality for matching classes.
+There is no JVM, JNI, inheritance, static method or constructor dispatch.

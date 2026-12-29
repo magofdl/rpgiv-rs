@@ -334,3 +334,8 @@ run language::converted_dates control CVTOPT VALIDATE
 run language::manual_panel file PASS
 run language::fixed_sizes control DCLOPT
 run language::alignment control FORMSALIGN
+run language::local_policy control AUT ALWUPD TEXT COPYRIGHT INDENT
+run language::allocation_and_binding control ALLOC BNDDIR
+run language::instance_method definition OBJECT
+run language::instance_method function %THIS
+run language::class_card definition CLASS

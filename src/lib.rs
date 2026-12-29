@@ -61,6 +61,7 @@ pub enum Value {
     Flag(bool),
     Heap(usize),
     Proc(String),
+    Object(String, String),
 }
 #[derive(Debug, Clone, PartialEq)]
 pub enum Kind {
@@ -79,6 +80,7 @@ pub enum Kind {
     Wide(Wide),
     Ind,
     Timestamp,
+    Object(String),
     HeapPointer,
     Pointer,
 }
@@ -306,6 +308,8 @@ impl Value {
             Self::Unit => String::new(),
             Self::Heap(id) => format!("heap:{id}"),
             Self::Proc(s) => s.clone(),
+            Self::Object(_, id) if id.is_empty() => "*NULL".into(),
+            Self::Object(class, id) => format!("object:{class}:{id}"),
             Self::Text(s) | Self::Wide(_, s) => s.clone(),
             Self::Flag(b) => u8::from(*b).to_string(),
             Self::Small(n) => n.render(false),
@@ -336,6 +340,7 @@ impl Kind {
             Self::VarChar(_) => Value::Text(String::new()),
             Self::Char(w) => Value::Text(" ".repeat(*w)),
             Self::Timestamp => Value::Text("0001-01-01-00.00.00.000000".into()),
+            Self::Object(class) => Value::Object(class.clone(), String::new()),
             Self::HeapPointer => Value::Heap(0),
             Self::Pointer => Value::Proc(String::new()),
             Self::Ind => Value::Flag(false),
@@ -416,6 +421,10 @@ impl Kind {
                 Ok(Value::Text(format!("{t:w$}")))
             }
             (Self::Timestamp, Value::Text(s)) => calendar::shift(&s, "%DAYS", 0, true),
+            (Self::Object(class), Value::Object(c, id)) if *class == c => Ok(Value::Object(c, id)),
+            (Self::Object(class), Value::Proc(s)) if s.is_empty() => {
+                Ok(Value::Object(class.clone(), s))
+            }
             (Self::HeapPointer, Value::Heap(id)) => Ok(Value::Heap(id)),
             (Self::HeapPointer, Value::Proc(p)) if p.is_empty() => Ok(Value::Heap(0)),
             (Self::Pointer, Value::Proc(p)) => Ok(Value::Proc(p)),
@@ -447,6 +456,12 @@ fn binary(op: &str, l: Value, r: Value) -> Res<Value> {
                 a.trim_end_matches(' ').cmp(b.trim_end_matches(' '))
             }
             (Text(a), Text(b)) => a.trim_end_matches(' ').cmp(b.trim_end_matches(' ')),
+            (Object(c, a), Object(d, b)) if c == d && matches!(op, "=" | "<>") => a.cmp(b),
+            (Object(_, a), Proc(b)) | (Proc(b), Object(_, a))
+                if b.is_empty() && matches!(op, "=" | "<>") =>
+            {
+                a.cmp(b)
+            }
             (Heap(a), Heap(b)) if matches!(op, "=" | "<>") => a.cmp(b),
             (Heap(a), Proc(b)) if b.is_empty() && matches!(op, "=" | "<>") => a.cmp(&0),
             (Proc(a), Heap(b)) if a.is_empty() && matches!(op, "=" | "<>") => 0.cmp(b),
@@ -553,6 +568,7 @@ pub struct Parameter {
 type Prototypes = Map<String, (Kind, String, Vec<Parameter>)>;
 #[derive(Default)]
 struct Frame {
+    receiver: Option<Value>,
     null_refs: std::collections::BTreeSet<String>,
     nulls: Map<String, records::NullIndicator>,
     defaults: Map<String, Value>,
@@ -1900,7 +1916,7 @@ impl Program {
             report: Report::default(),
             bytes: 0,
         };
-        if let Err(e) = m.global_fields() {
+        if let Err(e) = self.public_access(fixture).and_then(|_| m.global_fields()) {
             m.report.error = Some(e);
             return m.report;
         }
@@ -1937,7 +1953,19 @@ impl Program {
                 .err();
         }
         for key in &fixture.observe {
-            let metric = match key.to_ascii_uppercase().as_str() {
+            let upper = key.to_ascii_uppercase();
+            if matches!(upper.as_str(), "*MODULE.COPYRIGHT" | "*MODULE.TEXT") {
+                let value = self.modules[0]
+                    .attributes
+                    .get(&upper[8..])
+                    .map(|v| v.join("\n"))
+                    .unwrap_or_default();
+                m.report.observed.insert(key.clone(), value);
+                continue;
+            }
+            let metric = match upper.as_str() {
+                "*HEAP.TERASPACE" => Some(m.heap.teraspace),
+                "*HEAP.SNGLVL" => Some(m.heap.single),
                 "*PROFILE.STEPS" => Some(m.profile.steps),
                 "*PROFILE.PROCEDURES" => Some(m.profile.procedures),
                 "*PROFILE.EXTERNAL" => Some(m.profile.external),

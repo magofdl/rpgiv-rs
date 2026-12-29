@@ -117,6 +117,16 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
         {
             let (name, len, d) = (col(7, 21), col(33, 39), col(41, 42));
             let kind = match col(40, 40).to_ascii_uppercase().as_str() {
+                "O" if len.is_empty() && d.is_empty() && !*in_ds => {
+                    let spec = col(44, 80);
+                    if !spec.to_ascii_uppercase().starts_with("CLASS(")
+                        || !spec.ends_with(')')
+                        || spec.contains(';')
+                    {
+                        return Err("expected CLASS".into());
+                    }
+                    return Ok(format!("dcl-s {name} object{};", &spec[5..]));
+                }
                 "U" if matches!(len, "3" | "5" | "10" | "20") && matches!(d, "" | "0") => {
                     format!("uns({len})")
                 }

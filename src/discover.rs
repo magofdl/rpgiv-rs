@@ -495,13 +495,19 @@ impl Program {
             if !out.references.contains(alias) {
                 continue;
             }
+            if target.starts_with("JAVA:") {
+                out.require("context", target, f.context.contains_key(target));
+                continue;
+            }
+            let bound;
             let k = if let Some(k) = target.strip_prefix("PGM:") {
                 k
             } else if let Some(k) = target.strip_prefix("SYM:") {
                 if p.routines.contains_key(k) {
                     continue;
                 }
-                k
+                bound = p.modules[0].bound_call(k, f);
+                bound.as_deref().unwrap_or(k)
             } else {
                 out.unresolved
                     .insert(format!("procedure pointer {alias} via {target}"));

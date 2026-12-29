@@ -155,6 +155,7 @@ impl Machine<'_> {
     pub(super) fn convert_as(t: &Kind, k: &str, raw: &str) -> Res<Value> {
         let v = match t {
             Kind::Timestamp => Value::Text(raw.to_owned()),
+            Kind::Object(_) => return Err("cannot load object handle".into()),
             Kind::HeapPointer | Kind::Pointer => return Err("cannot load pointer".into()),
             Kind::Wide(w) => Value::Wide(w.encoding, raw.to_owned()),
             Kind::Char(_) | Kind::VarChar(_) => Value::Text(raw.to_owned()),

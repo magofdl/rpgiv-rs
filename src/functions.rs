@@ -222,6 +222,13 @@ impl Machine<'_> {
         Ok(Value::Proc(symbol.into()))
     }
     pub(super) fn apply(&mut self, k: &str, args: &[Expr]) -> Res<Value> {
+        if k == "%THIS" {
+            return self
+                .frames
+                .last()
+                .and_then(|frame| frame.receiver.clone())
+                .ok_or_else(|| "%THIS requires an instance method".into());
+        }
         let resolved = self.overload_target(k, args)?;
         let k = resolved.as_deref().unwrap_or(k);
         if k.starts_with('%') {
@@ -247,7 +254,25 @@ impl Machine<'_> {
             self.by_ref(&name, args, Some(&params), &Kind::Void)?;
             return Ok(Value::Unit);
         }
+        let mut receiver = None;
         let name = if let Some((_, ptr, _)) = prototype
+            && let Some(java) = ptr.strip_prefix("JAVA:")
+        {
+            let (class, method) = java.split_once(':').ok_or("invalid method")?;
+            let symbol = method.to_ascii_uppercase();
+            if !self.program.exports.contains(&symbol) {
+                return Err("Java callback requires EXPORT".into());
+            }
+            let id = self
+                .fixture
+                .context
+                .get(ptr)
+                .filter(|s| !s.is_empty() && s.len() <= 128)
+                .ok_or("missing Java receiver")?;
+            self.permit("CALL", ptr)?;
+            receiver = Some(Value::Object(class.into(), id.clone()));
+            symbol
+        } else if let Some((_, ptr, _)) = prototype
             && let Some(symbol) = ptr.strip_prefix("SYM:")
         {
             symbol.to_owned()
@@ -263,10 +288,11 @@ impl Machine<'_> {
         let Some(&(start, true)) = p.routines.get(&name) else {
             if let Some((ret, target, params)) = prototype
                 && target.starts_with("SYM:")
-                && self.fixture.calls.contains_key(&name)
+                && let Some(target) = self.current_module().bound_call(&name, self.fixture)
             {
+                self.permit("CALL", &name)?;
                 let (ret, params) = (ret.clone(), params.clone());
-                return self.by_ref(&name, args, Some(&params), &ret);
+                return self.by_ref(&target, args, Some(&params), &ret);
             }
             return Err(format!("unknown function {name}"));
         };
@@ -333,6 +359,7 @@ impl Machine<'_> {
         }
         let depth = self.frames.len();
         let mut frame = Frame {
+            receiver,
             procedure: name.clone(),
             passed: args.len(),
             unit: p.owners.get(&name).copied().unwrap_or(0),

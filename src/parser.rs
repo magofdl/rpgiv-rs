@@ -150,6 +150,19 @@ impl Tokens {
         }
         Ok(Parameter { name, kind, mode })
     }
+    fn java_literal(&mut self) -> Res<String> {
+        let raw = self.get()?;
+        let s = raw
+            .strip_prefix(char::from(39))
+            .filter(|v| {
+                !v.is_empty()
+                    && v.len() <= 255
+                    && v.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"._$".contains(&c))
+            })
+            .ok_or("expected Java name literal")?;
+        Ok(s.into())
+    }
     fn kind(&mut self) -> Res<Kind> {
         let t = self.get()?;
         if t == "LIKEDS" {
@@ -184,6 +197,14 @@ impl Tokens {
                 encoding,
                 varying: t.starts_with("VAR"),
             }));
+        }
+        if t == "OBJECT" {
+            self.need("(")?;
+            self.need("*JAVA")?;
+            self.need(":")?;
+            let class = self.java_literal()?;
+            self.need(")")?;
+            return Ok(Kind::Object(class));
         }
         if t == "UNS" {
             self.need("(")?;
@@ -442,6 +463,10 @@ impl Tokens {
             "*BLANKS" | "*BLANK" => {
                 self.get()?;
                 Lit(Value::Text(String::new()))
+            }
+            "%THIS" => {
+                self.get()?;
+                Apply("%THIS".into(), vec![])
             }
             "*NULL" => {
                 self.get()?;
@@ -3104,7 +3129,13 @@ impl Declarations {
                 }
                 t.need("EXTPROC")?;
                 t.need("(")?;
-                let ptr = if t.peek().starts_with(char::from(39)) {
+                let ptr = if t.eat("*JAVA") {
+                    t.need(":")?;
+                    let class = t.java_literal()?;
+                    t.need(":")?;
+                    let method = t.java_literal()?;
+                    format!("JAVA:{class}:{method}")
+                } else if t.peek().starts_with(char::from(39)) {
                     format!("SYM:{}", t.literal_name()?)
                 } else {
                     t.name()?

@@ -431,3 +431,80 @@ impl Machine<'_> {
         Ok(())
     }
 }
+
+impl Program {
+    /// Replace an assembled local program, respecting the original update policy.
+    pub fn update_local(&mut self, replacement: Self) -> Result<(), String> {
+        if self
+            .modules
+            .iter()
+            .any(|m| m.first("ALWUPD") == Some("*NO"))
+        {
+            return Err("local update disabled by ALWUPD".into());
+        }
+        *self = replacement;
+        Ok(())
+    }
+    pub(super) fn public_access(&self, f: &Fixture) -> Res<()> {
+        if f.context.get("AUTHORITY").is_none_or(|v| v != "*PUBLIC") {
+            return Ok(());
+        }
+        let authority = match self.modules[0].first("AUT") {
+            None | Some("*LIBRCRTAUT") => f
+                .context
+                .get("CRTAUT")
+                .map(String::as_str)
+                .ok_or("missing CRTAUT")?,
+            Some(v) => v,
+        };
+        match authority {
+            "*USE" | "*CHANGE" | "*ALL" => Ok(()),
+            "*EXCLUDE" => Err("public execution excluded".into()),
+            list if f
+                .context
+                .get(&format!("AUTL:{list}"))
+                .is_some_and(|v| matches!(v.as_str(), "*USE" | "*CHANGE" | "*ALL")) =>
+            {
+                Ok(())
+            }
+            _ => Err("public execution requires authorization list grant".into()),
+        }
+    }
+    /// Statement line numbers with nesting markers for a compact local listing.
+    pub fn statement_listing(&self) -> Vec<String> {
+        use Op::*;
+        let marker = self.modules[0]
+            .first("INDENT")
+            .filter(|v| *v != "*NONE")
+            .unwrap_or("");
+        let mut level = 0usize;
+        self.body
+            .iter()
+            .map(|s| {
+                if matches!(s.op, EndIf | Else(_) | EndDo(_) | EndFor(_) | End(_)) {
+                    level = level.saturating_sub(1)
+                }
+                let line = format!("{}{}", marker.repeat(level.min(128)), s.line);
+                if matches!(
+                    s.op,
+                    Begin(..) | If(..) | Else(_) | While(..) | Until(..) | For(..) | ForEach(..)
+                ) {
+                    level += 1
+                }
+                line
+            })
+            .collect()
+    }
+}
+impl ModuleInfo {
+    pub(super) fn bound_call(&self, name: &str, fixture: &Fixture) -> Option<String> {
+        if fixture.calls.contains_key(name) {
+            return Some(name.to_owned());
+        }
+        self.attributes
+            .get("BNDDIR")?
+            .iter()
+            .map(|dir| format!("{dir}/{name}"))
+            .find(|key| fixture.calls.contains_key(key))
+    }
+}

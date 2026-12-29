@@ -3,6 +3,8 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Heap {
     next: usize,
+    pub(super) teraspace: usize,
+    pub(super) single: usize,
     blocks: Map<usize, Vec<Option<u8>>>,
 }
 impl Machine<'_> {
@@ -78,6 +80,20 @@ impl Machine<'_> {
             return Err("allocation limit".into());
         }
         self.charge(size * 2 + 64)?;
+        let model = match self.current_module().allocation_model() {
+            "*INHERIT" => self
+                .fixture
+                .context
+                .get("STGMDL")
+                .map(String::as_str)
+                .unwrap_or("*SNGLVL"),
+            v => v,
+        };
+        match model {
+            "*TERASPACE" => self.heap.teraspace += 1,
+            "*SNGLVL" => self.heap.single += 1,
+            _ => return Err("unsupported inherited allocation model".into()),
+        }
         let mut block = if let Some(id) = old {
             self.heap.blocks.remove(&id).ok_or("released pointer")?
         } else {
