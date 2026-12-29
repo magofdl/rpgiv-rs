@@ -95,7 +95,7 @@ pub fn execute(args: &[String]) -> Result<u8, String> {
     )?;
     write(dir, "coverage.json", &generated.coverage)?;
     let summary = json!({
-        "executed":success, "attempts":generated.attempts,
+        "approved":false,"scope":"synthetic_only","executed":success, "attempts":generated.attempts,
         "error":generated.spy.error, "line":generated.spy.line,
         "effects":generated.spy.effects.len(), "output":dir,
         "assumptions":generated.assumptions, "modules":modules,

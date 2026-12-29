@@ -149,7 +149,13 @@ Keep plans, reports, and saved failures local when inputs are private. They can 
 - `expect` checks exact JSON values at report paths, including spaces. A single `from` key references a generated input. Put final fields in the fixture's `observe` list. Use a separate plan with an explicit `"/error"` string to test an expected failure. Otherwise any runtime error fails verification, including identical errors on both sides.
 - `forbid` rejects any listed effect type. A workstation WRITE is also a write. With two sources the CLI also compares ordered effects, observed values, and errors. With one source and no assertions it checks only for successful execution.
 - The default seed is 1. The default case count is 100 with generators and 1 without them. Override these with `--seed` and `--cases` (1 to 100,000). Cases can repeat. Use dedicated fixed plans for boundaries you must exercise. A seed reproduces the sequence with the same plan, sources and tool version.
-- Exit codes are 0 for success, 1 for a counterexample, insufficient coverage or missing dependencies, and 2 for a setup or file error. CI should require exit 0.
+- Exit codes are 0 for success, 1 for a counterexample, insufficient coverage or missing dependencies, and 2 for a setup or file error. Require exit 0 for the scenario job. A passing scenario cannot approve a migration.
+
+## Require catalog evidence for migration approval
+
+**Unreleased.** Build from this branch to use `rpgiv approve SNAPSHOT REFERENCE.json`. A stale file description can hide a type error even when every local test passes. The [catalog approval guide](docs/catalog-approval.md) shows how to pin an independent IBM i extraction in CI, check every unit and copy, and try the [synthetic example](examples/approval).
+
+Only `approve` can report local catalog approval. Require its exit code 0 and `approved: true` for the same inputs you test. Treat `check`, `diff`, generated fixtures and `verify` as separate evidence. Keep native compilation and behavior validation as separate requirements.
 
 ## Check complete units before compiling on IBM i
 

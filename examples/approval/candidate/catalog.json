@@ -1,0 +1,36 @@
+{
+  "environment": "LAB",
+  "job": "123456/TEST/EXTRACT",
+  "extracted_at": 1735689600,
+  "evidence": "DSPFFD+DSPFD(*RCDFMT)",
+  "libraries": [
+    "LAB",
+    "BACKUP"
+  ],
+  "overrides": [],
+  "ccsid": 37,
+  "naming": "SYS",
+  "preprocessor": "LVL2",
+  "defined": [],
+  "objects": [
+    {
+      "qualified": "LAB/PARTS",
+      "format": "ITEM",
+      "level": "A123456789ABC",
+      "fields": [
+        {
+          "name": "QTY",
+          "kind": "P",
+          "bytes": 4,
+          "digits": 7,
+          "scale": 2,
+          "position": 1,
+          "ccsid": 65535
+        }
+      ],
+      "keys": [
+        "QTY"
+      ]
+    }
+  ]
+}

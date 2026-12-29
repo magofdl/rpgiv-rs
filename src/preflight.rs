@@ -692,7 +692,7 @@ pub fn execute(args: &[String]) -> Result<u8, String> {
         }
     }
     let mut report = json!({
-        "schema": 1,
+        "approved":false,"scope":"exploratory", "schema": 1,
         "tool": format!("rpgiv {}", env!("CARGO_PKG_VERSION")),
         "static_check": {
             "status": status,
@@ -728,6 +728,7 @@ pub fn execute(args: &[String]) -> Result<u8, String> {
     if a.json {
         println!("{report}");
     } else {
+        eprintln!("Exploratory check only. Use rpgiv approve for the local migration gate.");
         summary(&units, &report);
     }
     outcome?;

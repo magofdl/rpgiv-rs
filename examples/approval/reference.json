@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "approved_by": "synthetic reviewer",
+  "expires_at": 2051222400,
+  "catalog_sha256": "fd6ea7201d0b2d9388186d1c505eb5b4b9cfd8381a94d67581a7849ffdf00445",
+  "catalog": {
+    "environment": "LAB",
+    "job": "123456/TEST/EXTRACT",
+    "extracted_at": 1735689600,
+    "evidence": "DSPFFD+DSPFD(*RCDFMT)",
+    "libraries": [
+      "LAB",
+      "BACKUP"
+    ],
+    "overrides": [],
+    "ccsid": 37,
+    "naming": "SYS",
+    "preprocessor": "LVL2",
+    "defined": [],
+    "objects": [
+      {
+        "qualified": "LAB/PARTS",
+        "format": "ITEM",
+        "level": "A123456789ABC",
+        "fields": [
+          {
+            "name": "QTY",
+            "kind": "P",
+            "bytes": 4,
+            "digits": 7,
+            "scale": 2,
+            "position": 1,
+            "ccsid": 65535
+          }
+        ],
+        "keys": [
+          "QTY"
+        ]
+      }
+    ]
+  },
+  "units": [
+    {
+      "file": "main.rpgle",
+      "sha256": "de8ab858ad27dd6939cdb41435149fb06d4c51c4d09992b79be8258050aa689d",
+      "objects": [
+        {
+          "request": "PARTS",
+          "provider": "LAB/PARTS"
+        }
+      ]
+    }
+  ],
+  "copies": [
+    {
+      "file": "fields.rpgleinc",
+      "operand": "fields",
+      "sha256": "45ff946184a54bd63a59b5e59ddca73961cf2f6f75a43bd5a116002ae3b1ba89",
+      "from": "main.rpgle"
+    }
+  ]
+}

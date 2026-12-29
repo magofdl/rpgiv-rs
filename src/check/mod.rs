@@ -2,6 +2,7 @@
 //!
 //! The interpreter's parser stops at the first unsupported statement. This module reads whole
 //! units with a tolerant scanner instead, so one missing copy does not hide later errors.
+pub mod approval;
 mod binding;
 pub(crate) mod pointers;
 pub use binding::{BindInventory, BindReport, Provider, Resolution, Symbols, assess_binding};

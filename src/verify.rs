@@ -310,6 +310,8 @@ fn finish(mut result: Value, coverage: Option<Counters<'_>>, minimum: u8) -> u8 
         }
         result["coverage"] = json!({"left":left,"right":right,"minimum":minimum});
     }
+    result["approved"] = json!(false);
+    result["scope"] = json!("scenario_only");
     println!("{result}");
     u8::from(result["passed"] != true)
 }
