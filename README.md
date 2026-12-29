@@ -1,5 +1,7 @@
 # rpgiv-rs
 
+[Measure RPG compatibility evidence](compatibility/README.md) across 653 inventory entries with the Rust test suite.
+
 **Test RPG III and RPG IV business logic locally before you change it.** This Rust library and CLI support a subset of RPG III (RPG/400) and fixed-form, free-form, and mixed RPG IV. You can repeat a test without connecting to an IBM i server or changing live records.
 
 [Install the CLI on Windows, Linux or macOS](#install-the-cli) · [Download a release](https://github.com/magofdl/rpgiv-rs/releases/latest)
