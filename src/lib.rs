@@ -46,6 +46,7 @@ mod heap;
 mod layout;
 mod parser;
 mod position;
+mod rawfile;
 mod records;
 pub use parser::parse;
 type Res<T> = Result<T, String>;
@@ -1439,7 +1440,8 @@ impl Machine<'_> {
                     return Err("CPF9898 escape message".into());
                 }
             }
-            ArrayDevice(_) | Printer(_) | PrintCard(_) => (),
+            Printer(device) => self.first_page(&device.name)?,
+            ArrayDevice(_) | PrintCard(_) => (),
             Except(group) => self.print_group(group)?,
             Dump(enabled) => {
                 if *enabled {
@@ -1637,6 +1639,7 @@ impl Machine<'_> {
             FileState(k, open) => self.change_file_state(k, *open)?,
             File(spec) => self.open_file(spec, false)?,
             QualifiedFile(spec) => self.open_file(spec, true)?,
+            Receive(a, k) if p.modules[0].rawfiles.contains_key(&a.file) => self.read_raw(a, k)?,
             Receive(a, k) => self.access_into(a, Some(k))?,
             LikeRecord(name, _, template) => {
                 if !template {
@@ -1695,6 +1698,9 @@ impl Machine<'_> {
                 self.access(&files::Access::read(k))?
             }
             Read(k) if self.fixture.workstations.contains_key(k) => self.read_panel(k)?,
+            Read(k) if p.modules[0].rawfiles.contains_key(k) => {
+                return Err("device requires receiver".into());
+            }
             Read(k) => self.read(k)?,
             Write(k) => self.write(k)?,
             Invoke(k, true, args)
@@ -1909,6 +1915,10 @@ impl Program {
                 Err(e) => {
                     if let Some(to) = m.catch(pc, &e) {
                         m.report.line = None;
+                        pc = to;
+                        continue;
+                    }
+                    if let Some(to) = m.file_exception(pc, &e) {
                         pc = to;
                         continue;
                     }

@@ -10,6 +10,8 @@ pub struct ModuleInfo {
     pub(crate) noopt: BTreeSet<String>,
     pub(crate) psds: Option<String>,
     pub(crate) calls: overload::Calls,
+    pub(crate) rawfiles: Map<String, rawfile::Device>,
+    pub(crate) lists: Map<String, Vec<String>>,
     pub(crate) panels: Map<String, screen::Panel>,
     pub(crate) arrays: array_io::Arrays,
     pub(crate) attributes: Map<String, Vec<String>>,
@@ -71,6 +73,33 @@ impl ModuleInfo {
         }
         if self.first("THREAD") == Some("*SERIALIZE") {
             self.gate = Some(Mutex::new(()))
+        }
+        if self
+            .attributes
+            .get("CVTOPT")
+            .is_some_and(|v| v.len() != 1 || !matches!(v[0].as_str(), "*DATETIME" | "*NODATETIME"))
+            || self.attributes.get("OPENOPT").is_some_and(|v| {
+                v.len() != 1 || !matches!(v[0].as_str(), "*CVTDATA" | "*NOCVTDATA")
+            })
+        {
+            return Err("unsupported file conversion mode".into());
+        }
+        if self.first("CCSIDCVT") == Some("*LIST") {
+            for (name, dev) in &self.rawfiles {
+                if dev.cvt != Some(false) {
+                    self.warnings
+                        .push(format!("{name}: possible CCSID37 to local conversion"))
+                }
+            }
+        }
+        for name in self.lists.keys() {
+            if !self
+                .rawfiles
+                .values()
+                .any(|f| f.list.as_ref() == Some(name))
+            {
+                return Err("unbound SPECIAL PLIST".into());
+            }
         }
         self.calls.validate(p)?;
         let mut visible = p.exports.clone();

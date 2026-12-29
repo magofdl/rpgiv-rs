@@ -1407,6 +1407,7 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
     let mut detail = false;
     let mut cycle_pi = false;
     let mut cycle_seen = false;
+    let mut file_list = None::<String>;
     let mut reading_entry = false;
     let mut active = None::<String>;
     let mut in_ds = false;
@@ -1697,6 +1698,24 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                 {
                     return Err("expected field after declaration keyword".into());
                 }
+                if module.first("DCLOPT") == Some("*NOCHGDSLEN")
+                    && matches!(tokens.peek(), "DCL-S" | "DCL-F")
+                    && tokens.0.get(4).is_some_and(|v| v == "%SIZE")
+                    && tokens.0.get(5).is_some_and(|v| v == "(")
+                    && tokens.0.get(7).is_some_and(|v| v == ")")
+                {
+                    let name = &tokens.0[6];
+                    let width = body
+                        .iter()
+                        .rev()
+                        .find_map(|s| match &s.op {
+                            Op::Positioned(k, w, _) if k == name => Some(*w),
+                            _ => None,
+                        })
+                        .ok_or("expected prior positional DS")?;
+                    tokens.0.drain(4..8);
+                    tokens.0.insert(4, width.to_string());
+                }
                 if tokens.peek() == "DCL-DS" && tokens.0.get(2).is_some_and(|s| s == "EXT") {
                     tokens.0.remove(2);
                     if !tokens.0.iter().any(|s| s == "EXTNAME") {
@@ -1834,6 +1853,28 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                         return Err("empty entry PLIST".into());
                     }
                     reading_entry = false;
+                }
+                if fixed_op != "PARM" {
+                    file_list = None
+                }
+                if fixed_op == "PLIST" && tokens.eat("DEVICEPLIST") {
+                    let name = tokens.name()?;
+                    if !tokens.0.is_empty() || module.lists.insert(name.clone(), vec![]).is_some() {
+                        return Err("invalid device PLIST".into());
+                    }
+                    file_list = Some(name);
+                    continue;
+                }
+                if let Some(name) = &file_list
+                    && tokens.eat("PARM")
+                {
+                    let list = module.lists.get_mut(name).unwrap();
+                    let field = tokens.name()?;
+                    if !tokens.0.is_empty() || list.len() >= 32 {
+                        return Err("invalid SPECIAL PARM".into());
+                    }
+                    list.push(field);
+                    continue;
                 }
                 if fixed_op == "PLIST" && tokens.eat("PLIST") {
                     tokens.need("ENTRY")?;
@@ -2113,10 +2154,22 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                 {
                     let mut options = Tokens(tokens.0.split_off(3));
                     let mut panel = screen::Panel::default();
+                    if options.eat("(") {
+                        let n = options.size()? as usize;
+                        if !(1..=32766).contains(&n) {
+                            return Err("invalid panel width".into());
+                        }
+                        panel.width = Some(n);
+                        options.need(")")?
+                    }
                     while !options.0.is_empty() {
                         let key = options.get()?;
                         options.need("(")?;
                         match key.as_str() {
+                            "PASS" if !panel.manual && panel.width.is_some() => {
+                                options.need("*NOIND")?;
+                                panel.manual = true
+                            }
                             "SFILE" => {
                                 let fmt = options.name()?;
                                 options.need(":")?;
@@ -2173,9 +2226,109 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                         }
                         panel.multiple = Some(true)
                     }
+                    if panel.width.is_some()
+                        && (!panel.manual
+                            || panel.indicators.is_some()
+                            || tokens.0.iter().any(|s| s == "SFILE"))
+                    {
+                        return Err("program described display requires PASS(*NOIND) without INDDS or SFILE".into());
+                    }
                     if module.panels.insert(tokens.0[1].clone(), panel).is_some() {
                         return Err("duplicate workstation".into());
                     }
+                }
+                if tokens.peek() == "DCL-F"
+                    && (tokens.0.get(2).is_some_and(|s| s == "SPECIAL")
+                        || tokens.0.get(2).is_some_and(|s| s == "DISK")
+                            && tokens.0.get(3).is_some_and(|s| s == "(")
+                            && tokens.0.iter().any(|s| {
+                                matches!(
+                                    s.as_str(),
+                                    "KEYLOC"
+                                        | "DATFMT"
+                                        | "TIMFMT"
+                                        | "DATA"
+                                        | "CHARCOUNT"
+                                        | "HANDLER"
+                                )
+                            }))
+                {
+                    tokens.need("DCL-F")?;
+                    let name = tokens.name()?;
+                    let special = tokens.get()? == "SPECIAL";
+                    tokens.need("(")?;
+                    let width = tokens.size()? as usize;
+                    tokens.need(")")?;
+                    if !(1..=32766).contains(&width) {
+                        return Err("invalid device width".into());
+                    }
+                    let mut dev = rawfile::Device {
+                        width,
+                        ..Default::default()
+                    };
+                    let mut seen = std::collections::BTreeSet::new();
+                    while !tokens.0.is_empty() {
+                        let key = tokens.get()?;
+                        if !seen.insert(key.clone()) {
+                            return Err("duplicate device option".into());
+                        }
+                        tokens.need("(")?;
+                        match key.as_str() {
+                            "PGMNAME" if special => dev.program = Some(tokens.literal_name()?),
+                            "PLIST" if special => dev.list = Some(tokens.name()?),
+                            "HANDLER" if !special => dev.program = Some(tokens.literal_name()?),
+                            "USAGE" => tokens.need("*INPUT")?,
+                            "KEYLOC" if !special => dev.start = Some(tokens.size()? as usize),
+                            "KEYED" if !special => {
+                                tokens.need("*CHAR")?;
+                                tokens.need(":")?;
+                                dev.key = tokens.size()? as usize
+                            }
+                            "DATFMT" => dev.date = Some(tokens.get()?),
+                            "TIMFMT" => dev.time = Some(tokens.get()?),
+                            "DATA" if !special => {
+                                dev.cvt = Some(if tokens.eat("*CVT") {
+                                    true
+                                } else {
+                                    tokens.need("*NOCVT")?;
+                                    false
+                                })
+                            }
+                            "CHARCOUNT" => {
+                                dev.natural = if tokens.eat("*NATURAL") {
+                                    true
+                                } else {
+                                    tokens.need("*STDCHARSIZE")?;
+                                    false
+                                }
+                            }
+                            _ => return Err(format!("unsupported device option {key}")),
+                        }
+                        tokens.need(")")?
+                    }
+                    if special && dev.program.is_none()
+                        || seen.contains("KEYED") && !(1..=width).contains(&dev.key)
+                        || dev.natural && module.first("CHARCOUNTTYPES") != Some("*UTF16")
+                        || dev
+                            .start
+                            .is_some_and(|a| a == 0 || dev.key == 0 || a - 1 + dev.key > width)
+                        || dev
+                            .date
+                            .as_deref()
+                            .is_some_and(|d| !matches!(d, "*ISO" | "*USA" | "*EUR"))
+                        || dev
+                            .time
+                            .as_deref()
+                            .is_some_and(|t| !matches!(t, "*ISO" | "*HMS" | "*JIS"))
+                        || module.rawfiles.insert(name.clone(), dev).is_some()
+                    {
+                        return Err("invalid device options".into());
+                    }
+                    body.push(Statement {
+                        line,
+                        op: Op::Legacy("RAWFILE".into(), vec![Expr::Var(name)]),
+                    });
+                    continue;
                 }
                 data.options(&mut tokens)?;
                 let mut area = None;
@@ -2524,6 +2677,11 @@ pub(super) fn link(
                     .is_some_and(|&j| matches!(body[j].op, Begin(_, true, _))) =>
             {
                 return Err(bad());
+            }
+            QualifiedFile(spec) if spec.static_file => {
+                if stack.len() != 1 || !matches!(body[stack[0]].op, Begin(_, true, _)) {
+                    return Err("STATIC file requires procedure".into());
+                }
             }
             Printer(..) | PrintCard(..) | Positioned(..) | Workstation(..) | File(..)
             | QualifiedFile(..)
@@ -3090,7 +3248,8 @@ impl Tokens {
                         return Err(format!("duplicate {key}"));
                     }
                 }
-                key @ ("INTPREC" | "DECPREC" | "DATEDIT" | "DATEYY" | "ALTSEQ" | "SRTSEQ"
+                key @ ("FORMSALIGN" | "OPENOPT" | "CCSIDCVT" | "CVTOPT" | "VALIDATE" | "DCLOPT"
+                | "INTPREC" | "DECPREC" | "DATEDIT" | "DATEYY" | "ALTSEQ" | "SRTSEQ"
                 | "LANGID" | "ALWUPD" | "FLTDIV" | "FIXNBR" | "TRUNCNBR" | "CHARCOUNT"
                 | "CHARCOUNTTYPES" | "FTRANS" | "GENLVL" | "PGMINFO" | "REQPREXP"
                 | "THREAD" | "DFTNAME" | "OPTIMIZE" | "PRFDTA" | "STGMDL" | "ALLOC"
@@ -3394,12 +3553,34 @@ impl Tokens {
         let mut formats = None;
         let mut alias = false;
         let mut block = None;
+        let mut static_file = false;
+        let mut external = None;
+        let mut on_error = None;
+        let mut handler = None;
         let mut keyed = false;
         let mut usage = false;
         let mut update = false;
         let mut add = false;
         while !self.0.is_empty() {
-            if !alias && self.eat("ALIAS") {
+            if !static_file && self.eat("STATIC") {
+                static_file = true
+            } else if external.is_none() && self.eat("EXTIND") {
+                self.need("(")?;
+                let key = self.get()?;
+                if !matches!(key.as_bytes(), [b'*', b'I', b'N', b'U', b'1'..=b'8']) {
+                    return Err("invalid external indicator".into());
+                }
+                external = Some(key);
+                self.need(")")?
+            } else if on_error.is_none() && self.eat("INFSR") {
+                self.need("(")?;
+                on_error = Some(self.name()?);
+                self.need(")")?
+            } else if handler.is_none() && self.eat("HANDLER") {
+                self.need("(")?;
+                handler = Some(self.literal_name()?);
+                self.need(")")?
+            } else if !alias && self.eat("ALIAS") {
                 alias = true
             } else if block.is_none() && self.eat("BLOCK") {
                 self.need("(")?;
@@ -3472,7 +3653,16 @@ impl Tokens {
         {
             return Err("unsupported record blocking or RECNO combination".into());
         }
+        if (static_file && (!qualified || alias || on_error.is_some() || feedback.is_some()))
+            || (handler.is_some() || external.is_some()) && (update || add)
+        {
+            return Err("unsupported local file or adapter options".into());
+        }
         let spec = FileSpec {
+            static_file,
+            external,
+            on_error,
+            handler,
             recno,
             member,
             alias,

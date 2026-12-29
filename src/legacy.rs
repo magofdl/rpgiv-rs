@@ -34,6 +34,7 @@ pub(super) fn validate(op: &str, args: &[Expr]) -> Res<()> {
                 "LAYOUT" | "FORMAT" | "SAVE" | "MVR" | "STATUS",
                 [Expr::Var(_)]
             )
+            | ("RAF", [Expr::Var(_), Expr::Var(_)])
             | ("FORCE" | "DEACT", [Expr::Var(_)])
             | ("NEXT", [Expr::Var(_), _])
             | ("CYCLE", [Expr::Var(_)] | [Expr::Var(_), Expr::Var(_)])
@@ -115,6 +116,8 @@ impl Machine<'_> {
     pub(super) fn legacy(&mut self, op: &str, args: &[Expr]) -> Res<()> {
         let k = field(&args[0])?;
         match op {
+            "RAWFILE" => self.bind_raw(k),
+            "RAF" => self.address_file(k, field(&args[1])?),
             "FORCE" => {
                 if !self.db.cycle.iter().any(|x| x == k) {
                     return Err("FORCE requires cycle file".into());

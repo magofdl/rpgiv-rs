@@ -21,6 +21,23 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
     }
     match col(6, 6).to_ascii_uppercase().as_str() {
         "F" if !col(7, 16).is_empty()
+            && col(17, 22) == "IR   F"
+            && col(23, 27) == "4"
+            && col(28, 34).is_empty()
+            && col(35, 42) == "TDISK"
+            && col(43, 43).is_empty() =>
+        {
+            let opt = col(44, 80).to_ascii_uppercase();
+            let file = opt
+                .strip_prefix("RAFDATA(")
+                .and_then(|s| s.strip_suffix(')'))
+                .ok_or("expected RAFDATA")?;
+            if !file.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+                return Err("invalid RAFDATA".into());
+            }
+            Ok(format!("r3 raf({}:{file});", col(7, 16)))
+        }
+        "F" if !col(7, 16).is_empty()
             && col(17, 22).eq_ignore_ascii_case("O    F")
             && col(28, 35).is_empty()
             && col(36, 42).eq_ignore_ascii_case("PRINTER")
@@ -550,6 +567,14 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                 "DSPLY" | "BEGSR" if b.is_empty() && r.is_empty() => format!("{op} {a}"),
                 "CALL" | "CALLB" if a.is_empty() && !b.is_empty() && r.is_empty() => {
                     format!("{op} {b}")
+                }
+                "PLIST"
+                    if !a.is_empty()
+                        && !a.eq_ignore_ascii_case("*ENTRY")
+                        && b.is_empty()
+                        && r.is_empty() =>
+                {
+                    format!("deviceplist {a}")
                 }
                 "PLIST" if a.eq_ignore_ascii_case("*ENTRY") && b.is_empty() && r.is_empty() => {
                     "plist entry".into()

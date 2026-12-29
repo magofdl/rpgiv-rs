@@ -325,3 +325,12 @@ run language::force_cycle legacy FORCE
 run language::routed_read operation NEXT
 run language::routed_read legacy NEXT
 run language::legacy_lifecycle legacy FREE DEBUG
+run language::file_hooks file EXTIND INFSR HANDLER STATIC
+run language::address_order file RAFDATA
+run language::special_device file SPECIAL PGMNAME PLIST
+run language::raw_inputs file DATA KEYLOC DATFMT TIMFMT CHARCOUNT
+run language::raw_inputs control OPENOPT CCSIDCVT
+run language::converted_dates control CVTOPT VALIDATE
+run language::manual_panel file PASS
+run language::fixed_sizes control DCLOPT
+run language::alignment control FORMSALIGN

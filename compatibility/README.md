@@ -599,3 +599,23 @@ the next scripted READ by workstation name against the acquired device.
 EXFMT, READC and subfile CHAIN cancel the request. An operand-free RPG/400
 DEBUG captures only fixture-observed fields. FREE deactivates a previously
 called local stub. Neither operation changes host resources.
+
+### Fixture-backed devices
+
+See the executable cases in `tests/language.rs`. Program-described input uses
+`DISK(n)` and a character receiver of the same width. A table row supplies
+`RECORD` (ASCII), `CCSID37` (hex, conversion limited to letters, digits and
+spaces), `UTF16` (big endian), or formatted `DATE` and/or `TIME`. Character
+keys have one component with a one-based KEYLOC. DATA overrides OPENOPT.
+VALIDATE(*NODATETIME) passes through fixed-width ISO input. CVTOPT(*DATETIME)
+exposes external temporal fields as character data. RAFDATA uses four-byte
+hex addresses. SPECIAL and HANDLER use scripted calls. No driver is loaded.
+STATIC preserves the local file cursor across calls within one run.
+
+Program-described WORKSTN(n) with PASS(*NOIND) uses fixture fields of total
+width n. Events transfer data without setting function-key indicators.
+For a printer H record conditioned by 1P, FORMSALIGN(*YES) uses the simulated
+copy count in context key `ALIGN:filename` (uppercase file name, 1 to 100).
+DCLOPT(*NOCHGDSLEN) permits a declaration width from %SIZE of an earlier
+positional structure. These cases do not model a physical terminal, printer,
+all CCSIDs or all compiler layout rules.

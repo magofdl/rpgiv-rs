@@ -162,9 +162,10 @@ impl Program {
             parsed: true,
             ..Inventory::default()
         };
+        let datetime = p.modules[0].first("CVTOPT") == Some("*DATETIME");
         let mut formats = Map::new();
         for text in &f.dds {
-            let fmt = dds::schema(text)?;
+            let fmt = dds::schema_with(text, datetime)?;
             if formats.insert(fmt.name.clone(), fmt).is_some() {
                 return Err("duplicate DDS format".into());
             }
@@ -218,7 +219,17 @@ impl Program {
                 Op::File(spec) | Op::QualifiedFile(spec) => {
                     let k = &spec.name;
                     files.insert(k.clone());
-                    out.require("tables", k, f.tables.contains_key(k));
+                    let table = spec
+                        .member
+                        .as_ref()
+                        .map_or_else(|| k.clone(), |m| format!("{k}({m})"));
+                    out.require("tables", &table, f.tables.contains_key(&table));
+                    if let Some(handler) = &spec.handler {
+                        out.require("calls", handler, f.calls.contains_key(handler))
+                    }
+                    if let Some(ind) = &spec.external {
+                        out.require("context", ind, f.context.contains_key(ind))
+                    }
                     if spec.keyed {
                         out.operation("keyed", k)
                     }
@@ -233,7 +244,13 @@ impl Program {
             if let Some(text) = f.members.get(&format!("DDS:{id}"))
                 && !formats.contains_key(id)
             {
-                formats.insert(id.clone(), dds::schema(text)?);
+                let fmt = match &s.op {
+                    Op::File(spec) | Op::QualifiedFile(spec) => {
+                        dds::disk_schema(text, spec, datetime)?
+                    }
+                    _ => dds::schema_with(text, datetime)?,
+                };
+                formats.insert(id.clone(), fmt);
             }
             out.require("dds", id, formats.contains_key(id));
             if let Op::ExternalDs(name, ..) = &s.op {
@@ -365,6 +382,16 @@ impl Program {
                 }
                 Legacy(op, args) => {
                     match op.as_str() {
+                        "RAF" | "RAWFILE" => {
+                            if let Some(Expr::Var(name)) = args.first() {
+                                out.require("tables", name, f.tables.contains_key(name));
+                                if let Some(dev) = p.modules[0].rawfiles.get(name)
+                                    && let Some(target) = &dev.program
+                                {
+                                    out.require("calls", target, f.calls.contains_key(target))
+                                }
+                            }
+                        }
                         "INPUT" => out.context(&args[1], f),
                         "DATE" | "DATEL" => out.require("date", "", f.date.is_some()),
                         "TIME" => {

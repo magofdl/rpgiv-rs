@@ -2039,3 +2039,162 @@ fn legacy_lifecycle() {
             .is_some()
     );
 }
+
+#[test]
+fn file_hooks() {
+    let mut f:Fixture=serde_json::from_value(serde_json::json!({"members":{"DDS:WOOD":"     A          R WOODR\n     A            SKU            2A"},"tables":{"WOOD":[{"SKU":"AB"},{"SKU":"CD"}]},"calls":{"DRIVER":{}}})).unwrap();
+    let src = "**free\ndcl-f wood extind(*inu1) handler('DRIVER') infsr(fail); if %open(wood); read wood; dsply sku; close wood; endif; begsr fail; dsply 'blocked'; endsr;";
+    let p = parse(src).unwrap();
+    assert!(p.run(&f).effects.is_empty());
+    f.context.insert("*INU1".into(), "1".into());
+    let r = p.run(&f);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["AB"]);
+    assert_eq!(
+        r.effects
+            .iter()
+            .filter(|e| matches!(e, rpgiv_rs::Effect::Call { .. }))
+            .count(),
+        3
+    );
+    f.calls
+        .get_mut("DRIVER")
+        .unwrap()
+        .insert("READ".into(), "42".into());
+    let r = p.run(&f);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output()[0], "blocked");
+    f.calls.clear();
+    assert!(p.run(&f).error.is_some());
+    let local = "**free\nshow(); show(); dcl-proc show; dcl-pi *n; end-pi; dcl-f wood qualified static; read wood; dsply wood.sku; end-proc;";
+    let p = parse(local).unwrap();
+    let r = p.run(&f);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["AB", "CD"]);
+    assert!(parse(&local.replace(" qualified", "")).is_err());
+}
+
+#[test]
+fn raw_inputs() {
+    let f:Fixture=serde_json::from_value(serde_json::json!({"tables":{"TAGS":[{"RECORD":"X01A"},{"RECORD":"Y02B"}],"CLOCK":[{"DATE":"2028-12-01","TIME":"18:30:00"}],"TEXTS":[{"CCSID37":"C1F2"}],"WIDE":[{"UTF16":"A🙂"}]}})).unwrap();
+    let src="**free
+ ctl-opt openopt(*nocvtdata) ccsidcvt(*list) charcounttypes(*utf16);
+ dcl-f tags disk(4) keyed(*char:2) keyloc(2);
+ dcl-f clock disk(18) datfmt(*eur) timfmt(*iso);
+ dcl-f texts disk(2) data(*cvt);
+ dcl-f wide disk(4) charcount(*natural);
+ dcl-s a char(4); dcl-s b char(18); dcl-s c char(2);
+ dcl-ds buf len(4); pair ucs2(2) ccsid(1200) pos(1); end-ds;
+ chain '02' tags a; dsply a; read clock b; dsply b; read texts c; dsply c; read wide buf; dsply %trim(pair);";
+    let p = parse(src).unwrap();
+    assert!(!p.modules()[0].warnings().is_empty());
+    let r = p.run(&f);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["Y02B", "01.12.202818.30.00", "A2", "A"]);
+    assert!(parse(&src.replace("keyloc(2)", "keyloc(4)")).is_err());
+    assert!(
+        parse(&src.replace("*natural", "*stdcharsize"))
+            .unwrap()
+            .run(&f)
+            .error
+            .is_some()
+    );
+    let src = "**free\nctl-opt openopt(*nocvtdata); dcl-f texts disk(2) keyloc(1) keyed(*char:1); dcl-s c char(2); dcl-s bytes char(2); bytes=*allx'C1F2'; read texts c; if c=bytes; dsply 'raw'; endif;";
+    assert_eq!(parse(src).unwrap().run(&f).output(), ["raw"]);
+}
+#[test]
+fn converted_dates() {
+    let f:Fixture=serde_json::from_value(serde_json::json!({"members":{"DDS:CAL":"     A          R CALR\n     A            DAY             L"},"tables":{"CAL":[{"DAY":"2028-12-24"}],"RAW":[{"DATE":"2028-13-31"}]}})).unwrap();
+    let src = "**free\nctl-opt cvtopt(*datetime) validate(*nodatetime); dcl-f cal; dcl-f raw disk(10) datfmt(*iso); dcl-s x char(10); read cal; dsply day; read raw x; dsply x;";
+    let r = parse(src).unwrap().run(&f);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["2028-12-24", "2028-13-31"]);
+    for bad in ["cvtopt(*datetime)", "validate(*nodatetime)"] {
+        assert!(
+            parse(&src.replace(bad, ""))
+                .unwrap()
+                .run(&f)
+                .error
+                .is_some()
+        )
+    }
+}
+#[test]
+fn address_order() {
+    let f:Fixture=serde_json::from_value(serde_json::json!({"members":{"DDS:WOOD":"     A          R WOODR\n     A            SKU            2A"},"tables":{"WOOD":[{"SKU":"AB"},{"SKU":"CD"}],"ORDER":[{"HEX":"00000002"},{"HEX":"FFFFFFFF"},{"HEX":"00000001"}]}})).unwrap();
+    let src = [
+        print_card(&[(6, "FWOOD"), (17, "I    E"), (36, "DISK")]),
+        print_card(&[
+            (6, "FORDER"),
+            (17, "IR   F"),
+            (27, "4"),
+            (35, "TDISK"),
+            (44, "RAFDATA(WOOD)"),
+        ]),
+        "      /free\n       read wood; dsply sku; read wood; dsply sku;\n      /end-free".into(),
+    ]
+    .join("\n");
+    let r = parse(&src).unwrap().run(&f);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["CD", "AB"]);
+}
+#[test]
+fn special_device() {
+    let f: Fixture = serde_json::from_value(
+        serde_json::json!({"calls":{"DEVICE":{}},"tables":{"PORT":[{"RECORD":"YES"}]}}),
+    )
+    .unwrap();
+    let src=["      /free\n       dcl-f port special(3) pgmname('DEVICE') plist(options); dcl-s flag char(1) inz('A'); dcl-s buf char(3);\n      /end-free".into(),print_card(&[(6,"C"),(12,"OPTIONS"),(26,"PLIST")]),print_card(&[(6,"C"),(26,"PARM"),(50,"FLAG")]),"      /free\n       read port buf; dsply buf;\n      /end-free".into()].join("\n");
+    let r = parse(&src).unwrap().run(&f);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["YES"]);
+    assert!(
+        matches!(&r.effects[0],rpgiv_rs::Effect::Call{name,args} if name=="DEVICE"&&args==&["READ","PORT","A"])
+    );
+}
+#[test]
+fn manual_panel() {
+    let f:Fixture=serde_json::from_value(serde_json::json!({"workstations":{"SCR":{"formats":{"CARD":{"fields":["C"],"input":["C"],"keys":{"F03":"03"}}},"events":[{"format":"CARD","key":"F03","fields":{"C":"Z"}}]}}})).unwrap();
+    let src = "**free\ndcl-f scr workstn(1) pass(*noind); dcl-s c char(1); exfmt card; if not *in03; dsply c; endif;";
+    let r = parse(src).unwrap().run(&f);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["Z"]);
+    assert!(
+        parse(&src.replace("(1) pass", "(2) pass"))
+            .unwrap()
+            .run(&f)
+            .error
+            .is_some()
+    );
+    assert!(parse(&src.replace("pass(*noind)", "")).is_err());
+}
+#[test]
+fn fixed_sizes() {
+    let src = "ctl-opt dclopt(*nochgdslen); dcl-ds rec len(9); code char(9) pos(1); end-ds; dcl-s buf char(%size(rec)); dsply %len(buf);";
+    assert_eq!(run(src).output(), ["9"]);
+    assert!(
+        parse(&format!(
+            "**free\n{}",
+            src.replace("size(rec)", "size(unknown)")
+        ))
+        .is_err()
+    );
+}
+#[test]
+fn alignment() {
+    let src = [
+        "     H FORMSALIGN(*YES)".into(),
+        print_card(&[(6, "FROLL"), (17, "O    F"), (26, "32"), (36, "PRINTER")]),
+        print_card(&[(6, "OROLL"), (17, "H"), (22, "1P"), (45, "1")]),
+        print_card(&[(6, "O"), (47, "5"), (53, "'START'")]),
+    ]
+    .join("\n");
+    let f = Fixture {
+        context: [("ALIGN:ROLL".into(), "3".into())].into(),
+        ..Default::default()
+    };
+    for (s, n) in [("*YES", 3), ("*NO", 1)] {
+        let r = parse(&src.replace("*YES", s)).unwrap().run(&f);
+        assert_eq!(printed(&r).len(), n)
+    }
+}

@@ -143,14 +143,20 @@ impl Forms {
         }
         if !col(7, 16).is_empty() {
             let file = col(7, 16).to_ascii_uppercase();
-            let group = col(30, 39).to_ascii_uppercase();
+            let mut group = col(30, 39).to_ascii_uppercase();
+            let header = col(17, 17) == "H"
+                && col(18, 21).is_empty()
+                && col(22, 23) == "1P"
+                && col(24, 39).is_empty();
             if !self.printers.contains_key(&file)
-                || !col(17, 17).eq_ignore_ascii_case("E")
-                || !col(18, 29).is_empty()
+                || !header && (!col(17, 17).eq_ignore_ascii_case("E") || !col(18, 29).is_empty())
                 || !col(52, 80).is_empty()
                 || !group.is_empty() && !identifier(&group)
             {
                 return Err("unsupported output cycle or invalid printer exception record".into());
+            }
+            if header {
+                group = format!("*1P:{file}")
             }
             let motion = Motion::parse(&raw[39..51])?;
             self.groups.entry(group.clone()).or_default().push(Record {
@@ -264,6 +270,31 @@ impl Machine<'_> {
             })
         };
         Ok((motion, Some(format!("{control}.{}", fields[4].0))))
+    }
+    pub(super) fn first_page(&mut self, file: &str) -> Res<()> {
+        let group = format!("*1P:{file}");
+        let Some(records) = self.program.forms.groups.get(&group) else {
+            return Ok(());
+        };
+        for (i, r) in records.iter().enumerate() {
+            let copies = if i == 0 && self.current_module().first("FORMSALIGN") == Some("*YES") {
+                self.fixture
+                    .context
+                    .get(&format!("ALIGN:{file}"))
+                    .map_or(Ok(1), |n| n.parse::<usize>())
+                    .map_err(|_| "invalid alignment count")?
+            } else {
+                1
+            };
+            if !(1..=100).contains(&copies) {
+                return Err("alignment count outside 1..100".into());
+            }
+            for _ in 0..copies {
+                self.tick()?;
+                self.print_record(r, None)?
+            }
+        }
+        Ok(())
     }
     pub(super) fn print_group(&mut self, group: &str) -> Res<()> {
         let program = self.program;

@@ -365,6 +365,19 @@ impl<'a> Machine<'a> {
                 line,
             });
         }
+        if let Some(width) = opts.width {
+            let mut total = 0;
+            for field in &def.fields {
+                total += self
+                    .field(field)?
+                    .0
+                    .storage_width()
+                    .ok_or("invalid panel field")?
+            }
+            if total != width {
+                return Err("display buffer width mismatch".into());
+            }
+        }
         let row = self.screen_row(def)?;
         if let Some(id) = &def.clear
             && self.panel_flag(file, id)?
@@ -439,35 +452,37 @@ impl<'a> Machine<'a> {
         for (k, v) in fields {
             self.assign(&k, v)?
         }
-        if let Some(ds) = &opts.indicators {
-            let mut raw = self.field(ds)?.1.bytes()?;
-            if raw.len() != 99 || !self.views.owner.contains_key(ds) {
-                return Err("INDDS requires a 99-byte positional structure".into());
-            }
-            for k in &self.terminal.keys[file] {
-                let i = k[3..].parse::<usize>().map_err(|_| "invalid indicator")?;
-                raw[i - 1] = if response.as_ref() == Some(k) {
-                    b'1'
-                } else {
-                    b'0'
+        if !opts.manual {
+            if let Some(ds) = &opts.indicators {
+                let mut raw = self.field(ds)?.1.bytes()?;
+                if raw.len() != 99 || !self.views.owner.contains_key(ds) {
+                    return Err("INDDS requires a 99-byte positional structure".into());
+                }
+                for k in &self.terminal.keys[file] {
+                    let i = k[3..].parse::<usize>().map_err(|_| "invalid indicator")?;
+                    raw[i - 1] = if response.as_ref() == Some(k) {
+                        b'1'
+                    } else {
+                        b'0'
+                    }
+                }
+                self.assign(ds, Value::image(raw))?
+            } else {
+                for k in self.terminal.keys[file].clone() {
+                    self.assign(&k, Value::Flag(response.as_ref() == Some(&k)))?;
                 }
             }
-            self.assign(ds, Value::image(raw))?
-        } else {
-            for k in self.terminal.keys[file].clone() {
-                self.assign(&k, Value::Flag(response.as_ref() == Some(&k)))?;
-            }
-        }
-        const KEYS: &[u8] = b"ABCDEFGHIJKLMNPQRSTUVWXY";
-        let pressed = if event.key == "ENTER" {
-            None
-        } else {
-            Some(key_number(&event.key)? as usize - 1)
-        };
-        for (i, ch) in KEYS.iter().enumerate() {
-            let k = format!("*INK{}", *ch as char);
-            if pressed == Some(i) || self.vars.contains_key(&k) {
-                self.assign(&k, Value::Flag(pressed == Some(i)))?
+            const KEYS: &[u8] = b"ABCDEFGHIJKLMNPQRSTUVWXY";
+            let pressed = if event.key == "ENTER" {
+                None
+            } else {
+                Some(key_number(&event.key)? as usize - 1)
+            };
+            for (i, ch) in KEYS.iter().enumerate() {
+                let k = format!("*INK{}", *ch as char);
+                if pressed == Some(i) || self.vars.contains_key(&k) {
+                    self.assign(&k, Value::Flag(pressed == Some(i)))?
+                }
             }
         }
         if let Some(sf) = &def.subfile {
@@ -600,6 +615,8 @@ pub(crate) struct Panel {
     pub count: usize,
     pub multiple: Option<bool>,
     pub line: Option<String>,
+    pub manual: bool,
+    pub width: Option<usize>,
 }
 #[derive(Clone)]
 struct Snapshot {

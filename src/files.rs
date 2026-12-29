@@ -14,6 +14,10 @@ pub struct FileSpec {
     pub alias: bool,
     pub formats: Option<(bool, Vec<String>)>,
     pub block: Option<bool>,
+    pub static_file: bool,
+    pub external: Option<String>,
+    pub on_error: Option<String>,
+    pub handler: Option<String>,
 }
 #[derive(Debug)]
 pub enum Search {
@@ -44,6 +48,10 @@ impl Access {
 }
 #[derive(Default)]
 pub(super) struct Database {
+    pub(super) disabled: BTreeSet<String>,
+    pub(super) handlers: Row,
+    pub(super) errors: Row,
+    pub(super) local: Row,
     pub(super) force: Option<String>,
     pub(super) cycle: Vec<String>,
     pub(super) active_programs: BTreeSet<String>,
@@ -87,11 +95,15 @@ pub(super) struct File {
 }
 pub(super) fn prepare(p: &Program, f: &Fixture) -> Res<(Database, Layouts)> {
     let mut db = Database::default();
+    let datetime = p
+        .modules
+        .first()
+        .is_some_and(|m| m.first("CVTOPT") == Some("*DATETIME"));
     let mut layouts = Layouts::new();
     let mut used = BTreeSet::new();
     let mut originals = vec![];
     for text in &f.dds {
-        let fmt = dds::schema(text)?;
+        let fmt = dds::schema_with(text, datetime)?;
         originals.push(fmt.name.clone());
         if db.formats.insert(fmt.name.clone(), fmt).is_some() {
             return Err("duplicate DDS format".into());
@@ -127,8 +139,8 @@ pub(super) fn prepare(p: &Program, f: &Fixture) -> Res<(Database, Layouts)> {
                 return Err(format!("ambiguous DDS format {id}"));
             }
             let format = match &s.op {
-                Op::File(spec) | Op::QualifiedFile(spec) => dds::disk_schema(text, spec)?,
-                _ => dds::schema(text)?,
+                Op::File(spec) | Op::QualifiedFile(spec) => dds::disk_schema(text, spec, datetime)?,
+                _ => dds::schema_with(text, datetime)?,
             };
             db.formats.insert(id.clone(), format);
         }
@@ -327,6 +339,52 @@ impl<'a> Machine<'a> {
     }
     pub(super) fn open_file(&mut self, spec: &FileSpec, qualified: bool) -> Res<()> {
         let k = &spec.name;
+        if spec.static_file {
+            let owner = self
+                .frames
+                .last()
+                .ok_or("local file requires procedure")?
+                .procedure
+                .clone();
+            if let Some(original) = self.db.local.get(k) {
+                if original != &owner {
+                    return Err("conflicting local files".into());
+                }
+                for (name, t) in self.db.formats[k].fields.clone() {
+                    self.declare(format!("{k}.{name}"), &t, t.init())?
+                }
+                return Ok(());
+            }
+            self.db.local.insert(k.clone(), owner);
+        }
+        if let Some(sub) = &spec.on_error {
+            if !matches!(self.program.routines.get(sub), Some((_, false))) {
+                return Err("missing INFSR".into());
+            }
+            self.db.errors.insert(k.clone(), sub.clone());
+        }
+        if let Some(ind) = &spec.external {
+            match self
+                .fixture
+                .context
+                .get(ind)
+                .map(String::as_str)
+                .unwrap_or("0")
+            {
+                "0" => {
+                    self.db.disabled.insert(k.clone());
+                    self.db.closed.insert(k.clone());
+                }
+                "1" => (),
+                _ => return Err("invalid external indicator state".into()),
+            }
+        }
+        if let Some(handler) = &spec.handler
+            && !self.db.disabled.contains(k)
+        {
+            self.db.handlers.insert(k.clone(), handler.clone());
+            self.io_callback(k, "OPEN")?;
+        }
         let fmt = &self.db.formats[k];
         let keys = if spec.keyed {
             if fmt.keys.is_empty() {
@@ -390,11 +448,15 @@ impl<'a> Machine<'a> {
             .member
             .as_ref()
             .map_or_else(|| k.clone(), |m| format!("{k}({m})"));
-        let rows = self
-            .fixture
-            .tables
-            .get(&table)
-            .ok_or_else(|| format!("missing table {k}"))?;
+        let rows = if self.db.disabled.contains(k) {
+            &[][..]
+        } else {
+            self.fixture
+                .tables
+                .get(&table)
+                .ok_or_else(|| format!("missing table {k}"))?
+                .as_slice()
+        };
         if spec.block == Some(true) && self.fixture.read_views.contains_key(k) {
             return Err("blocking requires independent input".into());
         }
@@ -532,6 +594,9 @@ impl<'a> Machine<'a> {
         if !self.db.files.contains_key(k) {
             return Err(format!("unknown disk file {k}"));
         }
+        if self.db.disabled.contains(k) {
+            return Err("file disabled by EXTIND".into());
+        }
         if self.db.closed.contains(k) != open {
             return Err(format!(
                 "file {k} already {}",
@@ -539,6 +604,7 @@ impl<'a> Machine<'a> {
             ));
         }
         self.permit(if open { "OPEN" } else { "CLOSE" }, k)?;
+        self.io_callback(k, if open { "OPEN" } else { "CLOSE" })?;
         let f = self.db.files.get_mut(k).ok_or("unknown disk file")?;
         f.position = 0;
         f.needs_position = false;
@@ -574,6 +640,17 @@ impl<'a> Machine<'a> {
             .unwrap_or_else(|| a.file.clone());
         let k = &name;
         self.io_error = false;
+        if self.db.disabled.contains(k) {
+            return Ok(());
+        }
+        if self
+            .db
+            .local
+            .get(k)
+            .is_some_and(|x| self.frames.last().is_none_or(|f| f.procedure != *x))
+        {
+            return Err("file outside procedure scope".into());
+        }
         if self.is_closed(k, a.handle)? {
             return Ok(());
         }
@@ -673,6 +750,7 @@ impl<'a> Machine<'a> {
             self.flags(k, false, false, (op == "SETLL").then_some(false));
             return Ok(());
         }
+        self.io_callback(k, op)?;
         let mut equal = false;
         if alternate.is_some() {
             // The base file is sorted on its own key, not the alternate one.
@@ -1170,6 +1248,112 @@ impl Machine<'_> {
             }
             self.report.effects.push(Effect::Rollback(files))
         }
+        Ok(())
+    }
+}
+
+impl Machine<'_> {
+    fn io_callback(&mut self, file: &str, operation: &str) -> Res<()> {
+        let Some(name) = self.db.handlers.get(file).cloned() else {
+            return Ok(());
+        };
+        self.permit("CALL", &name)?;
+        let reply = self
+            .fixture
+            .calls
+            .get(&name)
+            .ok_or("missing local file handler")?;
+        if reply.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "OPEN"
+                    | "READ"
+                    | "READP"
+                    | "READE"
+                    | "READPE"
+                    | "CHAIN"
+                    | "SETLL"
+                    | "SETGT"
+                    | "CLOSE"
+            )
+        }) {
+            return Err("unknown file handler action".into());
+        }
+        self.charge(96 + file.len() + name.len())?;
+        self.report.effects.push(Effect::Call {
+            name,
+            args: vec![operation.into(), file.into()],
+        });
+        if let Some(code) = reply.get(operation)
+            && code != "0"
+        {
+            return Err(format!("file handler error {code}"));
+        }
+        Ok(())
+    }
+    pub(super) fn file_exception(&mut self, pc: usize, error: &str) -> Option<usize> {
+        if !self.frames.is_empty()
+            || !(error.starts_with("permission denied ")
+                || error.starts_with("closed file ")
+                || error.starts_with("file handler error "))
+        {
+            return None;
+        }
+        let key = match &self.program.body[pc].op {
+            Op::Read(k) | Op::Chain(_, k, false) | Op::FileState(k, _) => k,
+            Op::Access(a) | Op::Receive(a, _) if !a.handle => &a.file,
+            _ => return None,
+        };
+        let k = self.db.errors.get(self.db.file_name(key))?;
+        let &(start, false) = self.program.routines.get(k)? else {
+            return None;
+        };
+        self.frames.push(Frame {
+            procedure: k.clone(),
+            resume: pc + 1,
+            ..Frame::default()
+        });
+        self.io_error = true;
+        Some(start)
+    }
+}
+
+impl Machine<'_> {
+    pub(super) fn address_file(&mut self, addresses: &str, base: &str) -> Res<()> {
+        self.permit("READ", addresses)?;
+        let file = self
+            .db
+            .files
+            .get(base)
+            .ok_or("RAFDATA requires preceding file")?;
+        if file.update || file.add || !file.keys.is_empty() || file.position != 0 {
+            return Err("expected sequential RAFDATA input".into());
+        }
+        let len = file.order.len();
+        let mut order = vec![];
+        for row in self
+            .fixture
+            .tables
+            .get(addresses)
+            .ok_or("missing address table")?
+        {
+            self.tick()?;
+            let s = row
+                .get("HEX")
+                .filter(|s| {
+                    row.len() == 1 && s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+                .ok_or("expected four-byte address")?;
+            let n = u32::from_str_radix(s, 16).map_err(|_| "invalid address")?;
+            if n != u32::MAX {
+                if n == 0 || n as usize > len {
+                    return Err("address outside file".into());
+                }
+                self.charge(8)?;
+                order.push(n as usize - 1)
+            }
+        }
+        self.db.files.get_mut(base).unwrap().order = order;
         Ok(())
     }
 }

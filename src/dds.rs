@@ -15,6 +15,9 @@ pub(super) struct Format {
     pub aliases: Row,
 }
 pub(super) fn schema(source: &str) -> Res<Format> {
+    schema_with(source, false)
+}
+pub(super) fn schema_with(source: &str, datetime: bool) -> Res<Format> {
     let mut aliases = Row::new();
     let mut keys = vec![];
     if !source.is_ascii() || source.len() > 1_000_000 {
@@ -72,9 +75,20 @@ pub(super) fn schema(source: &str) -> Res<Format> {
                     }
                     aliases.insert(name.to_owned(), alias.to_owned());
                 }
-                let n = line[29..34].trim().parse::<u32>().map_err(|_| bad())?;
+                let n = if datetime && line[29..34].trim().is_empty() {
+                    0
+                } else {
+                    line[29..34].trim().parse::<u32>().map_err(|_| bad())?
+                };
                 let dec = line[35..37].trim();
                 let ty = match &line[34..35] {
+                    "L" | "T" | "Z" if datetime && n == 0 && dec.is_empty() => {
+                        Kind::Char(match &line[34..35] {
+                            "L" => 10,
+                            "T" => 8,
+                            _ => 26,
+                        })
+                    }
                     "A" | " " if dec.is_empty() && (1..=65535).contains(&n) => {
                         Kind::Char(n as usize)
                     }
@@ -107,9 +121,9 @@ pub(super) fn schema(source: &str) -> Res<Format> {
     })
 }
 
-pub(super) fn disk_schema(text: &str, spec: &FileSpec) -> Res<Format> {
+pub(super) fn disk_schema(text: &str, spec: &FileSpec, datetime: bool) -> Res<Format> {
     if spec.formats.is_none() {
-        return schema(text);
+        return schema_with(text, datetime);
     }
     if !text.is_ascii() || text.len() > 1_000_000 {
         return Err("invalid disk DDS".into());
@@ -133,7 +147,7 @@ pub(super) fn disk_schema(text: &str, spec: &FileSpec) -> Res<Format> {
     parts.push(text.len());
     let mut selected = None;
     for pair in parts.windows(2) {
-        let fmt = schema(&text[pair[0]..pair[1]])?;
+        let fmt = schema_with(&text[pair[0]..pair[1]], datetime)?;
         if !seen.insert(fmt.name.clone()) {
             return Err("duplicate disk format".into());
         }
