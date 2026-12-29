@@ -542,3 +542,11 @@ external bytes to internal bytes on read and reverses the explicit pairs
 on write. Unmapped bytes pass through. This applies only to the prerun
 array adapter. CTDATA output, alternate array pairs on disk and arbitrary
 binary file transfers remain outside this subset.
+
+Double-byte fields use big-endian code units. The local UCS-2 and graphic
+subset uses CCSID 13488. Graphic literals use synthetic shift-delimited
+byte pairs, without host DBCS translation. UCS2 with CCSID(1200) also
+supports surrogate pairs in record images. CHARCOUNTTYPES(*UTF16) enables
+natural indexing for free-form %SUBST expressions via CHARCOUNT(*NATURAL)
+or /CHARCOUNT NATURAL. Standard indexing rejects a split surrogate pair.
+%LEN counts code units and %CHARCOUNT counts scalar values.

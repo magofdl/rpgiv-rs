@@ -153,6 +153,33 @@ impl Tokens {
             self.need(")")?;
             return Ok(Kind::Record(name));
         }
+        if matches!(t.as_str(), "UCS2" | "VARUCS2" | "GRAPH" | "VARGRAPH") {
+            self.need("(")?;
+            let capacity = self.size()? as usize;
+            self.need(")")?;
+            if !(1..=32766).contains(&capacity) {
+                return Err("invalid double-byte capacity".into());
+            }
+            let mut encoding = if t.ends_with("GRAPH") {
+                Encoding::Graphic
+            } else {
+                Encoding::Ucs2
+            };
+            if self.eat("CCSID") {
+                self.need("(")?;
+                if encoding == Encoding::Ucs2 && self.eat("1200") {
+                    encoding = Encoding::Utf16
+                } else {
+                    self.need("13488")?;
+                }
+                self.need(")")?
+            }
+            return Ok(Kind::Wide(Wide {
+                capacity,
+                encoding,
+                varying: t.starts_with("VAR"),
+            }));
+        }
         if t == "UNS" {
             self.need("(")?;
             let width = self.size()?;
@@ -288,6 +315,22 @@ impl Tokens {
                 }
                 Fill(s)
             }
+            "U" | "G" | "*ALLU" | "*ALLG"
+                if self.0.get(1).is_some_and(|s| s.starts_with(char::from(39))) =>
+            {
+                let op = self.get()?;
+                let enc = if op.ends_with('U') {
+                    Encoding::Ucs2
+                } else {
+                    Encoding::Graphic
+                };
+                let txt = wide::literal(&self.get()?, enc)?;
+                if op.starts_with('*') {
+                    Fill(format!("{op}{txt}"))
+                } else {
+                    Lit(Value::Wide(enc, txt))
+                }
+            }
             "*ALLX" => {
                 self.get()?;
                 let hex = self.get()?;
@@ -421,14 +464,18 @@ impl Tokens {
                 }
                 Lookup(args)
             }
-            "%SUBST" => {
-                self.get()?;
+            "%SUBST" | "%SUBST NATURAL" => {
+                let natural = self.get()? == "%SUBST NATURAL";
                 self.need("(")?;
                 let a = self.args()?;
                 if !(2..=3).contains(&a.len()) {
                     return Err("invalid substring".into());
                 }
-                Substring(a)
+                if natural {
+                    NaturalSubstring(a)
+                } else {
+                    Substring(a)
+                }
             }
             "%TRIM" | "%TRIMR" => {
                 let both = self.get()? == "%TRIM";
@@ -1339,6 +1386,7 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
 
     let mut edit = scalar::EditOptions::default();
     let mut user_nulls = false;
+    let mut count_override = None;
     let mut warn_assert = None;
     let mut debug = None;
     let mut entry = None;
@@ -1360,6 +1408,23 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
             continue;
         }
         let word = raw.split_whitespace().next().unwrap_or("");
+        if word.eq_ignore_ascii_case("/charcount") {
+            if !buf.is_empty() || decl.block.is_some() || sql.is_some() {
+                return Err("misplaced /CHARCOUNT".into());
+            }
+            count_override = Some(
+                match raw.trim_start()[word.len()..]
+                    .trim()
+                    .to_ascii_uppercase()
+                    .as_str()
+                {
+                    "NATURAL" if module.first("CHARCOUNTTYPES") == Some("*UTF16") => true,
+                    "STDCHARSIZE" => false,
+                    _ => return Err("invalid /CHARCOUNT or missing CHARCOUNTTYPES(*UTF16)".into()),
+                },
+            );
+            continue;
+        }
         if word.eq_ignore_ascii_case("/set") || word.eq_ignore_ascii_case("/restore") {
             if !buf.is_empty() || decl.block.is_some() || sql.is_some() {
                 return Err(format!("line {line}: misplaced format directive"));
@@ -1541,6 +1606,13 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
             }
             if tok == ";" {
                 let mut tokens = Tokens(std::mem::take(&mut buf));
+                if count_override.unwrap_or_else(|| module.first("CHARCOUNT") == Some("*NATURAL")) {
+                    for v in tokens.0.iter_mut().skip(1) {
+                        if v == "%SUBST" {
+                            *v = "%SUBST NATURAL".into()
+                        }
+                    }
+                }
                 if decl.block.is_none()
                     && tokens.0.get(1).is_some_and(|sep| sep == "-")
                     && matches!(
@@ -1969,6 +2041,14 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
     data.load(&mut body)?;
     let mut result = link(body, decl.templates, exports)?;
     state.collect(&mut result.body, unit)?;
+    if module
+        .attributes
+        .get("CHARCOUNTTYPES")
+        .is_some_and(|s| s != &["*UTF16"])
+        || module.first("CHARCOUNT") == Some("*NATURAL") && module.first("CHARCOUNTTYPES").is_none()
+    {
+        return Err("expected CHARCOUNTTYPES(*UTF16)".into());
+    }
     let translation = module.first("FTRANS").map(str::to_owned);
     if unit != 0 && !module.arrays.specs.is_empty() {
         return Err("file arrays require entry module".into());
@@ -2570,6 +2650,23 @@ impl Tokens {
         }
         while !self.0.is_empty() {
             match self.get()?.as_str() {
+                "CCSID" => {
+                    self.need("(")?;
+                    let family = self.get()?;
+                    if family != "*UCS2" {
+                        return Err("only local UCS-2 CCSID is supported".into());
+                    }
+                    self.need(":")?;
+                    self.need("13488")?;
+                    self.need(")")?;
+                    if module
+                        .attributes
+                        .insert("CCSID".into(), vec![family, "13488".into()])
+                        .is_some()
+                    {
+                        return Err("duplicate CCSID".into());
+                    }
+                }
                 "ALWNULL" if !*user_nulls => {
                     self.need("(")?;
                     self.need("*USRCTL")?;
@@ -2636,9 +2733,10 @@ impl Tokens {
                     }
                     self.need(")")?
                 }
-                key @ ("FTRANS" | "GENLVL" | "PGMINFO" | "REQPREXP" | "THREAD" | "DFTNAME"
-                | "OPTIMIZE" | "PRFDTA" | "STGMDL" | "ALLOC" | "COPYRIGHT" | "TEXT"
-                | "AUT" | "BNDDIR" | "INDENT" | "ENBPFRCOL") => {
+                key @ ("CHARCOUNT" | "CHARCOUNTTYPES" | "FTRANS" | "GENLVL" | "PGMINFO"
+                | "REQPREXP" | "THREAD" | "DFTNAME" | "OPTIMIZE" | "PRFDTA" | "STGMDL"
+                | "ALLOC" | "COPYRIGHT" | "TEXT" | "AUT" | "BNDDIR" | "INDENT"
+                | "ENBPFRCOL") => {
                     self.need("(")?;
                     let mut raw = vec![];
                     while !self.eat(")") {

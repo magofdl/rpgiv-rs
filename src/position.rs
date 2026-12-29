@@ -34,7 +34,8 @@ impl Machine<'_> {
             }
             if matches!(
                 ty,
-                Kind::Int20
+                Kind::Wide(_)
+                    | Kind::Int20
                     | Kind::Float(_)
                     | Kind::BinaryDecimal(..)
                     | Kind::Decimal(..)

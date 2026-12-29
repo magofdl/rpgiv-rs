@@ -1594,3 +1594,79 @@ fn translate_arrays() {
         assert!(parse(&src.replace("61586259", bad)).is_err())
     }
 }
+
+#[test]
+fn wide_cells() {
+    let r=run("ctl-opt ccsid(*ucs2:13488);
+ dcl-ds buf len(12);
+ one ucs2(2) ccsid(13488) pos(1);
+ two varucs2(3) pos(5);
+ end-ds;
+ one=U'03A90041'; two=%ucs2('X':13488)+%subst(one:1:1);
+ dsply one; dsply two; dsply %size(one); dsply %size(two); dsply %len(two); dsply %charcount(two); dsply buf;
+ one=*allu'0042'; dsply one;");
+    assert_eq!(
+        r.output(),
+        [
+            "ΩA",
+            "XΩ",
+            "4",
+            "8",
+            "2",
+            "2",
+            "hex:03A900410002005803A90000",
+            "BB"
+        ]
+    );
+    let r = run(
+        "dcl-s a graph(3); dcl-s b vargraph(5); a=%graph(U'03A90041'); b=%trim(a); dsply %ucs2(b); dsply %len(b); dsply %size(a); a=*allg'\u{e}AB\u{f}'; dsply a;",
+    );
+    assert_eq!(r.output(), ["ΩA", "2", "6", "䅂䅂䅂"]);
+    for bad in [
+        "dcl-s n ucs2(1) ccsid(37);",
+        "dsply u'F';",
+        "dsply u'D800';",
+        "ctl-opt ccsid(*ucs2:37);",
+    ] {
+        assert!(parse(&format!("**free\n{bad}")).is_err())
+    }
+    for bad in [
+        "dsply %ucs2('x':37);",
+        "dcl-s n graph(2); n=*allu'1234';",
+        "dcl-ds r len(4); x varucs2(1) pos(1); end-ds; r=*allx'00020041';",
+        "dsply %char(u'03A9');",
+    ] {
+        let r = parse(&format!("**free\n{bad}"))
+            .unwrap()
+            .run(&Fixture::default());
+        assert!(r.error.is_some(), "{bad}")
+    }
+}
+
+#[test]
+fn natural_counts() {
+    let src = "**free
+ ctl-opt charcounttypes(*utf16) charcount(*natural);
+ dcl-ds buf len(8);
+ name ucs2(4) ccsid(1200) pos(1);
+ end-ds;
+ buf=*allx'0041D83DDE420042';
+ dsply %len(name); dsply %charcount(name); dsply %subst(name:2:1);
+ /charcount stdcharsize
+ dsply %subst(name:4:1);
+ /charcount natural
+ dsply %subst(name:3:1);";
+    let p = parse(src).unwrap();
+    let r = p.run(&Fixture::default());
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["4", "3", "🙂", "B", "B"]);
+    assert!(parse(&src.replace("charcounttypes(*utf16)", "")).is_err());
+    assert!(
+        parse(&src.replace("charcount(*natural)", "charcount(*stdcharsize)"))
+            .unwrap()
+            .run(&Fixture::default())
+            .error
+            .unwrap()
+            .contains("surrogate")
+    );
+}

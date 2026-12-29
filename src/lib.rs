@@ -23,7 +23,9 @@ mod fixed;
 mod legacy;
 mod module;
 mod printer;
+mod wide;
 pub use module::ModuleInfo;
+pub use wide::{Encoding, Wide};
 mod rpg3;
 pub use rpg3::{
     Inspection, Migration, convert_rpg3, convert_rpg3_with_members, inspect_rpg3, parse_rpg3,
@@ -52,6 +54,7 @@ pub enum Value {
     Num(Number),
     Small(Compact),
     Text(String),
+    Wide(Encoding, String),
     Bytes(Vec<u8>),
     Flag(bool),
     Heap(usize),
@@ -71,6 +74,7 @@ pub enum Kind {
     Packed(u32, u32),
     Char(usize),
     VarChar(usize),
+    Wide(Wide),
     Ind,
     Timestamp,
     HeapPointer,
@@ -90,6 +94,7 @@ pub enum Expr {
     Found(Option<String>),
     IoError,
     Substring(Vec<Expr>),
+    NaturalSubstring(Vec<Expr>),
     Trim(Box<Expr>, bool),
     Date,
     IsoDate(Box<Expr>),
@@ -299,7 +304,7 @@ impl Value {
             Self::Unit => String::new(),
             Self::Heap(id) => format!("heap:{id}"),
             Self::Proc(s) => s.clone(),
-            Self::Text(s) => s.clone(),
+            Self::Text(s) | Self::Wide(_, s) => s.clone(),
             Self::Flag(b) => u8::from(*b).to_string(),
             Self::Small(n) => n.render(false),
             Self::Num(n) => {
@@ -318,6 +323,14 @@ impl Kind {
             Self::Int | Self::Int3 | Self::Int20 | Self::Unsigned(_) => Value::Small(Compact::ZERO),
             Self::Decimal(_, s) if *s <= 18 => Value::Small(Compact::from_parts(0, *s).unwrap()),
             Self::Decimal(..) => Value::Num(Number::zero()),
+            Self::Wide(w) => Value::Wide(
+                w.encoding,
+                if w.varying {
+                    String::new()
+                } else {
+                    " ".repeat(w.capacity)
+                },
+            ),
             Self::VarChar(_) => Value::Text(String::new()),
             Self::Char(w) => Value::Text(" ".repeat(*w)),
             Self::Timestamp => Value::Text("0001-01-01-00.00.00.000000".into()),
@@ -385,6 +398,7 @@ impl Kind {
                 }
                 Ok(Value::Num(Number::new(raw, pow(*s))))
             }
+            (Self::Wide(w), v) => w.convert(v),
             (Self::VarChar(w), Value::Text(mut t)) => {
                 if !t.is_ascii() {
                     return Err("non-ASCII field".into());
@@ -427,6 +441,9 @@ fn binary(op: &str, l: Value, r: Value) -> Res<Value> {
                 b.resize(w, b' ');
                 a.cmp(&b)
             }
+            (Wide(x, a), Wide(y, b)) if x == y => {
+                a.trim_end_matches(' ').cmp(b.trim_end_matches(' '))
+            }
             (Text(a), Text(b)) => a.trim_end_matches(' ').cmp(b.trim_end_matches(' ')),
             (Heap(a), Heap(b)) if matches!(op, "=" | "<>") => a.cmp(b),
             (Heap(a), Proc(b)) if b.is_empty() && matches!(op, "=" | "<>") => a.cmp(&0),
@@ -449,6 +466,10 @@ fn binary(op: &str, l: Value, r: Value) -> Res<Value> {
         }));
     }
     match (l, r) {
+        (Wide(x, mut a), Wide(y, b)) if x == y && op == "+" && a.len() + b.len() <= 65535 => {
+            a.push_str(&b);
+            Ok(Wide(x, a))
+        }
         (Num(a), Num(b)) => Ok(Num(match op {
             "+" => a + b,
             "-" => a - b,
@@ -889,12 +910,27 @@ impl Machine<'_> {
                     }
                     return Ok(Value::Text(text));
                 }
+                if matches!(&value,Value::Wide(_,s) if !s.is_ascii()) {
+                    return Err("character not representable in local ASCII".into());
+                }
                 Ok(Value::Text(value.render()))
             }
             Expr::Lookup(args) => self.lookup(args),
             Expr::Trim(e, both) => {
-                let Value::Text(t) = self.eval(e)? else {
-                    return Err("expected text".into());
+                let t = match self.eval(e)? {
+                    Value::Wide(enc, s) => {
+                        return Ok(Value::Wide(
+                            enc,
+                            if *both {
+                                s.trim_matches(' ')
+                            } else {
+                                s.trim_end_matches(' ')
+                            }
+                            .into(),
+                        ));
+                    }
+                    Value::Text(s) => s,
+                    _ => return Err("expected text".into()),
                 };
                 Ok(Value::Text(
                     if *both {
@@ -905,9 +941,33 @@ impl Machine<'_> {
                     .into(),
                 ))
             }
-            Expr::Substring(args) => {
-                let t = self.eval(&args[0])?.bytes()?;
+            Expr::Substring(args) | Expr::NaturalSubstring(args) => {
+                let source = self.eval(&args[0])?;
                 let start = functions::positive(self.eval(&args[1])?)? - 1;
+                if let Value::Wide(enc, text) = source {
+                    let standard = enc == Encoding::Utf16 && matches!(e, Expr::Substring(_));
+                    let n = if standard {
+                        text.encode_utf16().count()
+                    } else {
+                        text.chars().count()
+                    };
+                    let len = if args.len() == 2 {
+                        n.saturating_sub(start)
+                    } else {
+                        functions::positive(self.eval(&args[2])?)?
+                    };
+                    if start >= n || len > n - start {
+                        return Err(functions::SUBSTRING_BOUNDS.into());
+                    }
+                    let data = if standard {
+                        let units: Vec<_> = text.encode_utf16().skip(start).take(len).collect();
+                        String::from_utf16(&units).map_err(|_| "substring splits surrogate pair")?
+                    } else {
+                        text.chars().skip(start).take(len).collect()
+                    };
+                    return Ok(Value::Wide(enc, data));
+                }
+                let t = source.bytes()?;
                 let end = if args.len() == 2 {
                     t.len()
                 } else {

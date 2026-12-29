@@ -14,6 +14,7 @@ pub(super) fn arity(k: &str) -> Option<std::ops::RangeInclusive<usize>> {
         "%STR" => 1..=2,
         "%OMITTED" | "%PARMNUM" | "%PASSED" | "%HIVAL" | "%LOVAL" | "%OPEN" | "%ABS" | "%INT"
         | "%INTH" | "%UNS" | "%UNSH" | "%LEN" | "%DECPOS" | "%BITNOT" | "%XFOOT" => 1..=1,
+        "%GRAPH" | "%UCS2" => 1..=2,
         "%CHARCOUNT" | "%SQRT" | "%TIMESTAMP" => 1..=1,
         "%CONCAT" => 3..=64,
         "%LEFT" | "%RIGHT" | "%CONCATARR" => 2..=2,
@@ -143,6 +144,26 @@ impl Machine<'_> {
         Ok(out)
     }
     pub(super) fn builtin_scalar(&mut self, k: &str, args: &[Expr]) -> Res<Value> {
+        if matches!(k, "%UCS2" | "%GRAPH") {
+            let text = match self.eval(&args[0])? {
+                Value::Text(s) | Value::Wide(_, s) => s,
+                _ => return Err("expected character expression".into()),
+            };
+            if args.len() == 2 && count(&self.eval(&args[1])?)? != 13488 {
+                return Err("unsupported double-byte CCSID".into());
+            }
+            if text.chars().any(|c| c.len_utf16() != 1) {
+                return Err("supplementary characters unsupported".into());
+            }
+            return Ok(Value::Wide(
+                if k == "%GRAPH" {
+                    Encoding::Graphic
+                } else {
+                    Encoding::Ucs2
+                },
+                text,
+            ));
+        }
         if matches!(k, "%FLOAT" | "%EDITFLT") {
             use num_traits::ToPrimitive;
             let separator = self.program.edit.decimal.unwrap_or(('.', false)).0;
@@ -489,6 +510,10 @@ impl Machine<'_> {
                 Ok(best.clone())
             }
             "%DECPOS" => Err("expected numeric field".into()),
+            "%LEN" if matches!(v, Value::Wide(..)) => {
+                Ok(integer(v.render().encode_utf16().count()))
+            }
+            "%CHARCOUNT" if matches!(v, Value::Wide(..)) => Ok(integer(v.render().chars().count())),
             "%CHARCOUNT" => Ok(integer(text(v)?.chars().count())),
             "%LEN" => Ok(integer(v.bytes()?.len())),
             "%BITAND" | "%BITOR" | "%BITXOR" | "%BITNOT" => {

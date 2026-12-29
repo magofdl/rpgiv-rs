@@ -65,9 +65,12 @@ impl Hints {
                 self.expr(b, self.kind(a).or(arith));
             }
             Trim(x, _) | AsText(x) | Context(x) | Dec(x, ..) | Subdt(x, _) => self.expr(x, None),
-            Lookup(args) | Check(args) | Xlate(args) | Apply(_, args) | Substring(args) => {
-                self.args(args)
-            }
+            Lookup(args)
+            | Check(args)
+            | Xlate(args)
+            | Apply(_, args)
+            | Substring(args)
+            | NaturalSubstring(args) => self.args(args),
             _ => (),
         }
     }

@@ -117,6 +117,7 @@ impl Machine<'_> {
             return Err(format!("duplicate {k}"));
         }
         self.charge(match t {
+            Kind::Wide(w) => w.size() * 2,
             Kind::Char(w) | Kind::VarChar(w) => *w,
             _ => 64,
         })?;

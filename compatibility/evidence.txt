@@ -297,3 +297,9 @@ run language::file_arrays definition EXTFMT FROMFILE TOFILE
 run language::file_arrays file SEQ
 run language::translate_arrays control FTRANS
 run language::translate_arrays special *FTRANS *EQUATE
+run language::wide_cells definition UCS2 VARUCS2 GRAPH VARGRAPH CCSID
+run language::wide_cells control CCSID
+run language::wide_cells function %GRAPH %UCS2
+run language::wide_cells special *ALLG *ALLU
+run language::natural_counts control CHARCOUNT CHARCOUNTTYPES
+run language::natural_counts directive /CHARCOUNT

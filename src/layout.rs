@@ -48,6 +48,15 @@ impl Machine<'_> {
             return self.eval(e);
         };
         match (t, s.as_str()) {
+            (Kind::Wide(w), _) if s.starts_with("*ALLU") || s.starts_with("*ALLG") => {
+                if (w.encoding == Encoding::Graphic) != s.starts_with("*ALLG") {
+                    return Err("incompatible wide fill".into());
+                }
+                Ok(Value::Wide(
+                    w.encoding,
+                    s[5..].chars().cycle().take(w.capacity).collect(),
+                ))
+            }
             (Kind::Char(w), _) if s.starts_with("*ALLX") => {
                 let bytes = s.as_bytes()[5..]
                     .chunks_exact(2)
@@ -204,6 +213,7 @@ impl Kind {
     }
     pub(super) fn storage_width(&self) -> Option<usize> {
         match self {
+            Self::Wide(w) => Some(w.size()),
             Self::Char(w) => Some(*w),
             Self::Unsigned(_) => self.unsigned_max().map(|n| (n.count_ones() / 8) as usize),
             Self::Float(n @ (4 | 8)) => Some(*n as usize),
@@ -262,6 +272,7 @@ pub(super) fn encode(ty: &Kind, value: &Value) -> Res<Vec<u8>> {
                 .map_err(|_| "expected UNS")?;
             Ok(n.to_be_bytes()[8 - ty.storage_width().ok_or("invalid UNS")?..].to_vec())
         }
+        Kind::Wide(w) => w.encode(value),
         Kind::Float(n) => float_bytes(*n, value.clone()),
         Kind::BinaryDecimal(_, scale) => {
             let Value::Small(n) = ty.cast(value.clone())? else {
@@ -297,6 +308,7 @@ pub(super) fn decode(ty: &Kind, key: &str, b: &[u8]) -> Res<Value> {
         return Ok(Value::image(b.to_vec()));
     }
     let raw = match ty {
+        Kind::Wide(w) => return w.decode(b),
         Kind::Float(n) => return float_value(*n, b),
         Kind::BinaryDecimal(_, scale) => {
             if Some(b.len()) != ty.storage_width() {

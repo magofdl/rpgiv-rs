@@ -77,7 +77,9 @@ impl Inventory {
                 }
                 self.args(args, f)
             }
-            Check(args) | Lookup(args) | Xlate(args) | Substring(args) => self.args(args, f),
+            Check(args) | Lookup(args) | Xlate(args) | Substring(args) | NaturalSubstring(args) => {
+                self.args(args, f)
+            }
             Address(k) => self.operation("paddr", k),
             Selected(_) | Lit(_) | Var(_) | Fill(_) | Size(_) | Elem(_) | Eof(_) | Equal(_)
             | Found(_) | IoError => (),

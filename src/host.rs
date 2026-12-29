@@ -146,6 +146,7 @@ impl Machine<'_> {
         let v = match t {
             Kind::Timestamp => Value::Text(raw.to_owned()),
             Kind::HeapPointer | Kind::Pointer => return Err("cannot load pointer".into()),
+            Kind::Wide(w) => Value::Wide(w.encoding, raw.to_owned()),
             Kind::Char(_) | Kind::VarChar(_) => Value::Text(raw.to_owned()),
             Kind::Void | Kind::Record(_) => return Err("expected scalar".into()),
             Kind::Unsigned(_)
