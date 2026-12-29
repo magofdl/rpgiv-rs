@@ -246,6 +246,7 @@ impl Machine<'_> {
     }
     pub(super) fn external(&mut self, k: &str, params: &[Expr]) -> Res<()> {
         self.permit("CALL", k)?;
+        self.profile_external();
         self.charge(k.len())?;
         let mut args = vec![];
         for e in params {
@@ -280,6 +281,7 @@ impl Machine<'_> {
         ret: &Kind,
     ) -> Res<Value> {
         self.permit("CALL", name)?;
+        self.profile_external();
         if params.is_some_and(|params| {
             params
                 .iter()

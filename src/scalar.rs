@@ -181,6 +181,19 @@ impl Machine<'_> {
                 .fixture
                 .context
                 .get(key)
+                .or_else(|| {
+                    let unit = match key.as_str() {
+                        "MODULE" => self.frames.last().map_or(0, |f| f.unit),
+                        "PGM" => 0,
+                        _ => return None,
+                    };
+                    self.program
+                        .modules
+                        .get(unit)?
+                        .attributes
+                        .get("DFTNAME")?
+                        .first()
+                })
                 .ok_or_else(|| format!("missing context {key}"))?;
             let valid = match key.as_str() {
                 "OBJTYPE" => matches!(value.as_str(), "*PGM" | "*SRVPGM"),

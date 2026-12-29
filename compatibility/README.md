@@ -458,3 +458,29 @@ Blank-after resets the counter. CHAR fields, quoted literals, absolute end
 positions and *PLACE are supported. The adapter does not emulate spool
 queues, device overrides, automatic overflow routines, conditional O cards,
 numeric editing, external printer formats or PRTCTL(*COMPAT).
+
+## Module contracts
+
+Program::modules() returns one ModuleInfo per source unit, starting with
+the entry unit. Use interfaces() for the locally selected PCML procedure
+names and warnings() for missing prototypes under REQPREXP(*WARN).
+GENLVL below 10 rejects these warnings. REQPREXP(*REQUIRE) rejects missing
+prototypes unless the procedure has REQPROTO(*NO). Selection covers named
+MAIN and exported procedures. No PCML document or IBM object is generated.
+
+DFTNAME supplies a fallback for %INFO(*MODULE) and %INFO(*PGM). Fixture
+context takes precedence. Linking rejects conflicting explicit storage
+models. ALLOC resolves a requested model in metadata only. AUT, BNDDIR,
+TEXT, INDENT and COPYRIGHT are retained by attributes(). The interpreter
+does not change authorities, load binding directories or generate listings.
+
+THREAD(*SERIALIZE) serializes calls sharing a compiled module. With
+THREAD(*CONCURRENT), SERIALIZE on DCL-PROC gives each marked procedure
+its own lock. Recursion is allowed. A contended nested lock returns an
+error to avoid deadlock. Each run keeps isolated fields and fixtures.
+
+Use fixture observations *PROFILE.ENTRY, *PROFILE.PROCEDURES and
+*PROFILE.EXTERNAL for local ENBPFRCOL entry, procedure and external call
+counts. PRFDTA(*COL) requires explicit OPTIMIZE(*FULL) and enables
+*PROFILE.STEPS for dispatched statements. These counters provide local
+instrumentation only. No optimizer or IBM performance collector runs.

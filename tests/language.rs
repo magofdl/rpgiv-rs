@@ -1260,3 +1260,110 @@ fn print_buffers() {
     );
     assert!(parse(&src.replace("write sheet item", "write sheet")).is_err());
 }
+
+#[test]
+fn bind_models() {
+    use rpgiv_rs::{Row, link_modules};
+    let main = "**free\nctl-opt dftname(app) stgmdl(*teraspace) alloc(*stgmdl); dsply %info(*pgm); show();";
+    let service = "**free\nctl-opt nomain dftname(unit) stgmdl(*inherit) alloc(*snglvl); dcl-proc show export; dsply %info(*module); end-proc;";
+    let p = link_modules(main, &[service], &Row::new()).unwrap();
+    let r = p.run(&Fixture::default());
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["APP", "UNIT"]);
+    assert_eq!(p.modules()[0].allocation_model(), "*TERASPACE");
+    assert_eq!(p.modules()[1].allocation_model(), "*SNGLVL");
+    assert!(
+        link_modules(
+            main,
+            &[&service.replace("*inherit", "*snglvl")],
+            &Row::new()
+        )
+        .is_err()
+    );
+}
+#[test]
+fn interface_contracts() {
+    let src = "**free\nctl-opt reqprexp(*require) pgminfo(*pcml:*module:*v8); dcl-pr view extproc('SHOW'); end-pr; view(); hidden(); dcl-proc show export pgminfo(*yes); dsply 'Y'; end-proc; dcl-proc hidden export reqproto(*no); dsply 'H'; end-proc;";
+    let p = parse(src).unwrap();
+    assert_eq!(
+        p.modules()[0].interfaces().iter().collect::<Vec<_>>(),
+        ["SHOW"]
+    );
+    assert_eq!(p.run(&Fixture::default()).output(), ["Y", "H"]);
+    assert!(parse(&src.replace("reqproto(*no)", "")).is_err());
+    assert!(parse(&src.replace("reqproto(*no)", "pgminfo(*no) reqproto(*no)")).is_err());
+    let warning = src
+        .replace("reqproto(*no)", "")
+        .replace("*require", "*warn")
+        .replace("ctl-opt", "ctl-opt genlvl(10)");
+    let p = parse(&warning).unwrap();
+    assert!(p.modules()[0].warnings()[0].contains("HIDDEN"));
+    assert_eq!(p.run(&Fixture::default()).output(), ["Y", "H"]);
+    assert!(parse(&warning.replace("genlvl(10)", "genlvl(9)")).is_err());
+}
+#[test]
+fn concurrent_contracts() {
+    let src = "**free\nctl-opt thread(*concurrent); dsply sumdown(5); dcl-proc sumdown serialize; dcl-pi *n int(10); n int(10) value; end-pi; if n=0; return 0; endif; return n+sumdown(n-1); end-proc;";
+    assert!(parse(&src.replace("*concurrent", "*serialize")).is_err());
+    for source in [
+        src.to_string(),
+        src.replace("*concurrent", "*serialize")
+            .replace("sumdown serialize", "sumdown"),
+    ] {
+        let p = parse(&source).unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let r = p.run(&Fixture::default());
+                    assert_eq!(r.error, None);
+                    assert_eq!(r.output(), ["15"]);
+                });
+            }
+        });
+    }
+}
+#[test]
+fn build_attributes() {
+    let src = "**free\nctl-opt text('Notes') copyright('Test') aut(*use) bnddir('ONE':'TWO') indent('..') optimize(*full) prfdta(*col); dsply 'ok';";
+    let p = parse(src).unwrap();
+    let a = p.modules()[0].attributes();
+    assert_eq!(a["TEXT"], ["Notes"]);
+    assert_eq!(a["COPYRIGHT"], ["Test"]);
+    assert_eq!(a["AUT"], ["*USE"]);
+    assert_eq!(a["BNDDIR"], ["ONE", "TWO"]);
+    assert_eq!(a["INDENT"], [".."]);
+    assert_eq!(p.run(&Fixture::default()).output(), ["ok"]);
+    assert!(parse(&src.replace("*full", "*basic")).is_err());
+    assert!(parse(&src.replace("*use", "*open")).is_err());
+}
+#[test]
+fn performance_options() {
+    let f = Fixture {
+        observe: [
+            "*PROFILE.ENTRY",
+            "*PROFILE.PROCEDURES",
+            "*PROFILE.EXTERNAL",
+            "*PROFILE.STEPS",
+        ]
+        .map(String::from)
+        .to_vec(),
+        ..Default::default()
+    };
+    for (mode, procs, external) in [
+        ("*pep", "0", "0"),
+        ("*entryexit", "2", "0"),
+        ("*full", "2", "2"),
+    ] {
+        let src = format!(
+            "**free\nctl-opt optimize(*full) prfdta(*col) enbpfrcol({mode}); go(); go(); dcl-proc go; callp send('done'); end-proc;"
+        );
+        for (flag, enabled) in [("*col", true), ("*nocol", false)] {
+            let r = parse(&src.replace("*col", flag)).unwrap().run(&f);
+            assert_eq!(r.error, None);
+            assert_eq!(r.observed["*PROFILE.ENTRY"], "1");
+            assert_eq!(r.observed["*PROFILE.PROCEDURES"], procs);
+            assert_eq!(r.observed["*PROFILE.EXTERNAL"], external);
+            assert_eq!(r.observed["*PROFILE.STEPS"] != "0", enabled);
+        }
+    }
+}

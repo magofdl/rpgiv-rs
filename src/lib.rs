@@ -20,7 +20,9 @@ pub use display_dds::parse_display_dds;
 mod files;
 mod fixed;
 mod legacy;
+mod module;
 mod printer;
+pub use module::ModuleInfo;
 mod rpg3;
 pub use rpg3::{
     Inspection, Migration, convert_rpg3, convert_rpg3_with_members, inspect_rpg3, parse_rpg3,
@@ -212,6 +214,7 @@ pub struct Statement {
 pub type Block = Vec<Statement>;
 #[derive(Debug)]
 pub struct Program {
+    modules: Vec<ModuleInfo>,
     forms: printer::Forms,
     edit: scalar::EditOptions,
     cycle: bool,
@@ -541,6 +544,7 @@ struct Machine<'a> {
     remaining: usize,
     expr_depth: usize,
     remainder: Option<Value>,
+    profile: module::Profile,
     print_positions: Map<String, printer::Position>,
     pages: Map<String, usize>,
     feedback_cursor: Map<String, usize>,
@@ -1022,6 +1026,9 @@ impl Machine<'_> {
     fn step(&mut self, p: &Program, pc: usize) -> Res<usize> {
         use Op::*;
         let next = pc + 1;
+        if p.modules[self.frames.last().map_or(0, |f| f.unit)].first("PRFDTA") == Some("*COL") {
+            self.profile.steps += 1;
+        }
         match &p.body[pc].op {
             ExitProgram => {
                 self.frames.clear();
@@ -1146,7 +1153,11 @@ impl Machine<'_> {
                 let Some(&(start, true)) = p.routines.get(&name) else {
                     return Err(format!("unknown entry {name}"));
                 };
-                if p.exits.contains_key(&start) || matches!(p.body[start].op, Signature(..)) {
+                if p.exits.contains_key(&start)
+                    || matches!(p.body[start].op, Signature(..))
+                    || p.modules[0].first("ENBPFRCOL").is_some()
+                    || p.modules[0].serialized.contains_key(&name)
+                {
                     self.apply(&name, &[])?;
                     return Ok(p.body.len());
                 }
@@ -1579,6 +1590,8 @@ impl Machine<'_> {
                     || p.routines.get(k).is_some_and(|&(start, is_proc)| {
                         is_proc
                             && (p.exits.contains_key(&start)
+                                || p.modules[0].serialized.contains_key(k)
+                                || p.modules[0].first("ENBPFRCOL").is_some()
                                 || matches!(p.body[start].op, Signature(..)))
                     })
                     || self.prototypes.contains_key(k)
@@ -1708,6 +1721,7 @@ impl Program {
         limit: usize,
         hits: Option<&mut Map<usize, [u64; 2]>>,
     ) -> Report {
+        let _gate = self.root_lock();
         let (db, layouts) = match files::prepare(self, fixture) {
             Ok(v) => v,
             Err(e) => {
@@ -1727,6 +1741,7 @@ impl Program {
             hits,
             db,
             remainder: None,
+            profile: Default::default(),
             print_positions: Map::new(),
             pages: Map::new(),
             feedback_cursor: Map::new(),
@@ -1797,6 +1812,17 @@ impl Program {
                 .err();
         }
         for key in &fixture.observe {
+            let metric = match key.to_ascii_uppercase().as_str() {
+                "*PROFILE.STEPS" => Some(m.profile.steps),
+                "*PROFILE.PROCEDURES" => Some(m.profile.procedures),
+                "*PROFILE.EXTERNAL" => Some(m.profile.external),
+                "*PROFILE.ENTRY" => Some(usize::from(self.modules[0].first("ENBPFRCOL").is_some())),
+                _ => None,
+            };
+            if let Some(n) = metric {
+                m.report.observed.insert(key.clone(), n.to_string());
+                continue;
+            }
             let k = key.to_ascii_uppercase();
             let k = if k == "SQLCOD" && m.vars.contains_key("SQLCODE") {
                 "SQLCODE".to_owned()

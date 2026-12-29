@@ -400,6 +400,13 @@ impl Machine<'_> {
             temporary.push(id);
             frame.locals.as_mut().unwrap().get_mut(&name).unwrap().1 = Value::Heap(id);
         }
+        let _guard = p.procedure_lock(&name, &self.frames)?;
+        if matches!(
+            p.modules[frame.unit].first("ENBPFRCOL"),
+            Some("*FULL" | "*ENTRYEXIT")
+        ) {
+            self.profile.procedures += 1;
+        }
         self.frames.push(frame);
         let mut res = self.function_body(start + offset, depth + 1);
         if let Some(&exit) = p.exits.get(&start) {

@@ -228,3 +228,25 @@ fn definition(k: &str, a: &[Tok]) -> bool {
         _ => true,
     }
 }
+
+pub(crate) fn module_option(key: &str, raw: &[String]) -> bool {
+    let tokens: Vec<_> = raw
+        .iter()
+        .map(|s| {
+            let (kind, text) = if let Some(lit) = s.strip_prefix(char::from(39)) {
+                (Kind::Text, lit)
+            } else if s.bytes().all(|b| b.is_ascii_digit()) {
+                (Kind::Number, s.as_str())
+            } else {
+                (Kind::Word, s.as_str())
+            };
+            Tok {
+                kind,
+                text: text.into(),
+                at: (0, 0),
+                column: 0,
+            }
+        })
+        .collect();
+    valid(key, &tokens)
+}

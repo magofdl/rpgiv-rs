@@ -282,3 +282,9 @@ run language::motion file PRTCTL
 run language::motion special *PLACE
 run language::old_print legacy EXCPT
 run language::print_buffers file PRINTER
+run language::interface_contracts control GENLVL PGMINFO REQPREXP
+run language::interface_contracts procedure PGMINFO REQPROTO
+run language::concurrent_contracts control THREAD
+run language::concurrent_contracts procedure SERIALIZE
+run language::performance_options control OPTIMIZE PRFDTA ENBPFRCOL
+run language::bind_models control DFTNAME STGMDL

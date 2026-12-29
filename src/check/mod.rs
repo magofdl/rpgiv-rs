@@ -8,6 +8,7 @@ pub use binding::{BindInventory, BindReport, Provider, Resolution, Symbols, asse
 pub use pointers::{StorageLink, check_shared_storage, storage_links};
 mod catalog;
 mod control;
+pub(crate) use control::module_option;
 mod expand;
 mod model;
 mod operands;

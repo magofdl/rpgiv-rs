@@ -1282,6 +1282,7 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
         .is_some_and(|l| l.trim().eq_ignore_ascii_case("**free"));
     let mut free = full;
     let mut exports = std::collections::BTreeSet::new();
+    let mut module = ModuleInfo::default();
     let mut edit = scalar::EditOptions::default();
     let mut user_nulls = false;
     let mut warn_assert = None;
@@ -1659,6 +1660,7 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                             &mut debug,
                             &mut edit,
                             &mut user_nulls,
+                            &mut module,
                         )
                         .map_err(|e| format!("line {line}: {e}"))?;
                     continue;
@@ -1670,8 +1672,36 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                 {
                     return Err(format!("line {line}: mismatched interface name"));
                 }
-                if tokens.peek() == "DCL-PROC" && tokens.0.get(2).is_some_and(|x| x == "EXPORT") {
-                    exports.insert(tokens.0[1].clone());
+                if tokens.peek() == "DCL-PROC" && tokens.0.len() >= 2 {
+                    let name = tokens.0[1].clone();
+                    let mut opts = Tokens(tokens.0.split_off(2));
+                    while !opts.0.is_empty() {
+                        match opts.get()?.as_str() {
+                            "EXPORT" if exports.insert(name.clone()) => {
+                                tokens.0.push_back("EXPORT".into())
+                            }
+                            "REQPROTO" if module.exempt.insert(name.clone()) => {
+                                opts.need("(")?;
+                                opts.need("*NO")?;
+                                opts.need(")")?
+                            }
+                            "PGMINFO" if !module.selected.contains_key(&name) => {
+                                opts.need("(")?;
+                                let yes = opts.eat("*YES");
+                                if !yes {
+                                    opts.need("*NO")?
+                                }
+                                opts.need(")")?;
+                                module.selected.insert(name.clone(), yes);
+                            }
+                            "SERIALIZE"
+                                if module
+                                    .serialized
+                                    .insert(name.clone(), Default::default())
+                                    .is_none() => {}
+                            kw => return Err(format!("invalid procedure option {kw}")),
+                        }
+                    }
                 }
                 if !user_nulls && tokens.0.iter().any(|s| s == "*NULLIND" || s == "%NULLIND") {
                     return Err("null indicators require ALWNULL(*USRCTL)".into());
@@ -1870,6 +1900,8 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
     data.load(&mut body)?;
     let mut result = link(body, decl.templates, exports)?;
     state.collect(&mut result.body, unit)?;
+    module.finish(&result)?;
+    result.modules.push(module);
     result.edit = edit;
     result.shared = state.finish()?;
     Ok(result)
@@ -2040,6 +2072,7 @@ pub(super) fn link(
         }
     }
     Ok(Program {
+        modules: vec![],
         forms: printer::Forms::compile(&body)?,
         edit: Default::default(),
         cycle: !body.iter().any(|s| matches!(s.op, Op::Entry(_))),
@@ -2456,6 +2489,7 @@ impl Tokens {
         debug: &mut Option<bool>,
         edit: &mut scalar::EditOptions,
         user_nulls: &mut bool,
+        module: &mut ModuleInfo,
     ) -> Res<()> {
         if self.0.is_empty() {
             return Err("empty CTL-OPT".into());
@@ -2527,6 +2561,37 @@ impl Tokens {
                         }
                     }
                     self.need(")")?
+                }
+                key @ ("GENLVL" | "PGMINFO" | "REQPREXP" | "THREAD" | "DFTNAME" | "OPTIMIZE"
+                | "PRFDTA" | "STGMDL" | "ALLOC" | "COPYRIGHT" | "TEXT" | "AUT"
+                | "BNDDIR" | "INDENT" | "ENBPFRCOL") => {
+                    self.need("(")?;
+                    let mut raw = vec![];
+                    while !self.eat(")") {
+                        raw.push(self.get()?)
+                    }
+                    if !check::module_option(key, &raw)
+                        || key == "DFTNAME"
+                            && (!raw[0].starts_with(name_start)
+                                || !raw[0].chars().all(name_char)
+                                || raw[0].len() > 10)
+                    {
+                        return Err(format!("invalid control operand for {key}"));
+                    }
+                    let values = raw
+                        .into_iter()
+                        .step_by(2)
+                        .map(|s| s.strip_prefix(char::from(39)).unwrap_or(&s).to_owned())
+                        .collect::<Vec<_>>();
+                    if key == "BNDDIR" || key == "COPYRIGHT" {
+                        module
+                            .attributes
+                            .entry(key.into())
+                            .or_default()
+                            .extend(values)
+                    } else if module.attributes.insert(key.into(), values).is_some() {
+                        return Err(format!("duplicate {key}"));
+                    }
                 }
                 _ => return Err("unsupported CTL-OPT".into()),
             }

@@ -242,6 +242,7 @@ pub fn link_modules(main: &str, modules: &[&str], members: &Row) -> Res<Program>
                 return Err(format!("conflicting template {name}"));
             }
         }
+        root.modules.extend(p.modules);
         root.exports.extend(p.exports);
         services.extend(p.body.drain(entry + 1..));
         p.body.pop();
@@ -293,6 +294,15 @@ pub fn link_modules(main: &str, modules: &[&str], members: &Row) -> Res<Program>
         }
     }
     let mut p = parser::link(body, root.templates, root.exports)?;
+    let mut model = None;
+    for module in &root.modules {
+        if let Some(value @ ("*TERASPACE" | "*SNGLVL")) = module.first("STGMDL")
+            && model.replace(value).is_some_and(|old| old != value)
+        {
+            return Err("conflicting module storage models".into());
+        }
+    }
+    p.modules = root.modules;
     p.edit = root.edit;
     p.shared = root.shared;
     p.owners = owners;
