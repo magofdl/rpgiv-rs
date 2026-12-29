@@ -59,6 +59,14 @@ impl Inventory {
             }
             IsoDate(a) | Dec(a, ..) | Trim(a, _) | Subdt(a, _) | AsText(a) => self.expr(a, f),
             Apply(name, args) => {
+                if name == "%SHTDN" {
+                    self.require("context", "SHTDN", f.context.contains_key("SHTDN"))
+                }
+                if matches!(name.as_str(), "%DATECHAR" | "%DATEDEC")
+                    && matches!(args.get(1),Some(Lit(Value::Text(fmt))) if matches!(fmt.as_str(),"*JOBRUN"|"*LONGJOBRUN"))
+                {
+                    self.require("context", "DATFMT", f.context.contains_key("DATFMT"))
+                }
                 if !name.starts_with('%') {
                     self.references.insert(name.clone());
                 }
@@ -66,8 +74,8 @@ impl Inventory {
             }
             Check(args) | Lookup(args) | Xlate(args) | Substring(args) => self.args(args, f),
             Address(k) => self.operation("paddr", k),
-            Lit(_) | Var(_) | Fill(_) | Size(_) | Elem(_) | Eof(_) | Equal(_) | Found(_)
-            | IoError => (),
+            Selected(_) | Lit(_) | Var(_) | Fill(_) | Size(_) | Elem(_) | Eof(_) | Equal(_)
+            | Found(_) | IoError => (),
         }
     }
     fn args(&mut self, args: &[Expr], f: &Fixture) {
@@ -355,6 +363,8 @@ impl Program {
                 | Like(_, _, Some(e))
                 | Set(_, e)
                 | Display(e)
+                | ForEach(_, e, _)
+                | Selector(_, e)
                 | If(e, _)
                 | While(e, _)
                 | Until(e)

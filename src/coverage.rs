@@ -43,6 +43,7 @@ impl Coverage<'_> {
                 Op::If(..) => ("if", pc),
                 Op::While(..) => ("dow", pc),
                 Op::Until(..) => ("dou", pc),
+                Op::ForEach(..) => ("for-each", pc),
                 Op::For(..) => ("for", pc),
                 Op::Monitor(handler) => ("monitor_error", handler - 1),
                 _ => continue,

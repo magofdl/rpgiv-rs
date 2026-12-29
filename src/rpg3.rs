@@ -682,6 +682,9 @@ impl Draft {
                 op,
                 "SETON"
                     | "SETOF"
+                    | "TESTB"
+                    | "TESTN"
+                    | "SHTDN"
                     | "READC"
                     | "READ"
                     | "READP"
@@ -740,6 +743,7 @@ impl Draft {
                     | "MULT"
                     | "DIV"
                     | "DO"
+                    | "SQRT"
                     | "MVR"
                     | "TIME"
                     | "MOVE"
@@ -835,6 +839,31 @@ impl Draft {
                 inputs
             }
             "TIME" if a.is_empty() && b.is_empty() && name(r) => format!("r3 time({r}:'{order}');"),
+            "SQRT" if a.is_empty() && operand(b) && name(r) => format!("{r}=%sqrt({b});"),
+            "OPEN" | "CLOSE" if a.is_empty() && name(b) && r.is_empty() => format!("{op} {b};"),
+            "MHHZO" | "MHLZO" | "MLHZO" | "MLLZO" | "BITON" | "BITOF"
+                if a.is_empty() && operand(b) && name(r) =>
+            {
+                let op = if op == "BITOF" { "BITOFF" } else { op };
+                format!("r3 {op}({r}:{b});")
+            }
+            "SHTDN" if empty && flags[1].is_empty() && flags[2].is_empty() => {
+                format!("{}=%shtdn;", indicator(flags[0])?)
+            }
+            "TESTN" if a.is_empty() && b.is_empty() && name(r) && !col(54, 59).is_empty() => {
+                let flags = &padded[53..59];
+                if !flags.bytes().all(|v| v.is_ascii_digit() || v == b' ') {
+                    return Err("invalid indicators".into());
+                }
+                format!("r3 testn({r}:'{flags}');")
+            }
+            "TESTB" if a.is_empty() && operand(b) && name(r) && !col(54, 59).is_empty() => {
+                let flags = &padded[53..59];
+                if !flags.bytes().all(|v| v.is_ascii_digit() || v == b' ') {
+                    return Err("invalid indicators".into());
+                }
+                format!("r3 testb({r}:{b}:'{flags}');")
+            }
             "MVR" if after_div && a.is_empty() && b.is_empty() && name(r) => {
                 format!("r3 mvr({r});")
             }

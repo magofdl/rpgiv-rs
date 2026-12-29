@@ -135,7 +135,29 @@ dsply %max(scores(1) : scores(3));
   combinations outside the tested forms can be rejected.
 - READPE and RPG/400 REDPE use synthetic keyed rows. A key mismatch leaves
   the next group available to READP. File permissions and feedback come
-  from the fixture. %OPEN currently checks automatically opened disk files.
+  from the fixture. %OPEN tracks automatic and explicit disk file opens.
+
+- Use `DCL-F bins KEYED USROPN` to start with a closed disk file. The
+  fixture still supplies the DDS and rows at setup. OPEN and CLOSE reset
+  the cursor and release the current record. Reopening retains local writes.
+  This does not model job-level shared open data paths or device sessions.
+- `SELECT expression` evaluates its subject once. Use WHEN-IS for equality
+  and WHEN-IN for membership. The IN operator accepts an inclusive %RANGE,
+  %LIST, scalar array, %SUBARR or %SPLIT. FOR-EACH snapshots the collection
+  on entry and charges the execution and storage budgets. Array-valued
+  expressions are limited to these contexts. Empty split tokens are skipped.
+- Fixed DO supports an explicit counter and limit or an unbounded *HIVAL
+  loop subject to the step limit. SQRT and %SQRT reject negative values
+  and truncate irrational roots at 63 decimal places before assignment.
+  Fixed ADDDUR and SUBDUR use the ISO arithmetic described above.
+- For %CHAR and %DEC date conversions with *JOBRUN or *LONGJOBRUN, supply
+  `context.DATFMT` such as `"*DMY"`. Supply `context.SHTDN` as `"0"` or
+  `"1"` for SHTDN and %SHTDN. %PROC returns the local procedure name.
+- BITON, BITOFF (BITOF in RPG/400) and TESTB use one-byte fields and bit
+  numbers 0 through 7 from the most significant bit. Zone moves copy the
+  high nibble of the specified end byte. *ALLX repeats hexadecimal bytes in
+  fixed CHAR fields. %CHARCOUNT is limited to ASCII text. RPG/400 TESTN
+  recognizes decimal digits and a final ASCII overpunch.
 
 Review individual tests and the unmapped rows before relying on a feature.
 The listing bundles compare diagnostics and layouts only. Use a target

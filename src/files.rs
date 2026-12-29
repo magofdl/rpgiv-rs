@@ -46,6 +46,7 @@ pub(super) struct Database {
     pub(super) unqualified_fields: Map<String, BTreeSet<String>>,
     globals: Vec<(String, Kind)>,
     pub files: Map<String, File>,
+    pub(super) closed: BTreeSet<String>,
     pub equal: Map<String, bool>,
     aliases: Map<String, String>,
 }
@@ -460,6 +461,39 @@ impl<'a> Machine<'a> {
         rows.get(id)
             .unwrap_or_else(|| &file.appended[id - rows.len()])
     }
+    pub(super) fn change_file_state(&mut self, k: &str, open: bool) -> Res<()> {
+        if !self.db.files.contains_key(k) {
+            return Err(format!("unknown disk file {k}"));
+        }
+        if self.db.closed.contains(k) != open {
+            return Err(format!(
+                "file {k} already {}",
+                if open { "open" } else { "closed" }
+            ));
+        }
+        self.permit(if open { "OPEN" } else { "CLOSE" }, k)?;
+        let f = self.db.files.get_mut(k).ok_or("unknown disk file")?;
+        f.position = 0;
+        f.current = None;
+        if open {
+            self.db.closed.remove(k);
+        } else {
+            self.db.closed.insert(k.into());
+        }
+        self.flags(k, false, false, Some(false));
+        self.io_error = false;
+        Ok(())
+    }
+    fn is_closed(&mut self, k: &str, handle: bool) -> Res<bool> {
+        if !self.db.closed.contains(k) {
+            return Ok(false);
+        }
+        if !handle {
+            return Err(format!("closed file {k}"));
+        }
+        self.io_error = true;
+        Ok(true)
+    }
     pub(super) fn access(&mut self, a: &Access) -> Res<()> {
         self.access_into(a, None)
     }
@@ -472,6 +506,9 @@ impl<'a> Machine<'a> {
             .unwrap_or_else(|| a.file.clone());
         let k = &name;
         self.io_error = false;
+        if self.is_closed(k, a.handle)? {
+            return Ok(());
+        }
         let Some(file) = self.db.files.get_mut(k) else {
             if receiver.is_none() && a.op == "CHAIN" && a.keys.len() == 1 {
                 let v = self.eval(&a.keys[0])?.render();
@@ -676,6 +713,9 @@ impl<'a> Machine<'a> {
             .get(name)
             .map_or(name, String::as_str)
             .to_owned();
+        if self.is_closed(&k, false)? {
+            return Ok(());
+        }
         let Some(file) = self.db.files.get(&k) else {
             return self.output(name, None);
         };
@@ -735,6 +775,9 @@ impl<'a> Machine<'a> {
             .get(name)
             .map_or(name, String::as_str)
             .to_owned();
+        if self.is_closed(&k, false)? {
+            return Ok(());
+        }
         let file = self.db.files.get(&k).ok_or("undeclared disk file")?;
         if !file.update {
             return Err("expected update file".into());
@@ -769,6 +812,9 @@ impl<'a> Machine<'a> {
             .map(String::as_str)
             .unwrap_or(name)
             .to_owned();
+        if self.is_closed(&k, handle)? {
+            return Ok(());
+        }
         let Some(file) = self.db.files.get(&k) else {
             if handle && self.permit("UPDATE", name).is_err() {
                 self.io_error = true;

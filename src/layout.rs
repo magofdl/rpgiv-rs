@@ -43,6 +43,19 @@ impl Machine<'_> {
             return self.eval(e);
         };
         match (t, s.as_str()) {
+            (Kind::Char(w), _) if s.starts_with("*ALLX") => {
+                let bytes = s.as_bytes()[5..]
+                    .chunks_exact(2)
+                    .map(|pair| {
+                        u8::from_str_radix(
+                            std::str::from_utf8(pair).map_err(|_| "invalid hex")?,
+                            16,
+                        )
+                        .map_err(|_| "invalid hex")
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(Value::image(bytes.into_iter().cycle().take(*w).collect()))
+            }
             (Kind::Char(w), "*ZERO" | "*ZEROS") => Ok(Value::Text("0".repeat(*w))),
             (_, "*ZERO" | "*ZEROS") => self.eval(e),
             (Kind::Int, "*HIVAL") => decimal("2147483647"),

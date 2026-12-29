@@ -160,7 +160,7 @@ fn invalid_inputs() {
     assert!(parse_dds(&d.replace("K NUM", "K AREA")).is_err());
     for s in [
         "dcl-f bins usage(*output);",
-        "dcl-f bins usropn;",
+        "dcl-f bins usropn usropn;",
         "dcl-ds x extname('BINS') prefix(p); end-ds;",
         "kfld x;",
         "klist y;",

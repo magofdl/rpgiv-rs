@@ -11,6 +11,12 @@ pub(super) fn validate(op: &str, args: &[Expr]) -> Res<()> {
     let ok = matches!(
         (op, args),
         ("CAT" | "CATP", [Expr::Var(_), _, _, _])
+            | (
+                "MHHZO" | "MHLZO" | "MLHZO" | "MLLZO" | "BITON" | "BITOFF",
+                [Expr::Var(_), _]
+            )
+            | ("TESTN", [Expr::Var(_), Expr::Lit(Value::Text(_))])
+            | ("TESTB", [Expr::Var(_), _, Expr::Lit(Value::Text(_))])
             | ("DIV", [Expr::Var(_), _, _])
             | (
                 "MOVE"
@@ -84,9 +90,103 @@ impl Machine<'_> {
         }
         self.assign(k, self.convert(k, &dst)?)
     }
+    fn test_flags(&mut self, expr: &Expr, values: [bool; 3]) -> Res<()> {
+        let Expr::Lit(Value::Text(flags)) = expr else {
+            return Err("expected flags".into());
+        };
+        if flags.len() != 6 || !flags.is_ascii() {
+            return Err("bad indicators".into());
+        }
+        for (i, set) in values.into_iter().enumerate() {
+            let flag = &flags[2 * i..2 * i + 2];
+            if flag == "  " {
+                continue;
+            }
+            if !flag.bytes().all(|v| v.is_ascii_digit()) || flag == "00" {
+                return Err("invalid indicator".into());
+            }
+            self.assign(&format!("*IN{flag}"), Value::Flag(set))?
+        }
+        Ok(())
+    }
     pub(super) fn legacy(&mut self, op: &str, args: &[Expr]) -> Res<()> {
         let k = field(&args[0])?;
         match op {
+            "TESTN" => {
+                if !matches!(self.field(k)?.0, Kind::Char(_)) {
+                    return Err("TESTN requires fixed character".into());
+                }
+                let bytes = self.field(k)?.1.bytes()?;
+                let digits = bytes.trim_ascii_start();
+                let numeric = digits.split_last().is_some_and(|(last, leading)| {
+                    leading.iter().all(u8::is_ascii_digit)
+                        && matches!(last,b'0'..=b'9'|b'A'..=b'R'|b'{'|b'}')
+                });
+                let spaces = bytes[..bytes.len() - digits.len()]
+                    .iter()
+                    .all(|v| *v == b' ');
+                self.test_flags(
+                    &args[1],
+                    [
+                        numeric && digits.len() == bytes.len(),
+                        numeric && spaces && digits.len() < bytes.len(),
+                        spaces && digits.is_empty(),
+                    ],
+                )
+            }
+            "MHHZO" | "MHLZO" | "MLHZO" | "MLLZO" => {
+                let src = field(&args[1])?;
+                if !matches!(self.field(k)?.0, Kind::Char(_))
+                    || !matches!(self.field(src)?.0, Kind::Char(_))
+                {
+                    return Err("zone move requires fixed character fields".into());
+                }
+                let source = self.field(src)?.1.bytes()?;
+                let mut dest = self.field(k)?.1.bytes()?;
+                let i = if op.as_bytes()[1] == b'H' {
+                    0
+                } else {
+                    source.len() - 1
+                };
+                let j = if op.as_bytes()[2] == b'H' {
+                    0
+                } else {
+                    dest.len() - 1
+                };
+                dest[j] = (dest[j] & 15) | (source[i] & 240);
+                self.assign(k, Value::image(dest))
+            }
+            "BITON" | "BITOFF" | "TESTB" => {
+                let mask = match &args[1] {
+                    Expr::Lit(Value::Text(s))
+                        if (1..=8).contains(&s.len())
+                            && s.bytes().all(|b| matches!(b, b'0'..=b'7')) =>
+                    {
+                        s.bytes().fold(0u8, |m, b| m | (128 >> (b - b'0')))
+                    }
+                    Expr::Var(src) if self.field(src)?.0 == Kind::Char(1) => {
+                        self.field(src)?.1.bytes()?[0]
+                    }
+                    _ => return Err("expected bit numbers or a one-byte mask".into()),
+                };
+                if self.field(k)?.0 != Kind::Char(1) {
+                    return Err("expected one-byte bit field".into());
+                }
+                let byte = self.field(k)?.1.bytes()?[0];
+                if op == "TESTB" {
+                    let v = byte & mask;
+                    self.test_flags(&args[2], [v == 0, v != 0 && v != mask, v == mask])
+                } else {
+                    self.assign(
+                        k,
+                        Value::image(vec![if op == "BITON" {
+                            byte | mask
+                        } else {
+                            byte & !mask
+                        }]),
+                    )
+                }
+            }
             "LAYOUT" | "FORMAT" | "RENAME" => Ok(()), // validated in file preparation
             "STATUS" => {
                 let layout = self.layouts.get(k).ok_or("missing status layout")?;

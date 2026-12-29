@@ -105,3 +105,34 @@ pub(super) fn shift(s: &str, unit: &str, n: i128, require_timestamp: bool) -> Re
     }
     Ok(Value::Text(result))
 }
+
+pub(super) fn format_date(date: &str, fmt: &str) -> Res<String> {
+    let (y, m, d) = functions::components(date)?;
+    let yy = y % 100;
+    let ordinal = d
+        + (1..m)
+            .map(|i| length(y.into(), i.into()) as u32)
+            .sum::<u32>();
+    if matches!(fmt, "*JUL" | "*DMY" | "*MDY" | "*YMD") && !(1940..=2039).contains(&y)
+        || matches!(fmt, "*CYMD" | "*CDMY" | "*CMDY") && !(1900..=2899).contains(&y)
+    {
+        return Err("year outside date format range".into());
+    }
+    let c = (y / 100).saturating_sub(19);
+    Ok(match fmt {
+        "*ISO" | "*JIS" => date.to_owned(),
+        "*USA" | "*MDYY" => format!("{m:02}/{d:02}/{y:04}"),
+        "*EUR" => format!("{d:02}.{m:02}.{y:04}"),
+        "*DMYY" => format!("{d:02}/{m:02}/{y:04}"),
+        "*YYMD" => format!("{y:04}/{m:02}/{d:02}"),
+        "*CYMD" => format!("{c}{yy:02}/{m:02}/{d:02}"),
+        "*CMDY" => format!("{c}{m:02}/{d:02}/{yy:02}"),
+        "*CDMY" => format!("{c}{d:02}/{m:02}/{yy:02}"),
+        "*DMY" => format!("{d:02}/{m:02}/{yy:02}"),
+        "*MDY" => format!("{m:02}/{d:02}/{yy:02}"),
+        "*YMD" => format!("{yy:02}/{m:02}/{d:02}"),
+        "*JUL" => format!("{yy:02}/{ordinal:03}"),
+        "*LONGJUL" => format!("{y:04}/{ordinal:03}"),
+        _ => return Err("unsupported date conversion".into()),
+    })
+}

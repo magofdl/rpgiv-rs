@@ -7,7 +7,7 @@ fn workstation_declaration() {
 }
 
 #[test]
-fn standalone_usropn_gap() {
+fn standalone_usropn() {
     let result = parse("**free\ndcl-f stock keyed usropn; open stock; close stock;");
-    assert!(matches!(result, Err(e) if e.contains("unsupported file keyword USROPN")));
+    result.unwrap();
 }

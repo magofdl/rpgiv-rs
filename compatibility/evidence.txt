@@ -89,7 +89,7 @@ run dispatch::fixed_dispatch_and_numeric_text operation TESTN LEAVESR
 run dispatch::discard_and_strings definition VARCHAR
 run dispatch::discard_and_strings function %TRIMR %REM
 run extended::variants function %CHECK %SUBDT
-gap matrix_parse::standalone_usropn_gap file USROPN
+parse matrix_parse::standalone_usropn file USROPN
 native c47f53e5ce0c68776c6f217380e9258b29b07be0873fe90cddc71be0cabcb5f7 definition LIKEFILE
 native 3d2aef38a40b1b52168350e675a47531b279a3a92fb9ca373d5ce83bf90e3613 definition LIKEFILE
 native 71d34fe24c3a260acaf8a6fa5a6e20a61f7b3162bb844d7f33e5808d17200d4f definition TEMPLATE
@@ -162,3 +162,25 @@ check check::external_alias_precedes_prefix_and_extfld definition ALIAS EXTFLD
 run expansion::argument_metadata function %PARMS %PARMNUM %PASSED
 run expansion::right_adjust operation EVALR
 run expansion::calendar_durations function %DAYS %MONTHS %YEARS %TIMESTAMP %HOURS %MINUTES %SECONDS %MSECONDS
+run inventory_more::lifecycle operation OPEN CLOSE
+run inventory_more::lifecycle file USROPN
+run inventory_more::lifecycle function %OPEN
+run inventory_more::old_files legacy OPEN CLOSE
+run inventory_more::numeric operation SQRT MVR
+run inventory_more::numeric function %SQRT
+run inventory_more::numeric legacy SQRT
+run inventory_more::converted_dates special *CYMD *CDMY *CMDY *YYMD *DMYY *MDYY *JUL *LONGJUL *JOBRUN *LONGJOBRUN
+run inventory_more::fixed_calendar operation ADDDUR SUBDUR
+run inventory_more::byte_cards operation BITON BITOFF TESTB MHHZO MHLZO MLHZO MLLZO
+run inventory_more::byte_cards legacy BITON BITOF TESTB MHHZO MHLZO MLHZO MLLZO
+run inventory_more::selections operation WHEN-IS WHEN-IN
+run inventory_more::selections function %RANGE %LIST
+run inventory_more::loops operation DO END
+run inventory_more::loops legacy ITER
+run inventory_more::numeric_indicators legacy TESTN
+run inventory_more::collections operation FOR-EACH
+run inventory_more::collections function %SUBARR %SPLIT
+run inventory_more::context_and_bytes function %CHARCOUNT %PROC %SHTDN
+run inventory_more::context_and_bytes special *ALLX
+run inventory_more::context_and_bytes operation SHTDN
+run inventory_more::context_and_bytes legacy SHTDN

@@ -115,6 +115,40 @@ impl Tokens {
             _ => Err(format!("unsupported type or size {t}")),
         }
     }
+    fn collection(&mut self) -> Res<Expr> {
+        let arity = match self.peek() {
+            "%LIST" => 1..=128,
+            "%SUBARR" => 2..=3,
+            "%SPLIT" => 1..=2,
+            _ => return Ok(Expr::Var(self.field_name()?)),
+        };
+        let name = self.get()?;
+        self.need("(")?;
+        let args = self.args()?;
+        if !arity.contains(&args.len()) {
+            return Err(format!("invalid {name} operands"));
+        }
+        Ok(Expr::Apply(name, args))
+    }
+    fn membership(&mut self, value: Expr) -> Res<Expr> {
+        if !matches!(self.peek(), "%LIST" | "%RANGE") {
+            return Ok(Expr::Apply(
+                "%INARRAY".into(),
+                vec![value, self.collection()?],
+            ));
+        }
+        let op = self.get()?;
+        if !matches!(op.as_str(), "%RANGE" | "%LIST") {
+            return Err("IN requires %LIST or %RANGE".into());
+        }
+        self.need("(")?;
+        let mut args = self.args()?;
+        if args.is_empty() || op == "%RANGE" && args.len() != 2 {
+            return Err(format!("invalid {op} operands"));
+        }
+        args.insert(0, value);
+        Ok(Expr::Apply(op, args))
+    }
     fn expr(&mut self, min: u8) -> Res<Expr> {
         use Expr::*;
         let mut x = match self.peek() {
@@ -152,7 +186,19 @@ impl Tokens {
                 }
                 Fill(s)
             }
-            "%PARMS" => {
+            "*ALLX" => {
+                self.get()?;
+                let hex = self.get()?;
+                if !hex.starts_with(char::from(39))
+                    || hex.len() < 3
+                    || hex.len() % 2 == 0
+                    || !hex[1..].bytes().all(|c| c.is_ascii_hexdigit())
+                {
+                    return Err("expected complete hexadecimal bytes".into());
+                }
+                Fill(format!("*ALLX{}", &hex[1..]))
+            }
+            "%PROC" | "%SHTDN" | "%PARMS" => {
                 let name = self.get()?;
                 if self.eat("(") {
                     self.need(")")?
@@ -234,8 +280,14 @@ impl Tokens {
                 self.get()?;
                 self.need("(")?;
                 let e = self.expr(0)?;
-                self.need(")")?;
-                AsText(Box::new(e))
+                if self.eat(":") {
+                    let fmt = self.get()?;
+                    self.need(")")?;
+                    Apply("%DATECHAR".into(), vec![e, Lit(Value::Text(fmt))])
+                } else {
+                    self.need(")")?;
+                    AsText(Box::new(e))
+                }
             }
             "%LOOKUP" => {
                 self.get()?;
@@ -307,24 +359,30 @@ impl Tokens {
                 self.need("(")?;
                 let e = self.expr(0)?;
                 self.need(":")?;
-                let p = self.size()?;
-                self.need(":")?;
-                let s = self.size()?;
-                self.need(")")?;
-                if !(1..=63).contains(&p) || s > p {
-                    return Err("invalid %DEC precision".into());
-                }
-                if name == "%DEC" {
-                    Dec(Box::new(e), p, s)
+                if name == "%DEC" && self.peek().starts_with('*') {
+                    let fmt = self.get()?;
+                    self.need(")")?;
+                    Apply("%DATEDEC".into(), vec![e, Lit(Value::Text(fmt))])
                 } else {
-                    Apply(
-                        name,
-                        vec![
-                            e,
-                            Lit(Value::Num(Number::from_integer(p.into()))),
-                            Lit(Value::Num(Number::from_integer(s.into()))),
-                        ],
-                    )
+                    let p = self.size()?;
+                    self.need(":")?;
+                    let s = self.size()?;
+                    self.need(")")?;
+                    if !(1..=63).contains(&p) || s > p {
+                        return Err("invalid %DEC precision".into());
+                    }
+                    if name == "%DEC" {
+                        Dec(Box::new(e), p, s)
+                    } else {
+                        Apply(
+                            name,
+                            vec![
+                                e,
+                                Lit(Value::Num(Number::from_integer(p.into()))),
+                                Lit(Value::Num(Number::from_integer(s.into()))),
+                            ],
+                        )
+                    }
                 }
             }
             "%XLATE" => {
@@ -374,7 +432,7 @@ impl Tokens {
             let p = match self.peek() {
                 "OR" => 1,
                 "AND" => 2,
-                "=" | "<>" | "<" | ">" | "<=" | ">=" => 3,
+                "IN" | "=" | "<>" | "<" | ">" | "<=" | ">=" => 3,
                 "+" | "-" => 5,
                 "*" | "/" => 6,
                 _ => break,
@@ -383,7 +441,9 @@ impl Tokens {
                 break;
             }
             let op = self.get()?;
-            if matches!(op.as_str(), "+" | "-")
+            if op == "IN" {
+                x = self.membership(x)?;
+            } else if matches!(op.as_str(), "+" | "-")
                 && matches!(
                     self.peek(),
                     "%DAYS"
@@ -513,6 +573,10 @@ impl Tokens {
             Op::Declare(k, t, v)
         } else if self.eat("EXEC") {
             self.sql()?
+        } else if matches!(self.peek(), "OPEN" | "CLOSE") && self.0.get(1).is_some_and(|s| s != "=")
+        {
+            let open = self.get()? == "OPEN";
+            Op::FileState(self.name()?, open)
         } else if self.eat("DCL-F") {
             self.file_spec()?
         } else if self.eat("CALL") || self.eat("CALLB") {
@@ -553,6 +617,10 @@ impl Tokens {
             Op::Else(0)
         } else if self.eat("ENDIF") {
             Op::EndIf
+        } else if self.eat("FOR-EACH") {
+            let item = self.field_name()?;
+            self.need("IN")?;
+            Op::ForEach(item, self.collection()?, 0)
         } else if self.eat("FOR") {
             let k = self.field_name()?;
             self.need("=")?;
@@ -750,6 +818,7 @@ fn lex(line: &str) -> Res<Vec<String>> {
                                 | "IF"
                                 | "ELSEIF"
                                 | "WHEN"
+                                | "WHEN-IS"
                                 | "DOW"
                                 | "DOU"
                                 | ";"
@@ -776,6 +845,8 @@ fn lex(line: &str) -> Res<Vec<String>> {
                     || s.eq_ignore_ascii_case("dcl")
                     || s.eq_ignore_ascii_case("end")
                     || s.eq_ignore_ascii_case("on")
+                    || s.eq_ignore_ascii_case("for")
+                    || s.eq_ignore_ascii_case("when")
                     || s.eq_ignore_ascii_case("ctl"))
                     && it.next_if_eq(&'-').is_some()
                 {
@@ -1117,10 +1188,23 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                 if tokens.peek() == "DCL-PROC" && tokens.0.get(2).is_some_and(|x| x == "EXPORT") {
                     exports.insert(tokens.0[1].clone());
                 }
-                if let Some(op) = decl
+                let mut manual = false;
+                if tokens.peek() == "DCL-F"
+                    && let Some(idx) =
+                        tokens.0.iter().enumerate().skip(2).find_map(|(i, t)| {
+                            (t == "USROPN" && tokens.0[i - 1] != "(").then_some(i)
+                        })
+                {
+                    tokens.0.remove(idx);
+                    manual = true;
+                }
+                if let Some(mut op) = decl
                     .statement(tokens)
                     .map_err(|e| format!("line {line}: {e}"))?
                 {
+                    if matches!(op, Op::EndDo(_)) && matches!(fixed_op.as_str(), "END" | "ENDDO") {
+                        op = Op::FixedEnd(fixed_op == "END")
+                    }
                     if entry.is_some()
                         && !matches!(
                             op,
@@ -1145,7 +1229,21 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                             op: Op::Entry(entry.take().unwrap()),
                         })
                     }
-                    body.push(Statement { line, op })
+                    let closed = if manual {
+                        let (Op::File(spec) | Op::QualifiedFile(spec)) = &op else {
+                            return Err("USROPN requires disk file".into());
+                        };
+                        Some(spec.name.clone())
+                    } else {
+                        None
+                    };
+                    body.push(Statement { line, op });
+                    if let Some(k) = closed {
+                        body.push(Statement {
+                            line,
+                            op: Op::InitiallyClosed(k),
+                        })
+                    }
                 }
             } else {
                 buf.push_back(tok);
@@ -1227,6 +1325,15 @@ pub(super) fn link(
     for i in 0..body.len() {
         let line = body[i].line;
         let bad = || format!("line {line}: mismatched block");
+        if let FixedEnd(generic) = body[i].op {
+            let start = *stack.last().ok_or_else(bad)?;
+            body[i].op = match body[start].op {
+                For(..) => EndFor(0),
+                While(..) | Until(..) => EndDo(0),
+                If(..) | Else(..) if generic => EndIf,
+                _ => return Err(bad()),
+            }
+        }
         match &body[i].op {
             ResultField(..) if !stack.is_empty() => return Err(bad()),
             Legacy(k, _)
@@ -1256,7 +1363,7 @@ pub(super) fn link(
                 let start = *stack
                     .iter()
                     .rev()
-                    .find(|&&j| matches!(body[j].op, While(..) | Until(..) | For(..)))
+                    .find(|&&j| matches!(body[j].op, While(..) | Until(..) | For(..) | ForEach(..)))
                     .ok_or_else(bad)?;
                 body[i].op = if matches!(body[i].op, Iter(_)) {
                     Iter(start)
@@ -1264,7 +1371,7 @@ pub(super) fn link(
                     Leave(start)
                 };
             }
-            Monitor(..) | If(..) | While(..) | Until(..) | For(..) => stack.push(i),
+            Monitor(..) | If(..) | While(..) | Until(..) | For(..) | ForEach(..) => stack.push(i),
             OnError(_) | EndMon | Else(_) | EndIf | EndDo(_) | EndFor(_) | End(_) => {
                 let start = stack.pop().ok_or_else(bad)?;
                 let (before, after) = body.split_at_mut(i);
@@ -1283,7 +1390,7 @@ pub(super) fn link(
                         *target = i + 1;
                         *back = start
                     }
-                    (For(_, _, _, _, _, target), EndFor(back)) => {
+                    (For(_, _, _, _, _, target) | ForEach(_, _, target), EndFor(back)) => {
                         *target = i + 1;
                         *back = start
                     }
@@ -1639,6 +1746,7 @@ impl Tokens {
 // Lower successive WHEN arms to nested IF / ELSE blocks so only the first match runs.
 #[derive(Default)]
 struct Selection {
+    key: Option<usize>,
     arms: usize,
     fallback: bool,
 }
@@ -1650,16 +1758,23 @@ fn lower_select(
 ) -> Res<bool> {
     let bad = || format!("line {line}: invalid SELECT block");
     let first = t.peek();
-    if stack.last().is_some_and(|s| s.arms == 0) && first != "WHEN" {
+    if stack.last().is_some_and(|s| s.arms == 0) && !matches!(first, "WHEN" | "WHEN-IS" | "WHEN-IN")
+    {
         return Err(bad());
     }
+    let key = body.len();
     let mut push = |op| body.push(Statement { line, op });
     match first {
         "SELECT" => {
             t.get()?;
-            stack.push(Selection::default())
+            let mut s = Selection::default();
+            if !t.0.is_empty() {
+                s.key = Some(key);
+                push(Op::Selector(key, t.expr(0)?))
+            }
+            stack.push(s)
         }
-        "WHEN" | "OTHER" => {
+        "WHEN" | "WHEN-IN" | "WHEN-IS" | "OTHER" => {
             let arm = stack.last_mut().ok_or_else(bad)?;
             if arm.fallback {
                 return Err(bad());
@@ -1670,8 +1785,19 @@ fn lower_select(
             if t.eat("OTHER") {
                 arm.fallback = true
             } else {
-                t.need("WHEN")?;
-                push(Op::If(t.expr(0)?, 0));
+                let condition = if let Some(id) = arm.key {
+                    let subject = Expr::Selected(id);
+                    if t.eat("WHEN-IN") {
+                        t.membership(subject)?
+                    } else {
+                        t.need("WHEN-IS")?;
+                        Expr::Binary("=".into(), Box::new(subject), Box::new(t.expr(0)?))
+                    }
+                } else {
+                    t.need("WHEN")?;
+                    t.expr(0)?
+                };
+                push(Op::If(condition, 0));
                 arm.arms += 1
             }
         }

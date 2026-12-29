@@ -120,6 +120,29 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                 {
                     format!("{op} {}", col(36, 80))
                 }
+                "SHTDN"
+                    if a.is_empty()
+                        && col(36, 70).is_empty()
+                        && col(73, 80).is_empty()
+                        && col(71, 72).len() == 2
+                        && matches!(col(71, 72).parse::<u8>(), Ok(1..=99)) =>
+                {
+                    format!("*in{}=%shtdn", col(71, 72))
+                }
+                "TESTB"
+                    if a.is_empty()
+                        && !b.is_empty()
+                        && !r.is_empty()
+                        && col(64, 70).is_empty()
+                        && !col(71, 76).is_empty()
+                        && col(77, 80).is_empty() =>
+                {
+                    let flags = &line[70..76];
+                    if !flags.bytes().all(|v| v.is_ascii_digit() || v == b' ') {
+                        return Err("invalid indicators".into());
+                    }
+                    format!("r3 testb({r}:{b}:'{flags}')")
+                }
                 "TESTN"
                     if a.is_empty()
                         && b.is_empty()
@@ -323,7 +346,40 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                         _ => return Err("unexpected comparison result".into()),
                     }
                 }
-                "ADD" | "SUB" | "MULT" | "DIV" if !r.is_empty() && !b.is_empty() => {
+                "OPEN" | "CLOSE" if a.is_empty() && !b.is_empty() && r.is_empty() => {
+                    format!("{op} {b}")
+                }
+                "ADDDUR" | "SUBDUR" if !r.is_empty() => {
+                    let (amount, unit) = b.split_once(':').ok_or("missing duration unit")?;
+                    let unit = match unit.to_ascii_uppercase().as_str() {
+                        "*D" | "*DAYS" => "days",
+                        "*M" | "*MONTHS" => "months",
+                        "*Y" | "*YEARS" => "years",
+                        "*H" | "*HOURS" => "hours",
+                        "*MN" | "*MINUTES" => "minutes",
+                        "*S" | "*SECONDS" => "seconds",
+                        "*MS" | "*MSECONDS" => "mseconds",
+                        _ => return Err("unsupported duration unit".into()),
+                    };
+                    format!(
+                        "{r}={} {} %{unit}({amount})",
+                        if a.is_empty() { r } else { a },
+                        if op == "ADDDUR" { "+" } else { "-" }
+                    )
+                }
+                "MHHZO" | "MHLZO" | "MLHZO" | "MLLZO" | "BITON" | "BITOFF"
+                    if a.is_empty() && !b.is_empty() && !r.is_empty() =>
+                {
+                    format!("r3 {op}({r}:{b})")
+                }
+                "MVR" if a.is_empty() && b.is_empty() && !r.is_empty() => format!("r3 mvr({r})"),
+                "SQRT" if a.is_empty() && !b.is_empty() && !r.is_empty() => {
+                    format!("{r}=%sqrt({b})")
+                }
+                "DIV" if !r.is_empty() && !b.is_empty() => {
+                    format!("r3 div({r}:{}:{b})", if a.is_empty() { r } else { a })
+                }
+                "ADD" | "SUB" | "MULT" if !r.is_empty() && !b.is_empty() => {
                     let sign = match op.as_str() {
                         "ADD" => "+",
                         "SUB" => "-",
@@ -353,6 +409,11 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                 {
                     format!("{op} {b}")
                 }
+                "DO" if !b.is_empty() && !r.is_empty() => {
+                    format!("for {r} = {} to {b}", if a.is_empty() { "1" } else { a })
+                }
+                "DO" if a.is_empty() && b == "*HIVAL" && r.is_empty() => "dow *on".into(),
+                "END" if a.is_empty() && b.is_empty() && r.is_empty() => "enddo".into(),
                 "ENDFOR" | "ITER" | "SELECT" | "ENDSL" | "OTHER" | "LEAVESR" | "MONITOR"
                 | "ON-ERROR" | "ENDMON" | "LEAVE" | "ENDSR" | "ENDIF" | "ELSE" | "ENDDO"
                     if a.is_empty() && b.is_empty() && r.is_empty() =>

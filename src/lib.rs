@@ -65,6 +65,7 @@ pub enum Kind {
 }
 #[derive(Debug, Clone)]
 pub enum Expr {
+    Selected(usize),
     Lit(Value),
     Address(String),
     Fill(String),
@@ -108,12 +109,14 @@ pub enum Op {
     Display(Expr),
     Like(String, String, Option<Expr>),
     For(String, Expr, Expr, Expr, bool, usize),
+    ForEach(String, Expr, usize),
     EndFor(usize),
     If(Expr, usize),
     Else(usize),
     EndIf,
     While(Expr, usize),
     Until(Expr),
+    FixedEnd(bool),
     EndDo(usize),
     Begin(String, bool, usize),
     End(bool),
@@ -125,6 +128,9 @@ pub enum Op {
     Delete(String),
     Unlock(String),
     File(FileSpec),
+    Selector(usize, Expr),
+    InitiallyClosed(String),
+    FileState(String, bool),
     QualifiedFile(FileSpec),
     Receive(Access, String),
     ExternalDs(String, String, bool, bool),
@@ -389,6 +395,8 @@ pub struct Parameter {
 type Prototypes = Map<String, (Kind, String, Vec<Parameter>)>;
 #[derive(Default)]
 struct Frame {
+    iterations: Map<usize, std::vec::IntoIter<Value>>,
+    selections: Map<usize, Value>,
     invalid_decimal: std::collections::BTreeSet<String>,
     procedure: String,
     passed: usize,
@@ -423,6 +431,8 @@ struct Machine<'a> {
     found: Map<String, bool>,
     io_error: bool,
     vars: Fields,
+    iterations: Map<usize, std::vec::IntoIter<Value>>,
+    globals_selected: Map<usize, Value>,
     frames: Vec<Frame>,
     report: Report,
     bytes: usize,
@@ -735,6 +745,43 @@ impl Machine<'_> {
                     .unwrap_or(false),
             )),
             Expr::IoError => Ok(Value::Flag(self.io_error)),
+            Expr::Apply(k, args) if k == "%INARRAY" => {
+                let value = self.eval(&args[0])?;
+                for item in self.collection(&args[1])? {
+                    if matches!(binary("=", value.clone(), item)?, Value::Flag(true)) {
+                        return Ok(Value::Flag(true));
+                    }
+                }
+                Ok(Value::Flag(false))
+            }
+            Expr::Selected(key) => self
+                .frames
+                .last()
+                .map(|f| &f.selections)
+                .unwrap_or(&self.globals_selected)
+                .get(key)
+                .cloned()
+                .ok_or("missing SELECT value".into()),
+            Expr::Apply(k, args) if matches!(k.as_str(), "%LIST" | "%RANGE") => {
+                let value = self.eval(&args[0])?;
+                if k == "%RANGE" {
+                    let low = self.eval(&args[1])?;
+                    let high = self.eval(&args[2])?;
+                    return Ok(Value::Flag(
+                        matches!(binary(">=", value.clone(), low)?, Value::Flag(true))
+                            && matches!(binary("<=", value, high)?, Value::Flag(true)),
+                    ));
+                }
+                for item in &args[1..] {
+                    if matches!(
+                        binary("=", value.clone(), self.eval(item)?)?,
+                        Value::Flag(true)
+                    ) {
+                        return Ok(Value::Flag(true));
+                    }
+                }
+                Ok(Value::Flag(false))
+            }
             Expr::Apply(k, args) => self.apply(k, args),
             Expr::Dec(e, p, s) => {
                 let v = match self.eval(e)? {
@@ -1043,6 +1090,39 @@ impl Machine<'_> {
                     return Ok(*to);
                 }
             }
+            ForEach(item, expr, to) => {
+                let mut values = self.collection(expr)?.into_iter();
+                let first = values.next();
+                self.frames
+                    .last_mut()
+                    .map(|f| &mut f.iterations)
+                    .unwrap_or(&mut self.iterations)
+                    .insert(pc, values);
+                self.hit(pc, first.is_some());
+                if let Some(v) = first {
+                    self.assign(item, v)?
+                } else {
+                    return Ok(*to);
+                }
+            }
+            EndFor(start) if matches!(p.body[*start].op, ForEach(..)) => {
+                let ForEach(item, ..) = &p.body[*start].op else {
+                    unreachable!()
+                };
+                let val = self
+                    .frames
+                    .last_mut()
+                    .map(|f| &mut f.iterations)
+                    .unwrap_or(&mut self.iterations)
+                    .get_mut(start)
+                    .ok_or("inactive FOR-EACH")?
+                    .next();
+                self.hit(*start, val.is_some());
+                if let Some(v) = val {
+                    self.assign(item, v)?;
+                    return Ok(start + 1);
+                }
+            }
             EndFor(start) => {
                 let For(k, _, limit, step, down, _) = &p.body[*start].op else {
                     unreachable!()
@@ -1072,6 +1152,7 @@ impl Machine<'_> {
                 }
             }
             Else(to) | Begin(_, _, to) => return Ok(*to),
+            FixedEnd(_) => return Err("unlinked fixed terminator".into()),
             EndDo(to) => match &p.body[*to].op {
                 Until(e) => {
                     let done = self.test(e)?;
@@ -1101,6 +1182,18 @@ impl Machine<'_> {
                     .map_err(|_| "invalid subfile key")?;
                 self.fetch_subfile(k, Some(n))?
             }
+            Selector(key, expr) => {
+                let v = self.eval(expr)?;
+                self.frames
+                    .last_mut()
+                    .map(|f| &mut f.selections)
+                    .unwrap_or(&mut self.globals_selected)
+                    .insert(*key, v);
+            }
+            InitiallyClosed(k) => {
+                self.db.closed.insert(k.clone());
+            }
+            FileState(k, open) => self.change_file_state(k, *open)?,
             File(spec) => self.open_file(spec, false)?,
             QualifiedFile(spec) => self.open_file(spec, true)?,
             Receive(a, k) => self.access_into(a, Some(k))?,
@@ -1304,6 +1397,8 @@ impl Program {
             found: Map::new(),
             io_error: false,
             vars: Map::new(),
+            iterations: Map::new(),
+            globals_selected: Map::new(),
             frames: vec![],
             report: Report::default(),
             bytes: 0,

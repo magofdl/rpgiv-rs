@@ -7,7 +7,7 @@ pub(super) fn arity(k: &str) -> Option<std::ops::RangeInclusive<usize>> {
     Some(match k {
         "%PARMNUM" | "%PASSED" | "%HIVAL" | "%LOVAL" | "%OPEN" | "%ABS" | "%INT" | "%INTH"
         | "%UNS" | "%UNSH" | "%LEN" | "%DECPOS" | "%BITNOT" | "%XFOOT" => 1..=1,
-        "%TIMESTAMP" => 1..=1,
+        "%CHARCOUNT" | "%SQRT" | "%TIMESTAMP" => 1..=1,
         "%CONCAT" => 3..=64,
         "%LEFT" | "%RIGHT" | "%CONCATARR" => 2..=2,
         "%LOOKUPNE" | "%LOOKUPGE" | "%LOOKUPGT" | "%LOOKUPLE" | "%LOOKUPLT" => 2..=4,
@@ -75,7 +75,90 @@ fn better(k: &str, a: &Value, b: &Value) -> Res<bool> {
     ))
 }
 impl Machine<'_> {
+    // Materialize once so expressions in the source are not re-evaluated per iteration.
+    pub(super) fn collection(&mut self, expr: &Expr) -> Res<Vec<Value>> {
+        let mut out = Vec::new();
+        let (name, first, count) = match expr {
+            Expr::Var(name) => (name, 1, None),
+            Expr::Apply(op, args) if op == "%LIST" => {
+                for arg in args {
+                    self.tick()?;
+                    let value = self.eval(arg)?;
+                    self.charge(64 + value.render().len())?;
+                    out.push(value)
+                }
+                return Ok(out);
+            }
+            Expr::Apply(op, args) if op == "%SPLIT" => {
+                let input = self.eval(&args[0])?;
+                let input = text(&input)?;
+                let mut delimiters = [false; 128];
+                if let Some(sep) = args.get(1) {
+                    for b in text(&self.eval(sep)?)?.bytes() {
+                        delimiters[b as usize] = true
+                    }
+                } else {
+                    delimiters[b' ' as usize] = true
+                }
+                for part in input
+                    .split(|ch: char| delimiters[ch as usize])
+                    .filter(|s| !s.is_empty())
+                {
+                    self.tick()?;
+                    self.charge(64 + part.len())?;
+                    out.push(Value::Text(part.into()))
+                }
+                return Ok(out);
+            }
+            Expr::Apply(op, args) if op == "%SUBARR" => {
+                let Expr::Var(name) = &args[0] else {
+                    return Err("expected array".into());
+                };
+                let start = positive(self.eval(&args[1])?)?;
+                let count = args.get(2).map(|n| positive(self.eval(n)?)).transpose()?;
+                (name, start, count)
+            }
+            _ => return Err("expected collection".into()),
+        };
+        if first > 65535 || count.is_some_and(|n| n > 65536 - first) {
+            return Err("array bounds".into());
+        }
+        for index in first..first + count.unwrap_or(65536 - first) {
+            self.tick()?;
+            let key = format!("{name}({index})");
+            if count.is_none() && index > first && self.slot(&key).is_err() {
+                break;
+            }
+            let value = self.field(&key)?.1.clone();
+            self.charge(64 + value.render().len())?;
+            out.push(value)
+        }
+        Ok(out)
+    }
     pub(super) fn builtin_scalar(&mut self, k: &str, args: &[Expr]) -> Res<Value> {
+        if matches!(k, "%DATECHAR" | "%DATEDEC") {
+            let value = self.eval(&args[0])?;
+            let Expr::Lit(Value::Text(fmt)) = &args[1] else {
+                return Err("expected date format".into());
+            };
+            let default = self.fixture.context.get("DATFMT").map(String::as_str);
+            let effective = match fmt.as_str() {
+                "*JOBRUN" => default.ok_or("missing DATFMT")?,
+                "*LONGJOBRUN" => match default {
+                    Some("*DMY") => "*DMYY",
+                    Some("*MDY") => "*MDYY",
+                    Some("*YMD") => "*YYMD",
+                    Some("*JUL") => "*LONGJUL",
+                    _ => return Err("invalid DATFMT".into()),
+                },
+                _ => fmt,
+            };
+            let rendered = calendar::format_date(text(&value)?, effective)?;
+            if k == "%DATEDEC" {
+                return decimal(&rendered.replace(['-', '/', '.'], ""));
+            }
+            return Ok(Value::Text(rendered));
+        }
         if k == "%TIMESTAMP" {
             let v = self.eval(&args[0])?;
             return calendar::shift(text(&v)?, "%DAYS", 0, true);
@@ -121,6 +204,22 @@ impl Machine<'_> {
                 result.push_str(&s)
             }
             return Ok(Value::Text(result));
+        }
+        if k == "%SHTDN" {
+            return match self.fixture.context.get("SHTDN").map(String::as_str) {
+                Some("1") => Ok(Value::Flag(true)),
+                Some("0") => Ok(Value::Flag(false)),
+                _ => Err("expected SHTDN context 0 or 1".into()),
+            };
+        }
+        if k == "%PROC" {
+            return self
+                .frames
+                .iter()
+                .rev()
+                .find(|f| f.locals.is_some())
+                .map(|f| Value::Text(f.procedure.clone()))
+                .ok_or("expected named procedure".into());
         }
         if matches!(k, "%PARMS" | "%PARMNUM" | "%PASSED") {
             let frame = self
@@ -174,7 +273,7 @@ impl Machine<'_> {
             };
             if k == "%OPEN" {
                 if self.db.files.contains_key(name) {
-                    return Ok(Value::Flag(true));
+                    return Ok(Value::Flag(!self.db.closed.contains(name)));
                 }
                 return Err("unknown disk file".into());
             }
@@ -206,6 +305,15 @@ impl Machine<'_> {
         let values = args.iter().map(|e| self.eval(e)).collect::<Res<Vec<_>>>()?;
         let v = &values[0];
         match k {
+            "%SQRT" => {
+                let n = number(v.clone())?;
+                if n.is_negative() {
+                    return Err("negative square root".into());
+                }
+                let scale = pow(63);
+                let raw = (n * &scale * &scale).to_integer().sqrt();
+                Ok(Value::Num(Number::new(raw, scale)))
+            }
             "%ABS" => Ok(Value::Num(number(v.clone())?.abs())),
             "%DECH" => {
                 let (p, s) = (count(&values[1])? as u32, count(&values[2])? as u32);
@@ -237,6 +345,7 @@ impl Machine<'_> {
                 Ok(best.clone())
             }
             "%DECPOS" => Err("expected numeric field".into()),
+            "%CHARCOUNT" => Ok(integer(text(v)?.chars().count())),
             "%LEN" => Ok(integer(v.bytes()?.len())),
             "%BITAND" | "%BITOR" | "%BITXOR" | "%BITNOT" => {
                 let mut a = v.bytes()?;
