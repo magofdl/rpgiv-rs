@@ -1,10 +1,24 @@
 # rpgiv-rs
 
-[Measure RPG compatibility evidence](compatibility/README.md) across 653 inventory entries with the Rust test suite.
-
 **Test RPG III and RPG IV business logic locally before you change it.** This Rust library and CLI support a subset of RPG III (RPG/400) and fixed-form, free-form, and mixed RPG IV. You can repeat a test without connecting to an IBM i server or changing live records.
 
 [Install the CLI on Windows, Linux or macOS](#install-the-cli) · [Download a release](https://github.com/magofdl/rpgiv-rs/releases/latest)
+
+## What's new in [v0.1.6](https://github.com/magofdl/rpgiv-rs/releases/tag/v0.1.6)
+
+- **Test file handling across procedures.** Define a qualified input file with `TEMPLATE`, create an instance with `LIKEFILE`, and pass it to a procedure. Check that the caller's next read continues from the same cursor. Use `EXTFILE` to select the input table and `RENAME` to change the record format name.
+- **Check record layouts and data transfers.** Exercise `ALIAS`, `PREFIX` and `EXTFLD` on external data structures, compile-time arrays, wide character fields and binary numeric formats.
+- **Replay device and procedure behavior.** Test printer output, scripted workstation input, file errors and local transactions. Use an opaque fixture ID to test `%THIS` in an RPG callback without starting a JVM.
+- **Catch migration errors earlier.** [Check source units](#check-complete-units-before-compiling-on-ibm-i) for declaration, binding and dependency issues. Rust library users should review public enum and file specification changes before upgrading.
+
+### What the compatibility numbers mean
+
+**All 653 inventory entries have at least one passing local execution example** across 559 ILE RPG entries and 94 RPG/400 entries. A test can exercise several entries. The [compatibility report](compatibility/README.md) fails if any entry loses its last passing example. Run `python3 compatibility/report.py` from the repository root to generate the Markdown, CSV and JSON results.
+
+> [!IMPORTANT]
+> **100% refers to inventory entries with examples.** It does not measure every operand combination, [branch coverage in your program](#measure-branch-coverage) or equivalence with IBM i. A separate comparison used 29 synthetic cases derived from IBM i listings to check selected diagnostics and layouts. [See what still needs an IBM i server](#local-interpreter-or-ibm-i-server).
+
+### Try a migration comparison
 
 **Migrating an Edit File program to free-form ILE RPG?** [Replay a scripted editing session](#replaying-edit-file-sessions) against both versions. Check which rows changed, in what order, and whether exiting with F03 left the other rows untouched. RPG III support is experimental.
 
@@ -262,15 +276,17 @@ Use trusted inputs locally. When contributing examples or fixtures to this publi
 
 ## Install the CLI
 
-Pick the archive for the machine that will run the program from [GitHub Releases](https://github.com/magofdl/rpgiv-rs/releases). Download `SHA256SUMS` from the same release. The CLI includes SQLite and runs offline without Rust, Python or an IBM i connection.
+Choose your operating system and CPU below, then verify the archive against [SHA256SUMS](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.6/SHA256SUMS). The CLI includes SQLite and runs offline without Rust, Python or an IBM i connection.
 
-| Platform | Archive |
+| Platform | v0.1.6 download |
 | --- | --- |
-| Windows x64 | `rpgiv-windows-x64.zip` |
-| Linux x86_64 | `rpgiv-linux-x64.tar.gz` |
-| Linux aarch64 | `rpgiv-linux-arm64.tar.gz` |
-| macOS Intel | `rpgiv-macos-x64.tar.gz` |
-| macOS Apple Silicon | `rpgiv-macos-arm64.tar.gz` |
+| Windows x64 | [rpgiv-windows-x64.zip](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.6/rpgiv-windows-x64.zip) |
+| Linux x86_64 | [rpgiv-linux-x64.tar.gz](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.6/rpgiv-linux-x64.tar.gz) |
+| Linux aarch64 | [rpgiv-linux-arm64.tar.gz](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.6/rpgiv-linux-arm64.tar.gz) |
+| macOS Intel | [rpgiv-macos-x64.tar.gz](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.6/rpgiv-macos-x64.tar.gz) |
+| macOS Apple Silicon | [rpgiv-macos-arm64.tar.gz](https://github.com/magofdl/rpgiv-rs/releases/download/v0.1.6/rpgiv-macos-arm64.tar.gz) |
+
+All five targets passed [native build and package tests](https://github.com/magofdl/rpgiv-rs/actions/runs/52455993834) and [upgrade and rollback tests](https://github.com/magofdl/rpgiv-rs/actions/runs/52456826609) from v0.1.5 to v0.1.6 and back. For an existing portable installation, see [update instructions](#update-an-existing-installation). For other versions, use the archive and checksum file from the same [release](https://github.com/magofdl/rpgiv-rs/releases).
 
 On Windows, open PowerShell in the download directory. Check the hash before extracting into a fresh directory.
 
@@ -532,13 +548,13 @@ assert_eq!(report.output(), ["1", "14", "14", "7"]);
 - In free form or fixed-form EVAL, `slot=*hival;` and `slot=*loval;` assign the extremes of PACKED and ZONED fields. Three digits give 999 and -999. With the maximum in slot, `setgt ('A':slot) bins; readp bins;` retrieves the last row in group A if it exists. `SETGT *HIVAL` positions at the end of the entire file. For PACKED(4:1) the bounds are -999.9 and 999.9. The numeric functions `%LOVAL(field)` and `%HIVAL(field)` return the bounds without modifying the field.
 - `FOR i=1 TO %ELEM(v);`, `FOR i=4 BY 2 DOWNTO 1;`, ENDFOR, ITER, and LEAVE support integer counters and positive steps. The limit and step are reevaluated. %ELEM counts contiguous elements starting at 1. `*ALL'9'` fills CHAR or zero-scale decimal targets.
 - `%dec(%trim(raw):4:0)` converts decimal text with a decimal point and optional leading sign. MONITOR and ON-ERROR catch invalid text and overflow. `%xlate('ab':'ba':text:2)` translates simultaneously from the second position onward. The alphabets must be ASCII and equal in length.
-- Fixed form supports H options from the CTL-OPT subset, F DISK with optional QUALIFIED, D with INT(10), LIKE, external DS, scalar PR and PI, P with B or E in column 24 and EXPORT starting in column 44, and C loop operations and RETURN expressions. RPG IV I and O specifications remain unsupported. The limited primary cycle described above applies only to RPG III.
+- Fixed form supports H options from the CTL-OPT subset, F DISK with optional QUALIFIED, D with INT(10), LIKE, external DS, scalar PR and PI, P with B or E in column 24 and EXPORT starting in column 44, and C loop operations and RETURN expressions. The local printer model supports selected fixed O specifications for exception output and first-page headings. General I and O specifications remain outside this subset. The limited primary cycle described above applies only to RPG III.
 
 The [linking tests](tests/link.rs) cover invalid programs, two helpers with the same name, 16 nested pointer calls, rejection of level 17, keyed access, and comparison against a single source unit. Programs with procedures run on a scoped thread with a 16 MiB stack. Expression evaluation allows up to 128 levels. All units share the step budget.
 
 ## Current limitations and IBM i compatibility
 
-This partial model has not been validated for conformance on IBM i. It omits the full RPG cycle, EBCDIC/CCSID conversion, native zoned layouts, full intermediate precision rules, real external files, DDS references, general SQL, multidimensional arrays, and binary procedure linking. JSON fixtures supply file definitions. The grammar rejects unknown operations and layouts. Types, fields, and call targets are checked on executed paths, so unvisited branches may still contain errors.
+This partial model has not been validated for conformance on IBM i. It omits the full RPG cycle, general EBCDIC/CCSID conversion, native zoned layouts, full intermediate precision rules, real external files, DDS references, general SQL, multidimensional arrays, and binary procedure linking. JSON fixtures supply file definitions. The grammar rejects unknown operations and layouts. Types, fields, and call targets are checked on executed paths, so unvisited branches may still contain errors.
 
 Source files may contain ASCII instructions and UTF-8 free-form comments. The size limit is 1,000,000 bytes, with up to 128 tokens per RPG statement or 2,048 per EXEC SQL statement. The default step limit is 100,000. The iterative dispatcher allows 32 call frames and the function evaluator allows 16 nested procedure calls. Declarations and effect payloads share a cumulative 8 MiB budget. Each non-text declaration counts as 64 bytes and CHAR counts by width. These limits do not bound total process memory, JSON size, or CPU time. The CLI reads entire files into memory. Use trusted inputs.
 
