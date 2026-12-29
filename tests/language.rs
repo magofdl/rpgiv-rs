@@ -1838,3 +1838,80 @@ fn device_contexts() {
             .contains("not acquired")
     );
 }
+
+#[test]
+fn program_status() {
+    let f = Fixture {
+        date: Some("2028-12-24".into()),
+        context: [
+            ("JOB".into(), "001234/USER/TEST".into()),
+            ("ENTRY:X".into(), "14".into()),
+        ]
+        .into(),
+        ..Default::default()
+    };
+    let src="**free
+ ctl-opt dftname(sample) datedit(*ymd) dateyy(*warn) reqprexp(*require);
+ dcl-pi *n reqproto(*no); x packed(3); end-pi;
+ dcl-ds info psds;
+ program char(10) pos(1); job char(10) pos(244); user char(10) pos(254); num zoned(6) pos(264); today zoned(6) pos(270);
+ end-ds;
+ dcl-s total packed(4) noopt;
+ dcl-s day packed(8);
+ day=*date; total=x+num; dsply %trim(program); dsply %trim(job); dsply %trim(user); dsply total; dsply today; dsply udate; dsply %editc(day:'Y');";
+    let p = parse(src).unwrap();
+    assert_eq!(p.modules()[0].warnings().len(), 1);
+    let r = p.run(&f);
+    assert_eq!(r.error, None);
+    assert_eq!(
+        r.output(),
+        [
+            "SAMPLE",
+            "TEST",
+            "USER",
+            "1248",
+            "281224",
+            "281224",
+            "2028/12/24"
+        ]
+    );
+    assert!(parse(&src.replace("*warn", "*noallow")).is_err());
+    assert!(
+        parse(&src.replace("pos(244)", "pos(240)"))
+            .unwrap()
+            .run(&f)
+            .error
+            .is_some()
+    );
+    assert!(parse(&src.replace("end-pi;", "")).is_err());
+}
+#[test]
+fn named_external() {
+    let f = Fixture {
+        members: [(
+            "DDS:THING".into(),
+            "     A          R ITEM\n     A            SKU            2A".into(),
+        )]
+        .into(),
+        ..Default::default()
+    };
+    let p = parse("**free\ndcl-ds thing ext qualified; end-ds; thing.sku='X1'; dsply thing.sku;")
+        .unwrap();
+    assert_eq!(p.run(&f).output(), ["X1"]);
+    assert!(p.run(&Fixture::default()).error.is_some());
+}
+
+#[test]
+fn expression_precision() {
+    for (d, i, expected) in [
+        (30, 10, ["30", "5", "16", "2"]),
+        (31, 20, ["31", "6", "26", "2"]),
+        (63, 10, ["34", "9", "16", "2"]),
+    ] {
+        let r = run(&format!(
+            "ctl-opt decprec({d}) intprec({i}); dcl-s x packed(17:4); dcl-s y zoned(17:5); dcl-s a int(10); dcl-s b int(10); dcl-s c packed(6:2); dsply %len(x*y); dsply %decpos(x*y); dsply %len((a+b)*c); dsply %decpos((a+b)*c);"
+        ));
+        assert_eq!(r.output(), expected);
+    }
+    assert_eq!(run("ctl-opt decprec(30); dcl-s a packed(32:0); dcl-s b packed(5:2); dsply %len(a+b); dsply %decpos(a/b);").output(),["35","29"]);
+}

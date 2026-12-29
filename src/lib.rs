@@ -801,7 +801,7 @@ impl Machine<'_> {
     fn scalar(&self, e: &Expr) -> Option<Compact> {
         let value = match e {
             Expr::Lit(v) => v,
-            Expr::Var(k) => &self.field(k).ok()?.1,
+            Expr::Var(k) if !self.current_module().noopt.contains(k) => &self.field(k).ok()?.1,
             _ => return None,
         };
         match value {
@@ -1127,7 +1127,12 @@ impl Machine<'_> {
                 let idx = functions::positive(value).map_err(|_| "occurrence out of bounds")?;
                 self.select_occurrence(k, idx)?
             }
-            Positioned(name, len, fields) => self.positioned(name, *len, fields, None)?,
+            Positioned(name, len, fields) => {
+                self.positioned(name, *len, fields, None)?;
+                if self.current_module().psds.as_ref() == Some(name) {
+                    self.init_status(fields)?
+                }
+            }
             Declare(k, Kind::Record(layout), None) => {
                 self.declare_record(k, &Kind::Record(self.layout_name(layout)), 0)?
             }

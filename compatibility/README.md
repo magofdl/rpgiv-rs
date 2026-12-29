@@ -575,3 +575,13 @@ switches SAVEIND and positional SAVEDS state. New devices start with
 the initial snapshot. INDDS maps response keys to a positional 99-byte
 structure. SLN emits a StartLine effect for an ordinary format. The
 fixture models logical events, without terminal rendering or scheduling.
+
+A cycle-main `DCL-PI *N REQPROTO(*NO)` takes scalar inputs from
+`context["ENTRY:NAME"]`. PSDS exposes initial program, status, job
+(number/user/name) and date fields at documented positions. Other
+positions are rejected. EXT resolves DDS by structure name. Trailing
+NOOPT disables the compact arithmetic shortcut for standalone fields.
+DATEDIT selects numeric date order and Y editing with a slash. DATEYY
+diagnoses explicit short dates and UDATE/UYEAR. DECPREC and INTPREC
+control %LEN and %DECPOS metadata on arithmetic trees of numeric fields,
+without changing the exact rational evaluator.

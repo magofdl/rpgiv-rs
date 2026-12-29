@@ -313,3 +313,7 @@ run language::fixed_overflow control TRUNCNBR
 run language::exact_width special *EXACT
 run language::device_contexts file DEVID MAXDEV SAVEDS SAVEIND INDDS SLN
 run language::device_contexts special *FILE
+run language::expression_precision control DECPREC INTPREC
+run language::program_status control DATEDIT DATEYY
+run language::program_status definition REQPROTO PSDS NOOPT
+run language::named_external definition EXT

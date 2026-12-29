@@ -421,8 +421,7 @@ impl Machine<'_> {
             let date = self.fixture.date.as_deref().ok_or("missing date")?;
             let (y, m, d) = functions::components(date)?;
             return Ok(integer(match k {
-                "%UDATE" => m * 10000 + d * 100 + y % 100,
-                "%*DATE" => m * 1000000 + d * 10000 + y,
+                "%UDATE" | "%*DATE" => self.date_number(y, m, d, k == "%UDATE"),
                 "%UDAY" | "%*DAY" => d,
                 "%UMONTH" | "%*MONTH" => m,
                 "%UYEAR" => y % 100,
@@ -445,6 +444,23 @@ impl Machine<'_> {
         }
         if matches!(k, "%MINARR" | "%MAXARR" | "%XFOOT") {
             return self.aggregate(k, args);
+        }
+        if matches!(k, "%LEN" | "%DECPOS")
+            && matches!(args[0], Expr::Binary(..))
+            && let Some(p) = self.arithmetic_precision(&args[0], 0)?
+        {
+            let limit = match self.current_module().first("DECPREC") {
+                Some("63") => 63,
+                Some("31") => 31,
+                _ => 30,
+            }
+            .max(p.minimum);
+            let value = if k == "%LEN" {
+                p.digits.min(limit)
+            } else {
+                p.scale.min(limit.saturating_sub(p.digits - p.scale))
+            };
+            return Ok(integer(value as usize));
         }
         if matches!(k, "%LEN" | "%DECPOS")
             && let Expr::Var(name) = &args[0]
@@ -899,6 +915,22 @@ impl Machine<'_> {
         let digits = format!("{:0>p$}", raw.magnitude());
         if !*currency {
             match code.as_str() {
+                "Y" if !neg && s == 0 && matches!(p, 6 | 8) => {
+                    let split = if p == 8 && self.current_module().first("DATEDIT") == Some("*YMD")
+                    {
+                        4
+                    } else {
+                        2
+                    };
+                    let first = &digits[..split];
+                    let first = first.trim_start_matches('0');
+                    let first = if first.is_empty() { "0" } else { first };
+                    return Ok(Value::Text(format!(
+                        "{first:>split$}/{}/{}",
+                        &digits[split..split + 2],
+                        &digits[split + 2..]
+                    )));
+                }
                 "X" if !neg => return Ok(Value::Text(digits)),
                 "Z" => {
                     return Ok(Value::Text(format!(
@@ -957,5 +989,84 @@ impl Machine<'_> {
             _ => (),
         }
         Ok(Value::Text(format!("{result:>width$}")))
+    }
+}
+
+// Arithmetic metadata only. Querying a type must not execute either operand.
+struct Precision {
+    digits: u32,
+    scale: u32,
+    integer: bool,
+    minimum: u32,
+}
+impl Machine<'_> {
+    fn arithmetic_precision(&self, e: &Expr, depth: u8) -> Res<Option<Precision>> {
+        if depth >= 96 {
+            return Err("precision expression depth limit".into());
+        }
+        let module = self.current_module();
+        let ints = if module.first("INTPREC") == Some("20") {
+            20
+        } else {
+            10
+        };
+        if let Expr::Var(k) = e {
+            let (digits, scale, integer) = match self.slot(k)?.0 {
+                Kind::Int | Kind::Int3 => (ints, 0, true),
+                Kind::Int20 => (20, 0, true),
+                Kind::Unsigned(p) => (ints.max(p), 0, true),
+                Kind::Packed(p, s) | Kind::Decimal(p, s) | Kind::BinaryDecimal(p, s) => {
+                    (p, s, false)
+                }
+                _ => return Ok(None),
+            };
+            return Ok(Some(Precision {
+                digits,
+                scale,
+                integer,
+                minimum: match digits {
+                    0..=30 => 30,
+                    31 => 31,
+                    _ => 63,
+                },
+            }));
+        }
+        let Expr::Binary(op, l, r) = e else {
+            return Ok(None);
+        };
+        if !matches!(op.as_str(), "+" | "-" | "*" | "/")
+            || op == "/" && module.first("FLTDIV") == Some("*YES")
+        {
+            return Ok(None);
+        }
+        let (Some(a), Some(b)) = (
+            self.arithmetic_precision(l, depth + 1)?,
+            self.arithmetic_precision(r, depth + 1)?,
+        ) else {
+            return Ok(None);
+        };
+        let minimum = a.minimum.max(b.minimum);
+        if a.integer && b.integer && op != "/" {
+            return Ok(Some(Precision {
+                digits: a.digits.max(b.digits),
+                scale: 0,
+                integer: true,
+                minimum,
+            }));
+        }
+        let (x, y) = (a.digits - a.scale, b.digits - b.scale);
+        let (whole, scale) = match op.as_str() {
+            "+" | "-" => (x.max(y) + 1, a.scale.max(b.scale)),
+            "*" => (x + y, a.scale + b.scale),
+            _ => (x + b.scale, 63),
+        };
+        let limit = 63;
+        let scale = scale.min(limit - whole.min(limit));
+        Ok(Some(Precision {
+            digits: whole.min(limit) + scale,
+            scale,
+            integer: false,
+            minimum,
+        }))
     }
 }

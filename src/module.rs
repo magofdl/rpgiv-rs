@@ -7,6 +7,8 @@ use std::sync::{Mutex, MutexGuard};
 pub struct ModuleInfo {
     pub(crate) collation: Map<u8, u8>,
     pub(crate) normal: BTreeSet<String>,
+    pub(crate) noopt: BTreeSet<String>,
+    pub(crate) psds: Option<String>,
     pub(crate) panels: Map<String, screen::Panel>,
     pub(crate) arrays: array_io::Arrays,
     pub(crate) attributes: Map<String, Vec<String>>,
@@ -15,7 +17,7 @@ pub struct ModuleInfo {
     pub(crate) serialized: Map<String, Mutex<()>>,
     gate: Option<Mutex<()>>,
     interfaces: BTreeSet<String>,
-    warnings: Vec<String>,
+    pub(crate) warnings: Vec<String>,
 }
 impl ModuleInfo {
     pub fn attributes(&self) -> &Map<String, Vec<String>> {
@@ -340,5 +342,61 @@ impl Machine<'_> {
             return layout::decode(t, key, &data);
         }
         layout::decode(t, key, raw)
+    }
+}
+
+impl Machine<'_> {
+    pub(super) fn date_number(&self, y: u32, m: u32, d: u32, short: bool) -> u32 {
+        let year = if short { y % 100 } else { y };
+        let base = if short { 100 } else { 10000 };
+        match self.current_module().first("DATEDIT") {
+            Some("*YMD") => year * 10000 + m * 100 + d,
+            Some("*DMY") => (d * 100 + m) * base + year,
+            _ => (m * 100 + d) * base + year,
+        }
+    }
+    pub(super) fn init_status(&mut self, fields: &[(String, Kind, usize)]) -> Res<()> {
+        for (k, t, pos) in fields {
+            let value = match (pos, t) {
+                (1, Kind::Char(10)) => Value::Text(
+                    self.fixture
+                        .context
+                        .get("PGM")
+                        .map(String::as_str)
+                        .or_else(|| self.current_module().first("DFTNAME"))
+                        .ok_or("missing PSDS program name")?
+                        .into(),
+                ),
+                (11 | 16, Kind::Decimal(5, 0)) => t.init(),
+                (244 | 254, Kind::Char(10)) | (264, Kind::Decimal(6, 0)) => {
+                    let job = self.fixture.context.get("JOB").ok_or("missing PSDS job")?;
+                    let parts: Vec<_> = job.split('/').collect();
+                    let [id, user, name] = parts.as_slice() else {
+                        return Err("invalid PSDS job".into());
+                    };
+                    if !job.is_ascii()
+                        || name.len() > 10
+                        || user.len() > 10
+                        || id.len() != 6
+                        || !id.bytes().all(|x| x.is_ascii_digit())
+                    {
+                        return Err("invalid PSDS job".into());
+                    }
+                    match pos {
+                        244 => Value::Text(name.to_string()),
+                        254 => Value::Text(user.to_string()),
+                        _ => decimal(id)?,
+                    }
+                }
+                (270, Kind::Decimal(6, 0)) => {
+                    let (y, m, d) =
+                        functions::components(self.fixture.date.as_deref().ok_or("missing date")?)?;
+                    decimal(&self.date_number(y, m, d, true).to_string())?
+                }
+                _ => return Err(format!("unsupported PSDS subfield {k} at {pos}")),
+            };
+            self.assign(k, value)?
+        }
+        Ok(())
     }
 }

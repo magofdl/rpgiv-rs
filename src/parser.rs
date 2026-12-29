@@ -1401,6 +1401,8 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
     let mut decl = Declarations::default();
     let mut lists = Map::<String, Vec<Expr>>::new();
     let mut entry_fields = std::collections::BTreeSet::new();
+    let mut cycle_pi = false;
+    let mut cycle_seen = false;
     let mut reading_entry = false;
     let mut active = None::<String>;
     let mut in_ds = false;
@@ -1645,6 +1647,112 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                     && (tokens.0.is_empty() || tokens.peek().starts_with("END-"))
                 {
                     return Err("expected field after declaration keyword".into());
+                }
+                if tokens.peek() == "DCL-DS" && tokens.0.get(2).is_some_and(|s| s == "EXT") {
+                    tokens.0.remove(2);
+                    if !tokens.0.iter().any(|s| s == "EXTNAME") {
+                        let key = tokens.0[1].clone();
+                        for token in [
+                            ")".to_string(),
+                            format!("'{key}"),
+                            "(".into(),
+                            "EXTNAME".into(),
+                        ] {
+                            tokens.0.insert(2, token)
+                        }
+                    }
+                }
+                if tokens.peek() == "DCL-DS" && tokens.0.get(2).is_some_and(|s| s == "PSDS") {
+                    if unit != 0
+                        || tokens.0.len() != 3
+                        || module.psds.replace(tokens.0[1].clone()).is_some()
+                    {
+                        return Err("invalid or duplicate PSDS".into());
+                    }
+                    tokens.0.pop_back();
+                    tokens
+                        .0
+                        .extend(["LEN".into(), "(".into(), "429".into(), ")".into()]);
+                }
+                if tokens.peek() == "DCL-S"
+                    && tokens.0.len() > 3
+                    && tokens.0.back().is_some_and(|t| t == "NOOPT")
+                {
+                    module.noopt.insert(tokens.0[1].clone());
+                    tokens.0.pop_back();
+                }
+                if !matches!(tokens.peek(), "CTL-OPT" | "EXEC")
+                    && tokens.0.iter().any(|s| {
+                        matches!(
+                            s.as_str(),
+                            "UDATE" | "UYEAR" | "*DMY" | "*MDY" | "*YMD" | "*JUL"
+                        )
+                    })
+                {
+                    match module.first("DATEYY") {
+                        Some("*NOALLOW") => {
+                            return Err(format!("line {line}: two-digit year disabled"));
+                        }
+                        Some("*WARN") => module
+                            .warnings
+                            .push(format!("line {line}: severity 10: two-digit year")),
+                        _ => (),
+                    }
+                }
+                if tokens.peek() == "DCL-PI" && tokens.0.get(2).is_some_and(|s| s == "REQPROTO") {
+                    if unit != 0
+                        || entry.is_some()
+                        || cycle_seen
+                        || decl.block.is_some()
+                        || body.iter().any(|s| matches!(s.op, Op::Begin(..)))
+                    {
+                        return Err("misplaced cycle interface".into());
+                    }
+                    for text in ["DCL-PI", "*N", "REQPROTO", "(", "*NO", ")"] {
+                        tokens.need(text)?
+                    }
+                    if !tokens.0.is_empty() {
+                        return Err("unexpected interface option".into());
+                    }
+                    cycle_pi = true;
+                    cycle_seen = true;
+                    continue;
+                }
+                if cycle_pi {
+                    if tokens.eat("END-PI") {
+                        if !tokens.0.is_empty() {
+                            return Err("unexpected interface suffix".into());
+                        }
+                        cycle_pi = false;
+                        continue;
+                    }
+                    let key = tokens.name()?;
+                    let kind = tokens.kind()?;
+                    if !tokens.0.is_empty()
+                        || entry_fields.len() >= 32
+                        || !entry_fields.insert(key.clone())
+                        || !matches!(
+                            kind,
+                            Kind::Char(_) | Kind::Packed(..) | Kind::Decimal(..) | Kind::Int
+                        )
+                    {
+                        return Err("unsupported cycle parameter".into());
+                    }
+                    body.push(Statement {
+                        line,
+                        op: Op::Declare(key.clone(), kind, None),
+                    });
+                    body.push(Statement {
+                        line,
+                        op: Op::Legacy(
+                            "INPUT".into(),
+                            vec![
+                                Expr::Var(key.clone()),
+                                Expr::Lit(Value::Text(format!("ENTRY:{key}"))),
+                            ],
+                        ),
+                    });
+                    continue;
                 }
                 if members.is_some() {
                     state.prepare(&mut tokens, decl.block.as_ref(), unit)?;
@@ -2150,6 +2258,9 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
         || module.first("CHARCOUNT") == Some("*NATURAL") && module.first("CHARCOUNTTYPES").is_none()
     {
         return Err("expected CHARCOUNTTYPES(*UTF16)".into());
+    }
+    if cycle_pi {
+        return Err("unterminated cycle interface".into());
     }
     let translation = module.first("FTRANS").map(str::to_owned);
     if unit != 0 && !module.arrays.specs.is_empty() {
@@ -2845,15 +2956,18 @@ impl Tokens {
                         return Err(format!("duplicate {key}"));
                     }
                 }
-                key @ ("ALTSEQ" | "SRTSEQ" | "LANGID" | "ALWUPD" | "FLTDIV" | "FIXNBR"
-                | "TRUNCNBR" | "CHARCOUNT" | "CHARCOUNTTYPES" | "FTRANS" | "GENLVL"
-                | "PGMINFO" | "REQPREXP" | "THREAD" | "DFTNAME" | "OPTIMIZE" | "PRFDTA"
-                | "STGMDL" | "ALLOC" | "COPYRIGHT" | "TEXT" | "AUT" | "BNDDIR"
-                | "INDENT" | "ENBPFRCOL") => {
+                key @ ("INTPREC" | "DECPREC" | "DATEDIT" | "DATEYY" | "ALTSEQ" | "SRTSEQ"
+                | "LANGID" | "ALWUPD" | "FLTDIV" | "FIXNBR" | "TRUNCNBR" | "CHARCOUNT"
+                | "CHARCOUNTTYPES" | "FTRANS" | "GENLVL" | "PGMINFO" | "REQPREXP"
+                | "THREAD" | "DFTNAME" | "OPTIMIZE" | "PRFDTA" | "STGMDL" | "ALLOC"
+                | "COPYRIGHT" | "TEXT" | "AUT" | "BNDDIR" | "INDENT" | "ENBPFRCOL") => {
                     self.need("(")?;
                     let mut raw = vec![];
                     while !self.eat(")") {
                         raw.push(self.get()?)
+                    }
+                    if key == "DATEDIT" && raw.len() != 1 {
+                        return Err("custom separator unsupported".into());
                     }
                     if !check::module_option(key, &raw)
                         || key == "DFTNAME"
