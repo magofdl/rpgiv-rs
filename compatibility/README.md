@@ -591,3 +591,11 @@ types and compatible return values. /OVERLOAD DETAIL records candidate
 names in ModuleInfo::overload_listing(). Local RTNPARM counts the hidden
 return slot in %PARMS and %PARMNUM. OPDESC records synthetic parameter
 lengths as Descriptor effects. Neither feature provides a native ABI.
+
+Fixed ILE and RPG/400 input cycles support one primary and one secondary
+sequential input. FORCE selects the next cycle file with EOF fallback.
+This subset excludes matching fields and total calculations. NEXT checks
+the next scripted READ by workstation name against the acquired device.
+EXFMT, READC and subfile CHAIN cancel the request. An operand-free RPG/400
+DEBUG captures only fixture-observed fields. FREE deactivates a previously
+called local stub. Neither operation changes host resources.

@@ -50,6 +50,7 @@ pub struct ScreenInput {
 
 #[derive(Default)]
 pub(super) struct Terminal {
+    requested: Row,
     active: Row,
     initial: Map<String, Snapshot>,
     snapshots: Map<(String, String), Snapshot>,
@@ -304,6 +305,40 @@ impl<'a> Machine<'a> {
         Ok(edits)
     }
 
+    pub(super) fn next_device(&mut self, file: &str, name: &str) -> Res<()> {
+        if !self.terminal.next.contains_key(file)
+            || self.panel(file).multiple != Some(true)
+            || !self.terminal.devices.contains(&(file.into(), name.into()))
+        {
+            return Err("NEXT requires acquired device on multiple-device file".into());
+        }
+        self.permit("NEXT", file)?;
+        self.terminal.requested.insert(file.into(), name.into());
+        Ok(())
+    }
+    pub(super) fn read_panel(&mut self, file: &str) -> Res<()> {
+        self.permit("READ", file)?;
+        let station = &self.fixture.workstations[file];
+        let index = *self.terminal.next.get(file).ok_or("unopened workstation")?;
+        let Some(event) = station.events.get(index) else {
+            self.terminal.requested.remove(file);
+            self.eof.insert(file.into(), true);
+            self.eof.insert(String::new(), true);
+            return Ok(());
+        };
+        if let Some(expected) = self.terminal.requested.remove(file)
+            && Some(&expected) != event.device.as_ref()
+        {
+            return Err("unexpected NEXT input device".into());
+        }
+        if self.terminal.owner(&event.format) != Some(file) || self.terminal.list(&event.format) {
+            return Err("expected ordinary format".into());
+        }
+        self.permit("READ", &event.format)?;
+        self.eof.insert(file.into(), false);
+        self.eof.insert(String::new(), false);
+        self.receive(&event.format)
+    }
     pub(super) fn display_format(&mut self, fmt: &str, exchange: bool) -> Res<()> {
         let (file, def) = self.screen_spec(fmt)?;
         let op = if exchange { "EXFMT" } else { "WRITE" };
@@ -352,6 +387,12 @@ impl<'a> Machine<'a> {
         if !exchange {
             return Ok(());
         }
+        self.terminal.requested.remove(file);
+        self.receive(fmt)
+    }
+    fn receive(&mut self, fmt: &str) -> Res<()> {
+        let (file, def) = self.screen_spec(fmt)?;
+        let opts = self.panel(file);
         let index = self.terminal.next[file];
         let event = self.fixture.workstations[file]
             .events
@@ -508,6 +549,7 @@ impl<'a> Machine<'a> {
 
     pub(super) fn fetch_subfile(&mut self, fmt: &str, number: Option<usize>) -> Res<()> {
         let (file, _) = self.screen_spec(fmt)?;
+        self.terminal.requested.remove(file);
         let op = if number.is_some() { "CHAIN" } else { "READC" };
         self.permit(op, fmt)?;
         self.permit(op, file)?;

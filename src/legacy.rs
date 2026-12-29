@@ -34,6 +34,9 @@ pub(super) fn validate(op: &str, args: &[Expr]) -> Res<()> {
                 "LAYOUT" | "FORMAT" | "SAVE" | "MVR" | "STATUS",
                 [Expr::Var(_)]
             )
+            | ("FORCE" | "DEACT", [Expr::Var(_)])
+            | ("NEXT", [Expr::Var(_), _])
+            | ("CYCLE", [Expr::Var(_)] | [Expr::Var(_), Expr::Var(_)])
             | ("RENAME", [Expr::Var(_), Expr::Var(_), Expr::Var(_)])
     );
     if !ok {
@@ -112,6 +115,48 @@ impl Machine<'_> {
     pub(super) fn legacy(&mut self, op: &str, args: &[Expr]) -> Res<()> {
         let k = field(&args[0])?;
         match op {
+            "FORCE" => {
+                if !self.db.cycle.iter().any(|x| x == k) {
+                    return Err("FORCE requires cycle file".into());
+                }
+                self.db.force = Some(k.into());
+                Ok(())
+            }
+            "CYCLE" => {
+                let names = args
+                    .iter()
+                    .map(|a| field(a).map(str::to_owned))
+                    .collect::<Res<Vec<_>>>()?;
+                if names.iter().any(|s| !self.db.files.contains_key(s))
+                    || names.len() == 2 && names[0] == names[1]
+                {
+                    return Err("invalid cycle input".into());
+                }
+                self.db.cycle = names.clone();
+                let mut order = names;
+                if self.db.force.take().is_some_and(|f| f != k) {
+                    order.reverse()
+                }
+                for name in order {
+                    self.access(&files::Access::read(&name))?;
+                    if !self.eof[&name] {
+                        return Ok(());
+                    }
+                }
+                self.assign("*INLR", Value::Flag(true))
+            }
+            "NEXT" => {
+                let name = self.eval(&args[1])?.render();
+                self.next_device(k, name.trim_end())
+            }
+            "DEACT" => {
+                self.permit("FREE", k)?;
+                if !self.db.active_programs.remove(k) {
+                    return Err("FREE requires active call stub".into());
+                }
+                self.report.effects.push(Effect::Deactivate(k.into()));
+                Ok(())
+            }
             "TESTZ" => {
                 if !matches!(self.field(k)?.0, Kind::Char(_)) {
                     return Err("TESTZ requires fixed character".into());

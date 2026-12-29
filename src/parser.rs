@@ -1387,6 +1387,9 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
         .lines()
         .next()
         .is_some_and(|l| l.trim().eq_ignore_ascii_case("**free"));
+    let mut primary = None::<String>;
+    let mut secondary = None::<String>;
+    let mut cycling = false;
     let mut free = full;
     let mut exports = std::collections::BTreeSet::new();
 
@@ -1561,6 +1564,36 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
             } else {
                 fixed = crate::fixed::normalize(raw, &mut in_ds)
                     .map_err(|e| format!("line {line}: {e}"))?;
+                if raw.get(5..6) == Some("F") && matches!(raw.get(16..18), Some("IP" | "IS")) {
+                    let slot = if raw.get(16..18) == Some("IP") {
+                        &mut primary
+                    } else {
+                        &mut secondary
+                    };
+                    if cycling
+                        || slot
+                            .replace(raw[6..16].trim().to_ascii_uppercase())
+                            .is_some()
+                    {
+                        return Err("duplicate cycle input file".into());
+                    }
+                }
+                if !fixed_op.is_empty()
+                    && !cycling
+                    && let Some(name) = &primary
+                {
+                    let next = secondary
+                        .as_ref()
+                        .map_or(String::new(), |s| format!(":{s}"));
+                    fixed.insert_str(
+                        0,
+                        &format!("dow not *inlr; r3 cycle({name}{next}); if *inlr; leave; endif; "),
+                    );
+                    cycling = true;
+                }
+                if cycling && fixed_op == "BEGSR" {
+                    return Err("cycle subroutine unsupported".into());
+                }
             }
             if case_arm && !in_case {
                 fixed.insert_str(0, "select; ");
@@ -2292,6 +2325,14 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                 }
             }
         }
+    }
+    if cycling {
+        body.push(Statement {
+            line: src.lines().count(),
+            op: Op::EndDo(0),
+        })
+    } else if primary.is_some() || secondary.is_some() {
+        return Err("cycle requires primary and detail calculations".into());
     }
     if sql.is_some() {
         return Err("unfinished SQL block".into());

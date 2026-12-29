@@ -320,3 +320,8 @@ run language::named_external definition EXT
 run language::overload_dispatch definition OVERLOAD
 run language::overload_dispatch directive /OVERLOAD
 run language::calling_convention definition RTNPARM OPDESC
+run language::force_cycle operation FORCE
+run language::force_cycle legacy FORCE
+run language::routed_read operation NEXT
+run language::routed_read legacy NEXT
+run language::legacy_lifecycle legacy FREE DEBUG

@@ -44,6 +44,9 @@ impl Access {
 }
 #[derive(Default)]
 pub(super) struct Database {
+    pub(super) force: Option<String>,
+    pub(super) cycle: Vec<String>,
+    pub(super) active_programs: BTreeSet<String>,
     pub(super) formats: Map<String, dds::Format>,
     feedback: Row,
     renames: Map<String, Row>,

@@ -21,6 +21,7 @@ struct Draft {
     arrays: Option<CompileData>,
     initial: Vec<(usize, String)>,
     data: bool,
+    secondary: Option<String>,
     primary: Option<(usize, String, bool)>,
     record: Option<(String, String)>,
     output_format: Option<String>,
@@ -670,9 +671,13 @@ impl Draft {
                 self.has_station = true;
                 return Ok(());
             }
+            let secondary = col(16, 19).eq_ignore_ascii_case("S  E");
+            if secondary && (col(15, 15) != "I" || self.secondary.replace(file.into()).is_some()) {
+                return Err("expected one input secondary".into());
+            }
             let primary = col(16, 19).eq_ignore_ascii_case("P  E");
             if !name(file)
-                || !(primary || col(16, 19).eq_ignore_ascii_case("F  E"))
+                || !(secondary || primary || col(16, 19).eq_ignore_ascii_case("F  E"))
                 || !col(20, 30).is_empty()
                 || !col(32, 39).is_empty()
                 || !col(40, 46).eq_ignore_ascii_case("DISK")
@@ -1203,6 +1208,47 @@ impl Draft {
                 self.ends.push(if kind == "IF" { "ENDIF" } else { "ENDDO" });
                 format!("{kind} {a} {cmp} {b};")
             }
+            "FORCE"
+                if a.is_empty()
+                    && name(b)
+                    && r.is_empty()
+                    && (self
+                        .primary
+                        .as_ref()
+                        .is_some_and(|(_, k, _)| k.eq_ignore_ascii_case(b))
+                        || self
+                            .secondary
+                            .as_ref()
+                            .is_some_and(|k| k.eq_ignore_ascii_case(b))) =>
+            {
+                format!("r3 force({b});")
+            }
+            "NEXT" if operand(a) && name(b) && r.is_empty() && self.has_station => {
+                let (_, file) = self
+                    .files
+                    .iter_mut()
+                    .find(|(_, s)| {
+                        s.to_uppercase()
+                            .starts_with(&format!("DCL-F {} WORKSTN", b.to_uppercase()))
+                    })
+                    .ok_or("unknown device file")?;
+                if !file.contains("maxdev") {
+                    file.pop();
+                    file.push_str(" maxdev(*file);")
+                }
+                format!("r3 next({b}:{a});")
+            }
+            "FREE"
+                if a.is_empty()
+                    && r.is_empty()
+                    && b.starts_with('\'')
+                    && b.ends_with('\'')
+                    && b.len() > 2
+                    && name(&b[1..b.len() - 1]) =>
+            {
+                format!("r3 deact({});", &b[1..b.len() - 1])
+            }
+            "DEBUG" if a.is_empty() && b.is_empty() && r.is_empty() => "dump(a);".into(),
             "ACQ" | "REL"
                 if operand(a) && name(b) && r.is_empty() && len.is_empty() && scale.is_empty() =>
             {
@@ -1416,6 +1462,11 @@ fn lower(src: &str) -> Res<(String, Program)> {
         .primary
         .as_ref()
         .map(|(_, k, _)| k.to_ascii_uppercase());
+    if draft.secondary.is_some()
+        && (draft.primary.is_none() || draft.record.is_some() || draft.output_format.is_some())
+    {
+        return Err("secondary requires simple primary".into());
+    }
     if let Some((line, file, _)) = draft.primary {
         let split = draft
             .code
@@ -1425,6 +1476,10 @@ fn lower(src: &str) -> Res<(String, Program)> {
         let helpers = draft.code.split_off(split);
         let mut start =
             format!("dow not *inlr; read {file}; if %eof({file}); *inlr = *on; leave; endif;");
+        if draft.secondary.is_some() || draft.code.iter().any(|(_, s)| s.contains("r3 force(")) {
+            let extra = draft.secondary.map_or(String::new(), |k| format!(":{k}"));
+            start = format!("dow not *inlr; r3 cycle({file}{extra}); if *inlr; leave; endif;")
+        }
         if let Some((_, flag)) = &draft.record {
             start.push_str(&format!(" {flag} = *on;"));
         }

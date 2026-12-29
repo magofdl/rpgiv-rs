@@ -1973,3 +1973,69 @@ fn calling_convention() {
     )));
     assert!(parse(&src.replace("rtnparm opdesc", "opdesc")).is_err());
 }
+
+#[test]
+fn force_cycle() {
+    let f:Fixture=serde_json::from_value(serde_json::json!({"members":{"DDS:RED":"     A          R REDR\n     A            ID             1A","DDS:BLUE":"     A          R BLUER\n     A            ID             1A"},"tables":{"RED":[{"ID":"A"},{"ID":"B"}],"BLUE":[{"ID":"C"}]}})).unwrap();
+    let old = "     FRED     IP  E                    DISK\n     FBLUE    IS  E                    DISK\n     C           ID        DSPLY\n     C                     FORCEBLUE";
+    let fixed = [
+        print_card(&[(6, "FRED"), (17, "IP   E"), (36, "DISK")]),
+        print_card(&[(6, "FBLUE"), (17, "IS   E"), (36, "DISK")]),
+        print_card(&[(6, "C"), (12, "ID"), (26, "DSPLY")]),
+        print_card(&[(6, "C"), (26, "FORCE"), (36, "BLUE")]),
+    ]
+    .join("\n");
+    for p in [parse_rpg3(old).unwrap(), parse(&fixed).unwrap()] {
+        let r = p.run(&f);
+        assert_eq!(r.error, None);
+        assert_eq!(r.output(), ["A", "C", "B"]);
+        assert!(p.run_with_limit(&f, 3).error.is_some());
+    }
+    assert!(parse_rpg3(&old.replace("FORCEBLUE", "FORCEOTHER")).is_err());
+}
+#[test]
+fn routed_read() {
+    let f:Fixture=serde_json::from_value(serde_json::json!({"workstations":{"DSP":{"formats":{"CARD":{"keys":{"F03":"03"}}},"events":[{"device":"A","format":"CARD","key":"F03"}]}}})).unwrap();
+    let old = "     FDSP     CF  E                    WORKSTN\n     C           'A'       ACQ  DSP\n     C           'A'       NEXT DSP\n     C                     READ DSP";
+    let fixed = [
+        print_card(&[
+            (6, "FDSP"),
+            (17, "C    E"),
+            (36, "WORKSTN"),
+            (44, "MAXDEV(*FILE)"),
+        ]),
+        print_card(&[(6, "C"), (12, "'A'"), (26, "ACQ"), (36, "DSP")]),
+        print_card(&[(6, "C"), (12, "'A'"), (26, "NEXT"), (36, "DSP")]),
+        print_card(&[(6, "C"), (26, "READ"), (36, "DSP")]),
+    ]
+    .join("\n");
+    for p in [parse_rpg3(old).unwrap(), parse(&fixed).unwrap()] {
+        let r = p.run(&f);
+        assert_eq!(r.error, None);
+        assert!(matches!(r.effects.last(),Some(rpgiv_rs::Effect::Input{key,..}) if key=="F03"))
+    }
+    assert!(
+        parse(&fixed.replace("'A'", "'B'"))
+            .unwrap()
+            .run(&f)
+            .error
+            .is_some()
+    );
+}
+#[test]
+fn legacy_lifecycle() {
+    let f: Fixture = serde_json::from_value(serde_json::json!({"calls":{"TASK":{}}})).unwrap();
+    let src = "     C                     CALL 'TASK'\n     C                     DEBUG\n     C                     FREE 'TASK'";
+    let r = parse_rpg3(src).unwrap().run(&f);
+    assert_eq!(r.error, None);
+    assert!(
+        matches!(r.effects.as_slice(),[rpgiv_rs::Effect::Call{..},rpgiv_rs::Effect::Dump(_),rpgiv_rs::Effect::Deactivate(k)] if k=="TASK")
+    );
+    assert!(
+        parse_rpg3(src.lines().last().unwrap())
+            .unwrap()
+            .run(&f)
+            .error
+            .is_some()
+    );
+}

@@ -29,6 +29,7 @@ pub struct Fixture {
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Effect {
+    Deactivate(String),
     Descriptor {
         procedure: String,
         parameter: usize,
@@ -282,6 +283,7 @@ impl Machine<'_> {
                 .calls
                 .get(k)
                 .ok_or_else(|| format!("unknown external call {k}"))?;
+            self.db.active_programs.insert(k.into());
             self.report.effects.push(Effect::Call {
                 name: k.into(),
                 args,
@@ -396,6 +398,7 @@ impl Machine<'_> {
         for (target, value) in changes {
             self.store_bound(&target, value)?
         }
+        self.db.active_programs.insert(name.into());
         self.report.effects.push(Effect::Call {
             name: name.into(),
             args: inputs,

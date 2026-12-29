@@ -1694,6 +1694,7 @@ impl Machine<'_> {
             Read(k) if self.db.files.contains_key(self.db.file_name(k)) => {
                 self.access(&files::Access::read(k))?
             }
+            Read(k) if self.fixture.workstations.contains_key(k) => self.read_panel(k)?,
             Read(k) => self.read(k)?,
             Write(k) => self.write(k)?,
             Invoke(k, true, args)

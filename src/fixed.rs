@@ -42,7 +42,7 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
             Ok(format!("dcl-f {} workstn {};", col(7, 16), col(44, 80)))
         }
         "F" if !col(7, 16).is_empty()
-            && col(18, 21).is_empty()
+            && (col(18, 21).is_empty() || matches!(col(17, 21), "IP" | "IS"))
             && col(22, 22).eq_ignore_ascii_case("E")
             && col(23, 33).is_empty()
             && col(35, 35).is_empty()
@@ -165,6 +165,12 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                     if a.is_empty() =>
                 {
                     format!("{op} {}", col(36, 80))
+                }
+                "FORCE" if a.is_empty() && !b.is_empty() && col(50, 80).is_empty() => {
+                    format!("r3 force({b})")
+                }
+                "NEXT" if !a.is_empty() && !b.is_empty() && col(50, 80).is_empty() => {
+                    format!("r3 next({b}:{a})")
                 }
                 "ACQ" | "REL" if !a.is_empty() && !b.is_empty() && r.is_empty() => {
                     format!("{op} {a} {b}")
