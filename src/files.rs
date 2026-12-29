@@ -70,6 +70,7 @@ pub(super) struct File {
     order: Vec<usize>,
     appended: Vec<Row>,
     position: usize,
+    needs_position: bool,
     current: Option<usize>,
     changes: Map<usize, Row>,
 }
@@ -386,6 +387,7 @@ impl<'a> Machine<'a> {
                 order: (0..rows.len()).collect(),
                 appended: vec![],
                 position: 0,
+                needs_position: false,
                 current: None,
                 changes: Map::new(),
             },
@@ -500,6 +502,7 @@ impl<'a> Machine<'a> {
         self.permit(if open { "OPEN" } else { "CLOSE" }, k)?;
         let f = self.db.files.get_mut(k).ok_or("unknown disk file")?;
         f.position = 0;
+        f.needs_position = false;
         f.current = None;
         if open {
             self.db.closed.remove(k);
@@ -535,6 +538,17 @@ impl<'a> Machine<'a> {
         if self.is_closed(k, a.handle)? {
             return Ok(());
         }
+        if a.op == "FEOD" {
+            self.permit("FEOD", k)?;
+            let file = self
+                .db
+                .files
+                .get_mut(k)
+                .ok_or("FEOD requires an open disk file")?;
+            file.current = None;
+            file.needs_position = true;
+            return Ok(());
+        }
         let Some(file) = self.db.files.get_mut(k) else {
             if receiver.is_none() && a.op == "CHAIN" && a.keys.len() == 1 {
                 let v = self.eval(&a.keys[0])?.render();
@@ -542,6 +556,13 @@ impl<'a> Machine<'a> {
             }
             return Err(format!("undeclared file {k}"));
         };
+        if file.needs_position && a.op.starts_with("READ") {
+            if a.handle {
+                self.io_error = true;
+                return Ok(());
+            }
+            return Err("sequential read requires repositioning after FEOD".into());
+        }
         file.current = None;
         let prefix = file.prefix.clone();
         let alternate = self.fixture.chain_formats.get(&a.file);
@@ -716,6 +737,9 @@ impl<'a> Machine<'a> {
         let file = self.db.files.get_mut(k).unwrap();
         if alternate.is_none() {
             file.position = pos;
+            if matches!(op, "SETLL" | "SETGT") || op == "CHAIN" && found {
+                file.needs_position = false;
+            }
         }
         if file.update && !a.no_lock && receiver.is_none() {
             file.current = idx
@@ -908,13 +932,21 @@ impl<'a> Machine<'a> {
 // Script one typed feedback row per successful file operation. Never fabricate
 // device bytes or silently substitute a default operating-system status.
 impl Machine<'_> {
+    pub(super) fn post(&mut self, file: &str) -> Res<()> {
+        self.permit("POST", file)?;
+        if !self.db.feedback.contains_key(file) || self.db.closed.contains(file) {
+            return Err("POST requires an open file with INFDS".into());
+        }
+        Ok(())
+    }
     pub(super) fn after_io(&mut self, op: &Op) -> Res<()> {
         if self.db.feedback.is_empty() {
             return Ok(());
         }
         let name = match op {
             Op::Access(a) | Op::Receive(a, _) => &a.file,
-            Op::Read(k)
+            Op::Post(k)
+            | Op::Read(k)
             | Op::ReadChanged(k)
             | Op::Write(k)
             | Op::Exfmt(k)

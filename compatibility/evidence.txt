@@ -251,3 +251,17 @@ check language::file_keywords file DATFMT TIMFMT
 check language::definitions definition CLASS CCSID
 check language::positioned_precision definition PACKEVEN
 run language::entry_list operation PLIST
+run language::end_data operation FEOD
+run language::end_data legacy FEOD
+run language::extract operation EXTRCT
+run language::numeric_conversion function %FLOAT %EDITFLT
+run language::info function %INFO
+run language::cleanup operation ON-EXIT
+run language::post operation POST
+run language::post legacy POST
+run language::devices operation ACQ REL
+run language::devices legacy ACQ REL
+check language::listing_options directive /CHARCOUNT /OVERLOAD
+check language::document_operands operation DATA-INTO DATA-GEN XML-INTO XML-SAX
+check language::document_operands function %DATA %XML %GEN %HANDLER %PARSER %TARGET %THIS %UCS2 %GRAPH
+check language::pages special PAGE PAGE1 PAGE2 PAGE3 PAGE4 PAGE5 PAGE6 PAGE7

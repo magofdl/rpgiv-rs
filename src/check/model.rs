@@ -90,11 +90,13 @@ pub(super) struct Model {
     pub unclosed_fixed: Vec<Tok>,
     /// Code the SQL precompiler may omit after an outer terminator.
     pub sql_trailing: Vec<Tok>,
-    /// First input or output specification. Their columns are not analyzed.
+    pub fractional: std::collections::BTreeSet<String>,
+    pub page_fields: std::collections::BTreeSet<String>,
+    /// First input or output specification. Only selected columns are analyzed.
     pub io_specs: Option<Position>,
 }
 
-const COMPOUND: [&str; 24] = [
+const COMPOUND: [&str; 25] = [
     "DCL-F",
     "DCL-DS",
     "DCL-S",
@@ -112,6 +114,7 @@ const COMPOUND: [&str; 24] = [
     "END-ENUM",
     "CTL-OPT",
     "ON-ERROR",
+    "SND-MSG",
     "ON-EXIT",
     "ON-EXCP",
     "FOR-EACH",
@@ -977,6 +980,22 @@ pub(super) fn build(e: &Expanded) -> Model {
                 b.calc(toks);
             }
             'I' | 'O' => {
+                if spec == 'O' && columns(card, 7, 16).is_empty() {
+                    let name = columns(card, 30, 43).to_ascii_uppercase();
+                    if matches!(
+                        name.as_str(),
+                        "PAGE"
+                            | "PAGE1"
+                            | "PAGE2"
+                            | "PAGE3"
+                            | "PAGE4"
+                            | "PAGE5"
+                            | "PAGE6"
+                            | "PAGE7"
+                    ) {
+                        b.m.page_fields.insert(name);
+                    }
+                }
                 b.abandon();
                 if b.m.io_specs.is_none() {
                     b.m.io_specs = Some(e.position(at, 6));
@@ -1047,6 +1066,13 @@ fn fixed_definition(b: &mut Builder, spec: char, card: &[char], at: (usize, usiz
         raw.splice(0..0, lex(card, 36, 42, at));
     }
     let entry = columns(card, 24, 25);
+    if spec == 'D'
+        && entry == "S"
+        && b.scope().is_none()
+        && columns(card, 41, 42).parse::<usize>().is_ok_and(|n| n > 0)
+    {
+        b.m.fractional.insert(name.clone());
+    }
     if name.is_empty() && columns(card, 7, 43).is_empty() {
         // Keyword continuation of the latest definition.
         let target = match b.open.last_mut() {

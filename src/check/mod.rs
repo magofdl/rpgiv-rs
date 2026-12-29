@@ -10,6 +10,7 @@ mod catalog;
 mod control;
 mod expand;
 mod model;
+mod operands;
 mod printers;
 mod programs;
 mod sql_risks;

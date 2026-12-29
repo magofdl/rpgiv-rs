@@ -29,6 +29,11 @@ pub struct Fixture {
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Effect {
+    Device {
+        file: String,
+        name: String,
+        acquire: bool,
+    },
     Delete {
         file: String,
         row: Row,

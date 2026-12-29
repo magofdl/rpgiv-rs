@@ -49,6 +49,7 @@ pub struct ScreenInput {
 
 #[derive(Default)]
 pub(super) struct Terminal {
+    devices: BTreeSet<(String, String)>,
     next: Map<String, usize>,
     owners: Row,
     lists: Map<String, Subfile>,
@@ -107,6 +108,34 @@ impl Terminal {
 }
 
 impl<'a> Machine<'a> {
+    pub(super) fn device(&mut self, file: &str, expr: &Expr, acquire: bool) -> Res<()> {
+        if !self.terminal.next.contains_key(file) {
+            return Err("device requires an open workstation".into());
+        }
+        let Value::Text(name) = self.eval(expr)? else {
+            return Err("expected device name".into());
+        };
+        let name = name.trim_end();
+        if !(1..=10).contains(&name.len()) || !name.is_ascii() {
+            return Err("invalid device name".into());
+        }
+        self.permit(if acquire { "ACQ" } else { "REL" }, file)?;
+        self.charge(96 + name.len() + file.len())?;
+        let pair = (file.to_owned(), name.to_owned());
+        if acquire {
+            if !self.terminal.devices.insert(pair) {
+                return Err("device already acquired".into());
+            }
+        } else if !self.terminal.devices.remove(&pair) {
+            return Err("device not acquired".into());
+        }
+        self.report.effects.push(Effect::Device {
+            file: file.into(),
+            name: name.into(),
+            acquire,
+        });
+        Ok(())
+    }
     pub(super) fn open_station(&mut self, file: &str, lists: &[(String, String)]) -> Res<()> {
         let ws = self
             .fixture

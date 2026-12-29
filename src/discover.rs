@@ -59,6 +59,11 @@ impl Inventory {
             }
             IsoDate(a) | Dec(a, ..) | Trim(a, _) | Subdt(a, _) | AsText(a) => self.expr(a, f),
             Apply(name, args) => {
+                if name == "%INFO"
+                    && let [Lit(Value::Text(key))] = args.as_slice()
+                {
+                    self.require("context", key, f.context.contains_key(key))
+                }
                 if name == "%SHTDN" {
                     self.require("context", "SHTDN", f.context.contains_key("SHTDN"))
                 }
@@ -248,6 +253,11 @@ impl Program {
                         out.require("tables", k, f.tables.contains_key(k))
                     }
                 }
+                Device(file, e, acquire) => {
+                    out.operation(if *acquire { "acq" } else { "rel" }, file);
+                    out.expr(e, f)
+                }
+                Post(file) => out.operation("post", file),
                 Access(a) | Receive(a, _) => {
                     out.operation(&a.op.to_ascii_lowercase(), &a.file);
                     if !files.contains(&a.file) {

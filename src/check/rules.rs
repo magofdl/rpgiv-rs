@@ -228,6 +228,21 @@ pub(super) fn run(
         });
     }
     for def in &m.defs {
+        if def.scope.is_none()
+            && def.kind == Type::Field
+            && m.page_fields.contains(&def.name)
+            && (m.fractional.contains(&def.name)||def.key("PACKED").or_else(||def.key("ZONED")).is_some_and(|key|matches!(key.args.as_slice(),[_,sep,scale] if sep.is(":")&&scale.text.parse::<u32>().is_ok_and(|n|n>0))))
+        {
+            r.report(
+                "page-scale",
+                None,
+                Certainty::Definite,
+                &def.tok,
+                format!("Output field {} has fractional digits.", def.name),
+                "Use zero decimal places for page numbering.".into(),
+                None,
+            );
+        }
         r.declare(def);
     }
     // File fields are compared with template subfields, which may come from EXTNAME.
@@ -1984,6 +1999,17 @@ impl<'a> Rules<'a> {
         }
     }
     fn calculation(&mut self, calc: &Calc) {
+        if let Some(tok) = super::operands::invalid(&calc.toks) {
+            self.report(
+                "operation-operand",
+                None,
+                Certainty::Definite,
+                tok,
+                format!("Invalid operand list or placement for {}.", tok.text),
+                "Check argument counts and the order of operation-specific built-ins.".into(),
+                None,
+            )
+        }
         self.based_if(calc);
         self.array_indices(calc);
         self.check_digits(&calc.toks);

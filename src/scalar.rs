@@ -8,7 +8,7 @@ pub(super) fn arity(k: &str) -> Option<std::ops::RangeInclusive<usize>> {
         "%TLOOKUP" | "%TLOOKUPGE" | "%TLOOKUPGT" | "%TLOOKUPLE" | "%TLOOKUPLT" | "%TLOOKUPNE" => {
             2..=3
         }
-        "%NULLIND" | "%OCCUR" | "%ALLOC" => 1..=1,
+        "%FLOAT" | "%EDITFLT" | "%NULLIND" | "%OCCUR" | "%ALLOC" => 1..=1,
         "%REALLOC" => 2..=2,
         "%STR" => 1..=2,
         "%OMITTED" | "%PARMNUM" | "%PASSED" | "%HIVAL" | "%LOVAL" | "%OPEN" | "%ABS" | "%INT"
@@ -142,6 +142,61 @@ impl Machine<'_> {
         Ok(out)
     }
     pub(super) fn builtin_scalar(&mut self, k: &str, args: &[Expr]) -> Res<Value> {
+        if matches!(k, "%FLOAT" | "%EDITFLT") {
+            use num_traits::ToPrimitive;
+            let separator = self.program.edit.decimal.unwrap_or(('.', false)).0;
+            let n = match self.eval(&args[0])? {
+                Value::Text(raw) if k == "%FLOAT" => {
+                    let text = raw.replace(' ', "");
+                    if separator != '.' && text.contains('.') {
+                        return Err("invalid decimal".into());
+                    }
+                    text.replace(separator, ".")
+                        .parse::<f64>()
+                        .map_err(|_| "invalid decimal")?
+                }
+                value => number(value)?.to_f64().ok_or("float overflow")?,
+            };
+            if !n.is_finite() {
+                return Err("invalid decimal".into());
+            }
+            if k == "%FLOAT" {
+                return Ok(Value::Num(Number::from_float(n).ok_or("float overflow")?));
+            }
+            let rendered = format!("{n:+.15E}");
+            let (significand, exponent) = rendered.split_once('E').ok_or("invalid float")?;
+            let exp = exponent
+                .parse::<i32>()
+                .map_err(|_| "invalid float exponent")?;
+            return Ok(Value::Text(
+                format!("{significand}E{exp:+04}").replace('.', &separator.to_string()),
+            ));
+        }
+        if k == "%INFO" {
+            let [Expr::Lit(Value::Text(key))] = args else {
+                return Err("invalid %INFO".into());
+            };
+            let value = self
+                .fixture
+                .context
+                .get(key)
+                .ok_or_else(|| format!("missing context {key}"))?;
+            let valid = match key.as_str() {
+                "OBJTYPE" => matches!(value.as_str(), "*PGM" | "*SRVPGM"),
+                "JOBTYPE" => value.len() == 1,
+                "OBJ" => value.split_once('/').is_some_and(|(lib, obj)| {
+                    (1..=10).contains(&lib.len())
+                        && (1..=10).contains(&obj.len())
+                        && !obj.contains('/')
+                }),
+                "JOB" => value.len() <= 28 && value.matches('/').count() == 2,
+                _ => (1..=10).contains(&value.len()),
+            };
+            if !valid || !value.is_ascii() {
+                return Err("invalid %INFO context".into());
+            }
+            return Ok(Value::Text(value.clone()));
+        }
         if k == "%NULLIND" {
             let [Expr::Var(key)] = args else {
                 return Err("expected null-capable variable".into());

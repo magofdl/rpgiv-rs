@@ -683,7 +683,7 @@ impl Draft {
         }
         if matches!(
             op,
-            "SETLL" | "SETGT" | "READE" | "READ" | "READP" | "REDPE" | "CHAIN"
+            "FEOD" | "SETLL" | "SETGT" | "READE" | "READ" | "READP" | "REDPE" | "CHAIN"
         ) && self
             .primary
             .as_ref()
@@ -1150,6 +1150,20 @@ impl Draft {
                 }
                 self.ends.push(if kind == "IF" { "ENDIF" } else { "ENDDO" });
                 format!("{kind} {a} {cmp} {b};")
+            }
+            "ACQ" | "REL"
+                if operand(a) && name(b) && r.is_empty() && len.is_empty() && scale.is_empty() =>
+            {
+                format!("{op} {a} {b};")
+            }
+            "POST" | "FEOD"
+                if a.is_empty()
+                    && name(b)
+                    && r.is_empty()
+                    && len.is_empty()
+                    && scale.is_empty() =>
+            {
+                format!("{op} {b};")
             }
             "READ" | "READP" | "REDPE" | "READE" | "CHAIN" | "SETLL" | "SETGT"
                 if name(b) && r.is_empty() && (a.is_empty() || operand(a)) =>

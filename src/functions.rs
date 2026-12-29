@@ -63,7 +63,35 @@ pub(super) fn components(s: &str) -> Res<(u32, u32, u32)> {
     Ok((y, m, d))
 }
 pub(super) fn subdt(s: &str, unit: &str) -> Res<Value> {
-    let (y, m, d) = components(s)?;
+    let time = match s.len() {
+        26 => {
+            components(s.get(..10).ok_or(INVALID_DATE)?)?;
+            Some(calendar::clock(&s[10..])?)
+        }
+        8 if s.is_ascii()
+            && matches!(s.as_bytes()[2], b'.' | b':')
+            && s.as_bytes()[2] == s.as_bytes()[5] =>
+        {
+            Some(calendar::clock(&format!(
+                "-{}.000000",
+                s.replace(':', ".")
+            ))?)
+        }
+        _ => None,
+    };
+    if let Some(us) = time {
+        let value = match unit {
+            "*HOURS" => Some(us / 3_600_000_000),
+            "*MINUTES" => Some(us / 60_000_000 % 60),
+            "*SECONDS" => Some(us / 1_000_000 % 60),
+            "*MSECONDS" if s.len() == 26 => Some(us % 1_000_000),
+            _ => None,
+        };
+        if let Some(n) = value {
+            return Ok(Value::Num(Number::from_integer(n.into())));
+        }
+    }
+    let (y, m, d) = components(if s.len() == 26 { &s[..10] } else { s })?;
     Ok(Value::Num(Number::from_integer(
         match unit {
             "*DAYS" => d,
@@ -373,7 +401,22 @@ impl Machine<'_> {
             frame.locals.as_mut().unwrap().get_mut(&name).unwrap().1 = Value::Heap(id);
         }
         self.frames.push(frame);
-        let res = self.function_body(start + offset, depth + 1);
+        let mut res = self.function_body(start + offset, depth + 1);
+        if let Some(&exit) = p.exits.get(&start) {
+            self.frames.truncate(depth + 1);
+            let cleanup = (|| {
+                if let Op::OnExit(Some(flag)) = &p.body[exit].op {
+                    if self.field(flag)?.0 != Kind::Ind {
+                        return Err("ON-EXIT status requires IND".into());
+                    }
+                    self.assign(flag, Value::Flag(res.is_err()))?;
+                }
+                self.function_body(exit + 1, depth + 1)
+            })();
+            if let Err(e) = cleanup {
+                res = Err(e)
+            }
+        }
         self.frames.truncate(depth);
         for id in temporary {
             self.heap.discard(id)
@@ -397,7 +440,7 @@ impl Machine<'_> {
                     Ok(v) => return Ok(v),
                     Err(e) => Err(e),
                 },
-                Op::Return | Op::End(_) if self.frames.len() == depth => {
+                Op::Return | Op::End(_) | Op::OnExit(_) if self.frames.len() == depth => {
                     return Ok(Value::Unit);
                 }
                 _ => self.step(p, pc),

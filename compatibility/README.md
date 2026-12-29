@@ -362,3 +362,25 @@ under `ENTRY:NAME`. Named reusable lists and implicit field definitions
 are outside this subset. The static model computes positioned packed
 precision as twice the byte width minus two with PACKEVEN, minus one
 otherwise. This affects the width diagnostic for TEST(D).
+
+## Additional local scenarios
+
+- FEOD requires repositioning a disk file before another sequential read.
+  Reopen, SETLL, SETGT or a successful CHAIN restores positioning. POST
+  consumes a scripted INFDS event. ACQ and REL track attachment per device
+  and workstation and record effects, with fixture permissions. They do not
+  connect to devices or route physical terminal input.
+- ON-EXIT runs after normal or exceptional procedure completion with an
+  optional IND status. Execution limits still apply. Returning from cleanup
+  is rejected. Nested cleanup failures can replace the original error.
+- %FLOAT converts finite numbers or decimal strings through binary64.
+  Subsequent arithmetic uses the interpreter's rational model. %EDITFLT
+  produces the 23-character representation. Four-byte FLOAT storage and
+  hardware floating-point arithmetic are outside this subset.
+- Fixed EXTRCT shares %SUBDT extraction for ISO dates, times and six-digit
+  timestamps. %INFO reads explicitly supplied text in fixture context under
+  PGM, LIB, OBJ, OBJTYPE, MODULE, ACTGRP, JOB, USER or JOBTYPE.
+- The checker validates /OVERLOAD and /CHARCOUNT operands, page field
+  decimal places and selected document helper argument counts and positions.
+  It does not parse XML documents, call generators, load Java classes or
+  implement graphic conversion, listing generation or printer pagination.

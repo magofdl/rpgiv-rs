@@ -294,6 +294,27 @@ impl Tokens {
                 }
                 Fill(format!("*ALLX{}", &hex[1..]))
             }
+            "%INFO" => {
+                self.get()?;
+                self.need("(")?;
+                let item = self.get()?;
+                self.need(")")?;
+                if !matches!(
+                    item.as_str(),
+                    "*PGM"
+                        | "*LIB"
+                        | "*OBJ"
+                        | "*OBJTYPE"
+                        | "*MODULE"
+                        | "*ACTGRP"
+                        | "*JOB"
+                        | "*USER"
+                        | "*JOBTYPE"
+                ) {
+                    return Err("unsupported %INFO item".into());
+                }
+                Apply("%INFO".into(), vec![Lit(Value::Text(item[1..].into()))])
+            }
             "%STATUS" | "%PROC" | "%SHTDN" | "%PARMS" => {
                 let name = self.get()?;
                 if self.eat("(") {
@@ -779,6 +800,12 @@ impl Tokens {
             }
         } else if self.eat("MONITOR") {
             Op::Monitor(0)
+        } else if self.eat("ON-EXIT") {
+            Op::OnExit(if self.0.is_empty() {
+                None
+            } else {
+                Some(self.name()?)
+            })
         } else if self.eat("ON-EXCP") {
             let mut ids = vec![];
             loop {
@@ -970,6 +997,17 @@ impl Tokens {
             Op::LeaveSr
         } else if self.eat("DELETE") {
             Op::Delete(self.field_name()?)
+        } else if self.eat("POST") {
+            Op::Post(self.name()?)
+        } else if matches!(self.peek(), "ACQ" | "REL") {
+            let acquire = self.get()? == "ACQ";
+            let device = self.expr(0)?;
+            Op::Device(self.name()?, device, acquire)
+        } else if self.eat("FEOD") {
+            Op::Access(Access {
+                op: "FEOD".into(),
+                ..Access::read(&self.name()?)
+            })
         } else if self.eat("UNLOCK") {
             Op::Unlock(self.name()?)
         } else if self.eat("EXFMT") {
@@ -1784,6 +1822,7 @@ pub(super) fn link(
     use Op::*;
     let mut stack: Vec<usize> = vec![];
     let mut routines = Map::new();
+    let mut exits = Map::new();
     let mut labels = Map::new();
     let mut jumps = vec![];
     let mut scope = None;
@@ -1800,6 +1839,19 @@ pub(super) fn link(
             }
         }
         match &body[i].op {
+            OnExit(_) => {
+                let [start] = stack.as_slice() else {
+                    return Err(bad());
+                };
+                if !matches!(body[*start].op, Begin(_, true, _))
+                    || exits.insert(*start + 1, i).is_some()
+                {
+                    return Err(bad());
+                }
+            }
+            Return | Result(_) if scope.is_some_and(|s| exits.contains_key(&(s + 1))) => {
+                return Err("unsupported return inside ON-EXIT".into());
+            }
             ResultField(..) if !stack.is_empty() => return Err(bad()),
             Legacy(k, _)
                 if matches!(k.as_str(), "LAYOUT" | "FORMAT" | "RENAME") && !stack.is_empty() =>
@@ -1934,6 +1986,7 @@ pub(super) fn link(
         exports,
         body,
         routines,
+        exits,
         templates,
     })
 }

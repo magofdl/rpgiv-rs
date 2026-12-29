@@ -153,6 +153,7 @@ fn directive(line: &str, full: bool) -> Option<(String, String)> {
             | "SET"
             | "RESTORE"
             | "CHARCOUNT"
+            | "OVERLOAD"
     )
     .then(|| (word, rest[end..].trim().to_owned()))
 }
@@ -262,6 +263,19 @@ impl Expander<'_> {
                         // The rest of this file is ignored, including open /IF groups.
                         stack.clear();
                         break;
+                    }
+                    "OVERLOAD" | "CHARCOUNT" => {
+                        let option = operand(&rest).to_ascii_uppercase();
+                        if !matches!(
+                            (word.as_str(), option.as_str()),
+                            ("OVERLOAD", "DETAIL" | "NODETAIL")
+                                | ("CHARCOUNT", "NATURAL" | "STDCHARSIZE")
+                        ) {
+                            let pos = self.out.position(at, if full { 1 } else { 7 });
+                            self.out
+                                .problems
+                                .push((format!("Invalid /{word} operand."), pos));
+                        }
                     }
                     "DEFINE" => {
                         self.defined.insert(operand(&rest).to_uppercase());

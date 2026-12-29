@@ -38,7 +38,7 @@ fn date(day: i128) -> Res<(i128, i128, i128)> {
     }
     Err(INVALID_DATE.into())
 }
-fn clock(s: &str) -> Res<i128> {
+pub(super) fn clock(s: &str) -> Res<i128> {
     if s.len() != 16
         || !s.bytes().enumerate().all(|(i, b)| match i {
             0 => b == b'-',

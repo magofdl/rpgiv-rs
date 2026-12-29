@@ -719,3 +719,242 @@ fn entry_list() {
     assert!(parse(head).is_err());
     assert!(parse(&format!("{head}\n{parm}\n{parm}")).is_err());
 }
+
+#[test]
+fn numeric_conversion() {
+    assert_eq!(run("dsply %editflt(10000); dsply %editflt(-0.125); dsply %float(' + 5 . 5 '); dsply %editflt(%float('5e-2')); dsply %editflt(0);").output(),["+1.000000000000000E+004","-1.250000000000000E-001","5.5","+5.000000000000000E-002","+0.000000000000000E+000"]);
+    for invalid in ["NaN", "inf", "1e999", "wrong"] {
+        assert_eq!(
+            run(&format!(
+                "monitor; dsply %float('{invalid}'); on-error; dsply 'caught'; endmon;"
+            ))
+            .output(),
+            ["caught"]
+        )
+    }
+}
+#[test]
+fn extract() {
+    for (code, value, expected) in [
+        ("*M", "2028-02-29", "2"),
+        ("*D", "2028-02-29", "29"),
+        ("*H", "12:34:56", "12"),
+        ("*MN", "12.34.56", "34"),
+        ("*MS", "2028-02-29-19.20.21.056789", "56789"),
+    ] {
+        let src = format!(
+            "     DFIELD            S             26A   INZ('{value}')\n     DN                S              8P 0\n     C                   EXTRCT    {:14}N\n     C     N             DSPLY",
+            format!("FIELD:{code}")
+        );
+        let src = src.replace("26A", &format!("{:2}A", value.len()));
+        let r = parse(&src).unwrap().run(&Fixture::default());
+        assert_eq!(r.error, None);
+        assert_eq!(r.output(), [expected]);
+    }
+    assert!(
+        parse("**free\ndsply %subdt('99:00:00':*hours);")
+            .unwrap()
+            .run(&Fixture::default())
+            .error
+            .is_some()
+    )
+}
+#[test]
+fn listing_options() {
+    use rpgiv_rs::check::{Catalog, Options, check};
+    for (key, choices) in [
+        ("overload", ["detail", "nodetail"]),
+        ("charcount", ["natural", "stdcharsize"]),
+    ] {
+        for prefix in ["**free\n", "      "] {
+            for value in [choices[0], choices[1], "invalid", ""] {
+                let u = check(
+                    "sample.rpgle",
+                    &format!("{prefix}/{key} {value}"),
+                    &|_: &str, _: &str| None,
+                    &Catalog::default(),
+                    &Options::default(),
+                );
+                assert_eq!(
+                    u.findings.iter().any(|x| x.rule == "directive"),
+                    !choices.contains(&value),
+                    "{key} {value}"
+                );
+            }
+        }
+    }
+}
+#[test]
+fn end_data() {
+    let f:Fixture=serde_json::from_value(serde_json::json!({"members":{"DDS:WOOD":"     A          R WOODR\n     A            SKU            2A\n     A          K SKU"},"tables":{"WOOD":[{"SKU":"AB"},{"SKU":"CD"}]}})).unwrap();
+    for next in ["read wood", "readp wood", "reade 'AB' wood"] {
+        let r = parse(&format!(
+            "**free\ndcl-f wood keyed; read wood; feod wood; {next};"
+        ))
+        .unwrap()
+        .run(&f);
+        assert_eq!(
+            r.error.as_deref(),
+            Some("sequential read requires repositioning after FEOD")
+        );
+    }
+    let r = parse(
+        "**free\ndcl-f wood keyed; read wood; feod wood; setll 'CD' wood; read wood; dsply sku;",
+    )
+    .unwrap()
+    .run(&f);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["CD"]);
+    let src = "     FWOOD    IF  E           K        DISK\n     C                     FEOD WOOD\n     C           'AB'      SETLLWOOD\n     C                     READ WOOD\n     C           SKU       DSPLY";
+    let r = parse_rpg3(src).unwrap().run(&f);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["AB"]);
+}
+
+fn diagnostic(src: &str, rule: &str) -> bool {
+    use rpgiv_rs::check::{Catalog, Options, check};
+    check(
+        "sample.rpgle",
+        src,
+        &|_: &str, _: &str| None,
+        &Catalog::default(),
+        &Options::default(),
+    )
+    .findings
+    .iter()
+    .any(|x| x.rule == rule)
+}
+#[test]
+fn pages() {
+    for name in [
+        "PAGE", "PAGE1", "PAGE2", "PAGE3", "PAGE4", "PAGE5", "PAGE6", "PAGE7",
+    ] {
+        for scale in [0, 2] {
+            let src = format!(
+                "     D{name:17}S{:15}P{scale:2}\n     O{:23}{name}",
+                "              7", ""
+            );
+            assert_eq!(diagnostic(&src, "page-scale"), scale != 0, "{src}");
+        }
+    }
+}
+#[test]
+fn document_operands() {
+    for (good, bad) in [
+        (
+            "data-into row %data(doc) %parser('P')",
+            "data-into row %data(doc) %gen('G')",
+        ),
+        (
+            "data-gen row %data(doc:'opt') %gen(%paddr(write))",
+            "data-gen row %gen('G') %data(doc)",
+        ),
+        ("xml-into row %xml(doc)", "xml-into row %xml()"),
+        (
+            "xml-sax %handler(read:area) %xml(doc)",
+            "xml-sax %handler(read) %xml(doc)",
+        ),
+        (
+            "data-into %handler(read:area) %data(doc) %parser(p)",
+            "data-into row %data(doc) %parser()",
+        ),
+        (
+            "snd-msg 'message' %target(*caller)",
+            "dsply %target(*caller)",
+        ),
+        ("x=%ucs2('a':1200)", "x=%ucs2()"),
+        ("x=%graph('b')", "x=%graph(a:b:c)"),
+        ("obj=%this", "obj=%this()"),
+        ("dsply '%xml'", "x=%data(doc)"),
+    ] {
+        for (stmt, invalid) in [(good, false), (bad, true)] {
+            assert_eq!(
+                diagnostic(&format!("**free\n{stmt};"), "operation-operand"),
+                invalid,
+                "{stmt}"
+            )
+        }
+    }
+}
+#[test]
+fn info() {
+    let p = parse("**free\ndsply %info(*pgm); dsply %info(*user);").unwrap();
+    let mut f = Fixture::default();
+    assert!(p.dependencies(&f).unwrap().dependencies["context"].contains("PGM"));
+    assert!(p.run(&f).error.is_some());
+    f.context.insert("PGM".into(), "SAMPLE".into());
+    f.context.insert("USER".into(), "TEST".into());
+    assert_eq!(p.run(&f).output(), ["SAMPLE", "TEST"]);
+    assert!(parse("**free\ndsply %info(*unknown);").is_err());
+}
+
+#[test]
+fn cleanup() {
+    let r = run(
+        "dsply task(); dcl-proc task; dcl-pi *n int(10); end-pi; dcl-s bad ind; dcl-s n int(10) inz(5); return n; on-exit bad; n=9; dsply bad; end-proc;",
+    );
+    assert_eq!(r.output(), ["0", "5"]);
+    let r=parse("**free\ntask(); dcl-proc task; dcl-s bad ind; dsply 1/0; on-exit bad; dsply bad; end-proc;").unwrap().run(&Fixture::default());
+    assert!(r.error.is_some());
+    assert_eq!(r.output(), ["1"]);
+    assert_eq!(
+        run("task(); dcl-proc task; on-exit; dsply 'done'; end-proc;").output(),
+        ["done"]
+    );
+    for bad in [
+        "on-exit;",
+        "dcl-proc bad; on-exit; on-exit; end-proc;",
+        "dcl-proc bad; if *on; on-exit; endif; end-proc;",
+    ] {
+        assert!(parse(&format!("**free\n{bad}")).is_err())
+    }
+}
+#[test]
+fn devices() {
+    let mut f: Fixture = serde_json::from_str(include_str!("../examples/edit-panel.json")).unwrap();
+    f.workstations.get_mut("PANEL").unwrap().events.clear();
+    let free = "**free\ndcl-s rrn int(10); dcl-f panel workstn sfile(rows:rrn);";
+    let p = parse(&format!("{free} acq 'TEST' panel; rel 'TEST' panel;")).unwrap();
+    let r = p.run(&f);
+    assert_eq!(r.error, None);
+    assert!(matches!(
+        r.effects.as_slice(),
+        [
+            rpgiv_rs::Effect::Device { acquire: true, .. },
+            rpgiv_rs::Effect::Device { acquire: false, .. }
+        ]
+    ));
+    let old=parse_rpg3("     FPANEL   CF  E                    WORKSTN\n     F                                        RRN   KSFILE ROWS\n     C           'TEST'    ACQ  PANEL\n     C           'TEST'    REL  PANEL").unwrap().run(&f);
+    assert_eq!(old.error, None);
+    assert_eq!(old.effects, r.effects);
+    for bad in ["rel 'TEST' panel;", "acq 'TEST' panel; acq 'TEST' panel;"] {
+        assert!(
+            parse(&format!("{free} {bad}"))
+                .unwrap()
+                .run(&f)
+                .error
+                .is_some()
+        )
+    }
+    f.deny.push("ACQ:PANEL".into());
+    assert!(p.run(&f).error.is_some());
+}
+#[test]
+fn post() {
+    let mut f: Fixture = serde_json::from_str(include_str!("../examples/keyed.json")).unwrap();
+    f.members.insert(
+        "DDS:FB".into(),
+        "     A          R STATREC\n     A            CODE           3A".into(),
+    );
+    f.feedback
+        .insert("BINS".into(), vec![[("CODE".into(), "ACK".into())].into()]);
+    let p=parse("**free\ndcl-f bins keyed infds(status); dcl-ds status qualified extname('FB'); end-ds; post bins; dsply status.code;").unwrap();
+    let r = p.run(&f);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["ACK"]);
+    let r=parse_rpg3(&format!("     FBINS    UF  E           K        DISK\n     F{:46}KINFDS INFO\n     IINFO      E DSFB\n     C                     POST BINS\n     C           INFO      DSPLY","")).unwrap().run(&f);
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["ACK"]);
+    f.feedback.clear();
+    assert!(p.run(&f).error.is_some());
+}

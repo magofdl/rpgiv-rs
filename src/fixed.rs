@@ -149,6 +149,10 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                 {
                     format!("{op} {}", col(36, 80))
                 }
+                "ACQ" | "REL" if !a.is_empty() && !b.is_empty() && r.is_empty() => {
+                    format!("{op} {a} {b}")
+                }
+                "ON-EXIT" if a.is_empty() => format!("on-exit {}", col(36, 80)),
                 "DUMP" | "DUMP(A)" if a.is_empty() && col(36, 80).is_empty() => op.clone(),
                 "OCCUR"
                     if !b.is_empty()
@@ -453,8 +457,24 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                         _ => return Err("unexpected comparison result".into()),
                     }
                 }
-                "OPEN" | "CLOSE" if a.is_empty() && !b.is_empty() && r.is_empty() => {
+                "OPEN" | "CLOSE" | "FEOD" | "POST"
+                    if a.is_empty() && !b.is_empty() && r.is_empty() =>
+                {
                     format!("{op} {b}")
+                }
+                "EXTRCT" if a.is_empty() && !r.is_empty() => {
+                    let (source, unit) = b.split_once(':').ok_or("missing EXTRCT duration code")?;
+                    let unit = match unit.to_ascii_uppercase().as_str() {
+                        "*Y" | "*YEARS" => "years",
+                        "*M" | "*MONTHS" => "months",
+                        "*D" | "*DAYS" => "days",
+                        "*H" | "*HOURS" => "hours",
+                        "*MN" | "*MINUTES" => "minutes",
+                        "*S" | "*SECONDS" => "seconds",
+                        "*MS" | "*MSECONDS" => "mseconds",
+                        _ => return Err("unsupported EXTRCT duration code".into()),
+                    };
+                    format!("{r}=%subdt({source}:*{unit})")
                 }
                 "ADDDUR" | "SUBDUR" if !r.is_empty() => {
                     let (amount, unit) = b.split_once(':').ok_or("missing duration unit")?;

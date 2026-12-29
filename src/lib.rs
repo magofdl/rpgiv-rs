@@ -192,6 +192,9 @@ pub enum Op {
     Monitor(usize),
     OnException(Vec<String>, usize),
     OnError(usize),
+    OnExit(Option<String>),
+    Device(String, Expr, bool),
+    Post(String),
     EndMon,
 }
 #[derive(Debug)]
@@ -211,6 +214,7 @@ pub struct Program {
     templates: Layouts,
     body: Block,
     routines: Map<String, (usize, bool)>,
+    exits: Map<usize, usize>,
 }
 fn pow(n: u32) -> BigInt {
     BigInt::from(10).pow(n)
@@ -1132,7 +1136,7 @@ impl Machine<'_> {
                 let Some(&(start, true)) = p.routines.get(&name) else {
                     return Err(format!("unknown entry {name}"));
                 };
-                if matches!(p.body[start].op, Signature(..)) {
+                if p.exits.contains_key(&start) || matches!(p.body[start].op, Signature(..)) {
                     self.apply(&name, &[])?;
                     return Ok(p.body.len());
                 }
@@ -1401,6 +1405,9 @@ impl Machine<'_> {
                 }
                 _ => return Ok(*to),
             },
+            OnExit(_) => return Err("ON-EXIT outside procedure".into()),
+            Device(file, expr, acquire) => self.device(file, expr, *acquire)?,
+            Post(file) => self.post(file)?,
             Workstation(k, lists, _) => self.open_station(k, lists)?,
             Exfmt(k) => self.display_format(k, true)?,
             Delete(k) => self.release_record(k, true)?,
@@ -1556,7 +1563,9 @@ impl Machine<'_> {
                 if self.private_symbol(k).is_some()
                     || p.owners.contains_key(k)
                     || p.routines.get(k).is_some_and(|&(start, is_proc)| {
-                        is_proc && matches!(p.body[start].op, Signature(..))
+                        is_proc
+                            && (p.exits.contains_key(&start)
+                                || matches!(p.body[start].op, Signature(..)))
                     })
                     || self.prototypes.contains_key(k)
                     || self
