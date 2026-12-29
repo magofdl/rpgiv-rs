@@ -386,8 +386,14 @@ impl Machine<'_> {
                 .last()
                 .filter(|f| f.locals.is_some())
                 .ok_or("expected procedure frame")?;
+            let extra = usize::from(
+                self.current_module()
+                    .calls
+                    .hidden
+                    .contains(&frame.procedure),
+            );
             if k == "%PARMS" {
-                return Ok(integer(frame.passed));
+                return Ok(integer(frame.passed + extra));
             }
             let Expr::Var(name) = &args[0] else {
                 return Err("expected parameter name".into());
@@ -408,7 +414,7 @@ impl Machine<'_> {
                 .position(|p| p.name == *name)
                 .ok_or("unknown parameter")?;
             return Ok(if k == "%PARMNUM" {
-                integer(index + 1)
+                integer(index + 1 + extra)
             } else {
                 Value::Flag(if k == "%OMITTED" {
                     frame.omitted.contains(&index)

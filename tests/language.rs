@@ -1915,3 +1915,61 @@ fn expression_precision() {
     }
     assert_eq!(run("ctl-opt decprec(30); dcl-s a packed(32:0); dcl-s b packed(5:2); dsply %len(a+b); dsply %decpos(a/b);").output(),["35","29"]);
 }
+
+#[test]
+fn overload_dispatch() {
+    let src = "**free
+ dcl-pr choose int(10) overload(by_number:by_text);
+ /overload detail
+ dsply choose(5);
+ /overload nodetail
+ dsply choose('abc');
+ dcl-proc by_number; dcl-pi *n int(10); n int(10) value; end-pi; return n+2; end-proc;
+ dcl-proc by_text; dcl-pi *n int(10); s char(5) const; end-pi; return %len(%trim(s)); end-proc;";
+    let p = parse(src).unwrap();
+    assert_eq!(p.modules()[0].overload_listing().len(), 1);
+    let r = p.run(&Fixture::default());
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["7", "3"]);
+    for bad in [
+        src.replace("choose(5)", "choose(*on)"),
+        src.replace("char(5)", "int(10)"),
+    ] {
+        assert!(
+            parse(&bad)
+                .unwrap()
+                .run(&Fixture::default())
+                .error
+                .unwrap()
+                .contains("OVERLOAD")
+        )
+    }
+    for bad in [
+        src.replace("by_number:", "other:"),
+        src.replace("choose int", "choose char"),
+        src.replace("by_number:", "choose:"),
+    ] {
+        assert!(parse(&bad).is_err())
+    }
+}
+#[test]
+fn calling_convention() {
+    let src = "**free
+ dcl-pr mark int(10) rtnparm opdesc; a char(6) const; end-pr;
+ dsply mark('yes');
+ dcl-proc mark export; dcl-pi *n int(10) rtnparm; a char(6) const; end-pi;
+ dsply %parms(); dsply %parmnum(a); return %len(%trim(a)); end-proc;";
+    let p = parse(src).unwrap();
+    let r = p.run(&Fixture::default());
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["2", "2", "3"]);
+    assert!(r.effects.iter().any(|e| matches!(
+        e,
+        rpgiv_rs::Effect::Descriptor {
+            parameter: 2,
+            bytes: 6,
+            ..
+        }
+    )));
+    assert!(parse(&src.replace("rtnparm opdesc", "opdesc")).is_err());
+}

@@ -222,6 +222,8 @@ impl Machine<'_> {
         Ok(Value::Proc(symbol.into()))
     }
     pub(super) fn apply(&mut self, k: &str, args: &[Expr]) -> Res<Value> {
+        let resolved = self.overload_target(k, args)?;
+        let k = resolved.as_deref().unwrap_or(k);
         if k.starts_with('%') {
             return self.builtin_scalar(k, args);
         }
@@ -280,6 +282,35 @@ impl Machine<'_> {
         }
         if let Some((ty, _, formal)) = prototype {
             self.validate_signature(&name, ty, formal)?
+        }
+        if self.current_module().calls.descriptors.contains(k) {
+            for (i, p) in params.iter().take(args.len()).enumerate() {
+                if (p.mode.reference() || p.mode.constant())
+                    && matches!(
+                        p.kind,
+                        Kind::Char(_)
+                            | Kind::VarChar(_)
+                            | Kind::Wide(Wide {
+                                encoding: Encoding::Graphic,
+                                ..
+                            })
+                    )
+                {
+                    let len = match p.kind {
+                        Kind::Char(n) | Kind::VarChar(n) => n,
+                        Kind::Wide(w) => 2 * w.capacity,
+                        _ => unreachable!(),
+                    };
+                    self.charge(80 + k.len())?;
+                    self.report.effects.push(Effect::Descriptor {
+                        procedure: k.into(),
+                        parameter: i
+                            + 1
+                            + usize::from(self.current_module().calls.returns.contains(k)),
+                        bytes: len,
+                    })
+                }
+            }
         }
         let caller = self.frames.last().map_or(0, |f| f.unit);
         let implicit = p.shared.signatures.get(&caller).and_then(|s| s.get(&name));

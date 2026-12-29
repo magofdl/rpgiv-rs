@@ -9,6 +9,7 @@ pub struct ModuleInfo {
     pub(crate) normal: BTreeSet<String>,
     pub(crate) noopt: BTreeSet<String>,
     pub(crate) psds: Option<String>,
+    pub(crate) calls: overload::Calls,
     pub(crate) panels: Map<String, screen::Panel>,
     pub(crate) arrays: array_io::Arrays,
     pub(crate) attributes: Map<String, Vec<String>>,
@@ -71,6 +72,7 @@ impl ModuleInfo {
         if self.first("THREAD") == Some("*SERIALIZE") {
             self.gate = Some(Mutex::new(()))
         }
+        self.calls.validate(p)?;
         let mut visible = p.exports.clone();
         let mut prototypes = BTreeSet::new();
         for stmt in &p.body {

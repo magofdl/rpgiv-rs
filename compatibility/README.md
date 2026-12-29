@@ -585,3 +585,9 @@ DATEDIT selects numeric date order and Y editing with a slash. DATEYY
 diagnoses explicit short dates and UDATE/UYEAR. DECPREC and INTPREC
 control %LEN and %DECPOS metadata on arithmetic trees of numeric fields,
 without changing the exact rational evaluator.
+
+OVERLOAD dispatch supports scalar fields and literals with unambiguous
+types and compatible return values. /OVERLOAD DETAIL records candidate
+names in ModuleInfo::overload_listing(). Local RTNPARM counts the hidden
+return slot in %PARMS and %PARMNUM. OPDESC records synthetic parameter
+lengths as Descriptor effects. Neither feature provides a native ABI.

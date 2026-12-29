@@ -22,6 +22,7 @@ mod files;
 mod fixed;
 mod legacy;
 mod module;
+mod overload;
 mod printer;
 mod wide;
 pub use module::ModuleInfo;
@@ -1705,6 +1706,7 @@ impl Machine<'_> {
                                 || p.modules[0].first("ENBPFRCOL").is_some()
                                 || matches!(p.body[start].op, Signature(..)))
                     })
+                    || self.current_module().calls.groups.contains_key(k)
                     || self.prototypes.contains_key(k)
                     || self
                         .frames

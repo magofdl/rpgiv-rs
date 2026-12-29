@@ -1401,6 +1401,7 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
     let mut decl = Declarations::default();
     let mut lists = Map::<String, Vec<Expr>>::new();
     let mut entry_fields = std::collections::BTreeSet::new();
+    let mut detail = false;
     let mut cycle_pi = false;
     let mut cycle_seen = false;
     let mut reading_entry = false;
@@ -1416,6 +1417,21 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
             continue;
         }
         let word = raw.split_whitespace().next().unwrap_or("");
+        if word.eq_ignore_ascii_case("/overload") {
+            if !buf.is_empty() || decl.block.is_some() || sql.is_some() {
+                return Err("misplaced /OVERLOAD".into());
+            }
+            detail = match raw.trim_start()[word.len()..]
+                .trim()
+                .to_ascii_uppercase()
+                .as_str()
+            {
+                "DETAIL" => true,
+                "NODETAIL" => false,
+                _ => return Err("invalid /OVERLOAD".into()),
+            };
+            continue;
+        }
         if word.eq_ignore_ascii_case("/charcount") {
             if !buf.is_empty() || decl.block.is_some() || sql.is_some() {
                 return Err("misplaced /CHARCOUNT".into());
@@ -1909,6 +1925,83 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                         )
                         .map_err(|e| format!("line {line}: {e}"))?;
                     continue;
+                }
+                if tokens.peek() == "DCL-PR" && tokens.0.iter().skip(2).any(|t| t == "OVERLOAD") {
+                    tokens.need("DCL-PR")?;
+                    let name = tokens.name()?;
+                    let ret = if tokens.peek() == "OVERLOAD" {
+                        Kind::Void
+                    } else {
+                        tokens.kind()?
+                    };
+                    tokens.need("OVERLOAD")?;
+                    tokens.need("(")?;
+                    let mut candidates = vec![];
+                    loop {
+                        let k = tokens.name()?;
+                        if k == name || candidates.contains(&k) || candidates.len() >= 64 {
+                            return Err("invalid OVERLOAD candidate".into());
+                        }
+                        candidates.push(k);
+                        if !tokens.eat(":") {
+                            break;
+                        }
+                    }
+                    tokens.need(")")?;
+                    if !tokens.0.is_empty()
+                        || module
+                            .calls
+                            .groups
+                            .insert(name, (ret, candidates))
+                            .is_some()
+                    {
+                        return Err("invalid overloaded prototype".into());
+                    }
+                    continue;
+                }
+                if detail {
+                    for pair in tokens.0.iter().zip(tokens.0.iter().skip(1)) {
+                        if pair.1 == "("
+                            && let Some((_, names)) = module.calls.groups.get(pair.0)
+                        {
+                            module.calls.listing.push(format!(
+                                "line {line} {} candidates {}",
+                                pair.0,
+                                names.join(", ")
+                            ));
+                        }
+                    }
+                }
+                if matches!(tokens.peek(), "DCL-PR" | "DCL-PI") && tokens.0.len() > 2 {
+                    let pi = tokens.peek() == "DCL-PI";
+                    let name = if pi {
+                        if let Some(Statement {
+                            op: Op::Begin(name, true, _),
+                            ..
+                        }) = body.last()
+                        {
+                            name.clone()
+                        } else {
+                            tokens.0[1].clone()
+                        }
+                    } else {
+                        tokens.0[1].clone()
+                    };
+                    while matches!(
+                        tokens.0.back().map(String::as_str),
+                        Some("OPDESC" | "RTNPARM")
+                    ) {
+                        let option = tokens.0.pop_back().unwrap();
+                        let set = match (option.as_str(), pi) {
+                            ("OPDESC", false) => &mut module.calls.descriptors,
+                            ("RTNPARM", false) => &mut module.calls.returns,
+                            ("RTNPARM", true) => &mut module.calls.hidden,
+                            _ => return Err("OPDESC requires a prototype".into()),
+                        };
+                        if !set.insert(name.clone()) {
+                            return Err("duplicate calling option".into());
+                        }
+                    }
                 }
                 if tokens.peek() == "DCL-PI"
                     && let Some(id) = tokens.0.get(1)

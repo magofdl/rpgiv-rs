@@ -29,6 +29,11 @@ pub struct Fixture {
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Effect {
+    Descriptor {
+        procedure: String,
+        parameter: usize,
+        bytes: usize,
+    },
     StartLine {
         format: String,
         line: usize,
