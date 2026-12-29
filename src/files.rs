@@ -9,6 +9,11 @@ pub struct FileSpec {
     pub update: bool,
     pub add: bool,
     pub feedback: Option<String>,
+    pub recno: Option<String>,
+    pub member: Option<String>,
+    pub alias: bool,
+    pub formats: Option<(bool, Vec<String>)>,
+    pub block: Option<bool>,
 }
 #[derive(Debug)]
 pub enum Search {
@@ -61,6 +66,9 @@ impl Database {
 }
 #[derive(Clone)]
 pub(super) struct File {
+    table: String,
+    recno: Option<String>,
+    blocked: bool,
     prefix: String,
     keys: Vec<String>,
     columns: Vec<String>,
@@ -115,7 +123,17 @@ pub(super) fn prepare(p: &Program, f: &Fixture) -> Res<(Database, Layouts)> {
             if db.formats.contains_key(id) {
                 return Err(format!("ambiguous DDS format {id}"));
             }
-            db.formats.insert(id.clone(), dds::schema(text)?);
+            let format = match &s.op {
+                Op::File(spec) | Op::QualifiedFile(spec) => dds::disk_schema(text, spec)?,
+                _ => dds::schema(text)?,
+            };
+            db.formats.insert(id.clone(), format);
+        }
+        if let Op::File(spec) | Op::QualifiedFile(spec) = &s.op
+            && (spec.alias || spec.formats.is_some())
+            && !f.members.contains_key(&format!("DDS:{id}"))
+        {
+            return Err("file selection requires DDS member".into());
         }
         let fmt = db
             .formats
@@ -320,6 +338,14 @@ impl<'a> Machine<'a> {
         } else {
             String::new()
         };
+        if spec.alias {
+            let map = self.db.renames.entry(k.clone()).or_default();
+            for (n, alias) in &fmt.aliases {
+                if map.insert(n.clone(), format!("{prefix}{alias}")).is_some() {
+                    return Err("conflicting rename".into());
+                }
+            }
+        }
         let record = format!("{prefix}{}", fmt.name);
         let fields = fmt.fields.clone();
         let columns: Vec<_> = fields.iter().map(|(n, _)| n.clone()).collect();
@@ -357,11 +383,18 @@ impl<'a> Machine<'a> {
                 self.declare(path, &t, t.init())?
             }
         }
+        let table = spec
+            .member
+            .as_ref()
+            .map_or_else(|| k.clone(), |m| format!("{k}({m})"));
         let rows = self
             .fixture
             .tables
-            .get(k)
+            .get(&table)
             .ok_or_else(|| format!("missing table {k}"))?;
+        if spec.block == Some(true) && self.fixture.read_views.contains_key(k) {
+            return Err("blocking requires independent input".into());
+        }
         let mut last = None::<Vec<Value>>;
         for row in rows {
             self.tick()?;
@@ -379,6 +412,9 @@ impl<'a> Machine<'a> {
         self.db.files.insert(
             k.clone(),
             File {
+                table,
+                recno: spec.recno.clone(),
+                blocked: spec.block == Some(true),
                 prefix,
                 keys,
                 columns,
@@ -484,7 +520,7 @@ impl<'a> Machine<'a> {
     }
     fn stored(&self, k: &str, index: usize) -> &Row {
         let file = &self.db.files[k];
-        let rows = &self.fixture.tables[k];
+        let rows = &self.fixture.tables[&file.table];
         let id = file.order[index];
         rows.get(id)
             .unwrap_or_else(|| &file.appended[id - rows.len()])
@@ -556,6 +592,9 @@ impl<'a> Machine<'a> {
             }
             return Err(format!("undeclared file {k}"));
         };
+        if file.blocked && a.op != "READ" {
+            return Err("blocked file requires sequential READ".into());
+        }
         if file.needs_position && a.op.starts_with("READ") {
             if a.handle {
                 self.io_error = true;
@@ -717,6 +756,14 @@ impl<'a> Machine<'a> {
         if let Some(i) = idx {
             let dest = receiver.map(|r| format!("{r}.")).unwrap_or(prefix);
             let mut row = Row::new();
+            if self.db.files[k].blocked && i % 16 == 0 {
+                for j in i..len.min(i + 16) {
+                    self.tick()?;
+                    for (col, value) in self.stored(source, j) {
+                        self.convert(&self.disk_path(k, &self.db.files[k].prefix, col), value)?;
+                    }
+                }
+            }
             for (col, raw) in self.stored(source, i) {
                 let value = self.db.files[source]
                     .changes
@@ -743,6 +790,26 @@ impl<'a> Machine<'a> {
         }
         if file.update && !a.no_lock && receiver.is_none() {
             file.current = idx
+        }
+        if let Some(rrn) = file.recno.clone() {
+            let id = idx
+                .or_else(|| (found && matches!(op, "SETLL" | "SETGT")).then_some(pos))
+                .map(|i| file.order[i] + 1);
+            if !matches!(
+                self.slot(&rrn)?.0,
+                Kind::Int
+                    | Kind::Int3
+                    | Kind::Int20
+                    | Kind::Unsigned(_)
+                    | Kind::Packed(_, 0)
+                    | Kind::Decimal(_, 0)
+                    | Kind::BinaryDecimal(_, 0)
+            ) {
+                return Err("RECNO requires zero decimals".into());
+            }
+            if let Some(id) = id {
+                self.assign(&rrn, Value::Num(Number::from_integer(id.into())))?
+            }
         }
         self.flags(k, found, eof, (op == "SETLL").then_some(equal));
         Ok(())
@@ -804,8 +871,10 @@ impl<'a> Machine<'a> {
             .remaining
             .checked_sub(file.order.len() - lo)
             .ok_or("step limit")?;
-        file.order
-            .insert(lo, self.fixture.tables[&k].len() + file.appended.len());
+        file.order.insert(
+            lo,
+            self.fixture.tables[&file.table].len() + file.appended.len(),
+        );
         file.appended.push(row.clone());
         if file.position > lo {
             file.position += 1

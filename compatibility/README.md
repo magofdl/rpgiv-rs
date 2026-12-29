@@ -550,3 +550,12 @@ supports surrogate pairs in record images. CHARCOUNTTYPES(*UTF16) enables
 natural indexing for free-form %SUBST expressions via CHARCOUNT(*NATURAL)
 or /CHARCOUNT NATURAL. Standard indexing rejects a split surrogate pair.
 %LEN counts code units and %CHARCOUNT counts scalar values.
+
+For disk input, a fixture member named `DDS:WOOD` may contain several
+formats when INCLUDE or IGNORE selects exactly one. Supply rows for
+that format only, with original DDS column names. ALIAS maps unquoted
+field aliases to program variables. EXTMBR('RED') selects the table
+`WOOD(RED)`. RECNO reports one-based physical row numbers on successful
+reads and positioning. Random writes by number are unsupported.
+BLOCK(*YES) prevalidates groups of 16 rows on independent sequential
+input. This local batch size makes conversion errors reproducible.

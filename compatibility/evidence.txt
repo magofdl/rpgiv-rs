@@ -303,3 +303,5 @@ run language::wide_cells function %GRAPH %UCS2
 run language::wide_cells special *ALLG *ALLU
 run language::natural_counts control CHARCOUNT CHARCOUNTTYPES
 run language::natural_counts directive /CHARCOUNT
+run language::disk_selection file ALIAS EXTMBR INCLUDE IGNORE RECNO
+run language::input_blocks file BLOCK

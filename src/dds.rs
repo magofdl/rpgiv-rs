@@ -12,8 +12,10 @@ pub(super) struct Format {
     pub fields: Vec<(String, Kind)>,
 
     pub keys: Vec<String>,
+    pub aliases: Row,
 }
 pub(super) fn schema(source: &str) -> Res<Format> {
+    let mut aliases = Row::new();
     let mut keys = vec![];
     if !source.is_ascii() || source.len() > 1_000_000 {
         return Err("expected ASCII DDS <= 1 MB".into());
@@ -37,7 +39,6 @@ pub(super) fn schema(source: &str) -> Res<Format> {
         if !line[6..16].trim().is_empty()
             || !line[17..18].trim().is_empty()
             || !line[28..29].trim().is_empty()
-            || !line[37..].trim().is_empty()
             || !name.starts_with(|c: char| c.is_ascii_alphabetic())
             || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         {
@@ -55,6 +56,22 @@ pub(super) fn schema(source: &str) -> Res<Format> {
                 keys.push(name.to_owned())
             }
             " " if keys.is_empty() && record.is_some() && seen.insert(name.to_owned()) => {
+                let kw = line[37..].trim();
+                if !kw.is_empty() {
+                    let alias = kw
+                        .strip_prefix("ALIAS(")
+                        .and_then(|s| s.strip_suffix(')'))
+                        .ok_or_else(bad)?;
+                    if alias.len() > 100
+                        || !alias.starts_with(|c: char| c.is_ascii_alphabetic())
+                        || !alias
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    {
+                        return Err(bad());
+                    }
+                    aliases.insert(name.to_owned(), alias.to_owned());
+                }
                 let n = line[29..34].trim().parse::<u32>().map_err(|_| bad())?;
                 let dec = line[35..37].trim();
                 let ty = match &line[34..35] {
@@ -85,6 +102,47 @@ pub(super) fn schema(source: &str) -> Res<Format> {
     Ok(Format {
         name: record.ok_or("missing record")?,
         fields,
+        aliases,
         keys,
     })
+}
+
+pub(super) fn disk_schema(text: &str, spec: &FileSpec) -> Res<Format> {
+    if spec.formats.is_none() {
+        return schema(text);
+    }
+    if !text.is_ascii() || text.len() > 1_000_000 {
+        return Err("invalid disk DDS".into());
+    }
+    let (include, names) = spec.formats.as_ref().unwrap();
+    let mut seen = std::collections::BTreeSet::new();
+    let text = text.replace("\r\n", "\n");
+    let mut parts = vec![];
+    for (offset, line) in text.lines().scan(0, |o, line| {
+        let pos = *o;
+        *o += line.len() + 1;
+        Some((pos, line))
+    }) {
+        if line.as_bytes().get(16) == Some(&b'R') && !line.starts_with("     A*") {
+            parts.push(offset)
+        }
+    }
+    if let Some(start) = parts.first_mut() {
+        *start = 0
+    }
+    parts.push(text.len());
+    let mut selected = None;
+    for pair in parts.windows(2) {
+        let fmt = schema(&text[pair[0]..pair[1]])?;
+        if !seen.insert(fmt.name.clone()) {
+            return Err("duplicate disk format".into());
+        }
+        if names.contains(&fmt.name) == *include && selected.replace(fmt).is_some() {
+            return Err("select exactly one disk format".into());
+        }
+    }
+    if names.iter().any(|n| !seen.contains(n)) {
+        return Err("unknown disk format".into());
+    }
+    selected.ok_or_else(|| "no disk format selected".into())
 }

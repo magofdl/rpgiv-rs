@@ -3028,12 +3028,56 @@ impl Tokens {
         }
         self.eat("DISK");
         let mut qualified = false;
+        let mut member = None;
+        let mut recno = None;
+        let mut formats = None;
+        let mut alias = false;
+        let mut block = None;
         let mut keyed = false;
         let mut usage = false;
         let mut update = false;
         let mut add = false;
         while !self.0.is_empty() {
-            if !qualified && self.eat("QUALIFIED") {
+            if !alias && self.eat("ALIAS") {
+                alias = true
+            } else if block.is_none() && self.eat("BLOCK") {
+                self.need("(")?;
+                block = Some(if self.eat("*YES") {
+                    true
+                } else {
+                    self.need("*NO")?;
+                    false
+                });
+                self.need(")")?
+            } else if formats.is_none() && matches!(self.peek(), "INCLUDE" | "IGNORE") {
+                let include = self.get()? == "INCLUDE";
+                self.need("(")?;
+                let mut list = vec![self.name()?];
+                while self.eat(":") {
+                    let item = self.name()?;
+                    if list.contains(&item) || list.len() >= 128 {
+                        return Err("duplicate or excessive formats".into());
+                    }
+                    list.push(item)
+                }
+                self.need(")")?;
+                formats = Some((include, list))
+            } else if member.is_none() && self.eat("EXTMBR") {
+                self.need("(")?;
+                if !self.peek().starts_with('\'') {
+                    return Err("expected literal member".into());
+                }
+                let m = self.literal_name()?;
+                if m.len() > 10 || !m.chars().all(name_char) {
+                    return Err("invalid member".into());
+                }
+                member = Some(m);
+                self.need(")")?
+            } else if recno.is_none() && self.eat("RECNO") {
+                self.need("(")?;
+                recno = Some(self.name()?);
+                self.need(")")?
+            } else if !qualified && self.eat("QUALIFIED") {
                 qualified = true
             } else if !keyed && self.eat("KEYED") {
                 keyed = true
@@ -3062,7 +3106,17 @@ impl Tokens {
                 return Err(format!("unsupported file keyword {}", self.peek()));
             }
         }
+        if (recno.is_some() && add)
+            || (block == Some(true) && (recno.is_some() || update || add || keyed))
+        {
+            return Err("unsupported record blocking or RECNO combination".into());
+        }
         let spec = FileSpec {
+            recno,
+            member,
+            alias,
+            formats,
+            block,
             name,
             keyed,
             update,

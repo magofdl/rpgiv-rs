@@ -1670,3 +1670,41 @@ fn natural_counts() {
             .contains("surrogate")
     );
 }
+
+#[test]
+fn disk_selection() {
+    let f:Fixture=serde_json::from_value(serde_json::json!({"members":{"DDS:WOOD":"     A          R OTHER\n     A            COLOR          2A\n     A          R WOODR\n     A            SKU            2A          ALIAS(ITEM_CODE)\n     A          K SKU"},"tables":{"WOOD(RED)":[{"SKU":"AB"},{"SKU":"CD"}],"WOOD":[{"SKU":"XY"}]}})).unwrap();
+    let src="**free
+ dcl-f wood keyed alias include(woodr) extmbr('RED') recno(rrn) block(*no);
+ dcl-s rrn int(10);
+ setll 'BC' wood; dsply rrn; read wood; dsply item_code; readp wood; readp wood; dsply rrn; dsply item_code;";
+    for select in ["include(woodr)", "ignore(other)"] {
+        let r = parse(&src.replace("include(woodr)", select))
+            .unwrap()
+            .run(&f);
+        assert_eq!(r.error, None);
+        assert_eq!(r.output(), ["2", "CD", "1", "AB"]);
+    }
+    for (a, b) in [
+        ("RED", "NONE"),
+        ("include(woodr)", "ignore(missing)"),
+        ("int(10)", "packed(3:1)"),
+        ("alias ", ""),
+    ] {
+        assert!(parse(&src.replace(a, b)).unwrap().run(&f).error.is_some());
+    }
+    assert!(parse(&src.replace("*no", "*yes")).is_err());
+}
+#[test]
+fn input_blocks() {
+    let f:Fixture=serde_json::from_value(serde_json::json!({"members":{"DDS:LOGS":"     A          R LOGR\n     A            AMT            2S 0"},"tables":{"LOGS":[{"AMT":"13"},{"AMT":"bad"}]}})).unwrap();
+    let src = "**free\ndcl-f logs block(*no); read logs; dsply amt;";
+    assert_eq!(parse(src).unwrap().run(&f).output(), ["13"]);
+    assert!(
+        parse(&src.replace("*no", "*yes"))
+            .unwrap()
+            .run(&f)
+            .error
+            .is_some()
+    );
+}
