@@ -10,7 +10,7 @@ case "$target" in /*) ;; '') die 'rpgiv not on PATH';; *) target=$PWD/$target;; 
 case "$target" in */Cellar/*|*/.cargo/bin/*|*/.rustup/*) die 'use your package manager';; esac
 version() {
     line=$("$1" --version) || die 'cannot run executable'
-    printf '%s\n' "$line" | grep -Eq '^rpgiv [0-9]+\.[0-9]+\.[0-9]+$' || die 'unexpected version'
+    printf '%s\n' "$line" | grep -Eq '^rpgiv [0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' || die 'unexpected version'
     printf '%s\n' "${line#rpgiv }"
 }
 current=$(version "$target")
@@ -30,7 +30,7 @@ repo=magofdl/rpgiv-rs
 latest=$(fetch "https://api.github.com/repos/$repo/releases/latest" | sed -nE 's/^.*"tag_name":[[:space:]]*"v([0-9]+\.[0-9]+\.[0-9]+)",?.*/\1/p')
 [ "$(printf '%s\n' "$latest" | grep -Ec '^[0-9]+\.[0-9]+\.[0-9]+$')" = 1 ] || die 'cannot resolve latest stable release'
 echo "Latest $latest"
-if ! awk -v a="$current" -v b="$latest" 'BEGIN{split(a,x,"[.]");split(b,y,"[.]");for(i=1;i<=3;i++)if(x[i]+0!=y[i]+0)exit !(x[i]+0<y[i]+0);exit 1}'; then
+if ! awk -v a="$current" -v b="$latest" 'BEGIN{split(a,x,"[.]");split(b,y,"[.]");for(i=1;i<=3;i++)if(x[i]+0!=y[i]+0)exit !(x[i]+0<y[i]+0);exit !(a ~ /-rc[.]/)}'; then
     echo "No upgrade needed"
     exit
 fi

@@ -514,6 +514,7 @@ impl<'a> Machine<'a> {
             if !matches!(
                 self.field(&list.rrn)?.0,
                 Kind::Unsigned(_)
+                    | Kind::Int5
                     | Kind::Int3
                     | Kind::BinaryDecimal(..)
                     | Kind::Float(_)
@@ -581,6 +582,7 @@ impl<'a> Machine<'a> {
             if !matches!(
                 self.field(&field)?.0,
                 Kind::Unsigned(_)
+                    | Kind::Int5
                     | Kind::Int3
                     | Kind::BinaryDecimal(..)
                     | Kind::Float(_)

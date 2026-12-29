@@ -63,7 +63,7 @@ pub(super) fn external(layout: &crate::check::catalog::Layout, field: &str) -> O
 pub(super) fn family(ty: &crate::Kind) -> Option<Family> {
     use crate::Kind as T;
     match ty {
-        T::Packed(_, 0) | T::Decimal(_, 0) | T::Int | T::Int3 => Some(Whole),
+        T::Packed(_, 0) | T::Decimal(_, 0) | T::Int | T::Int5 | T::Int3 => Some(Whole),
         T::Packed(..) | T::Decimal(..) => Some(Scaled),
         T::Char(_) | T::VarChar(_) => Some(Character),
         _ => None,
@@ -86,6 +86,31 @@ fn complete_call(rest: &[Tok]) -> bool {
     false
 }
 fn expression(tokens: &[Tok]) -> Option<Family> {
+    // Accept a concatenation only if every term is independently character.
+    // Do not split additions nested in function arguments or quoted text.
+    let mut start = 0;
+    let mut depth = 0usize;
+    for (i, t) in tokens.iter().enumerate() {
+        if t.kind == Kind::Text {
+            continue;
+        }
+        if t.is("(") {
+            depth += 1;
+        }
+        if t.is(")") {
+            depth = depth.checked_sub(1)?;
+        }
+        if depth == 0 && t.is("+") {
+            if simple(&tokens[start..i]) != Some(Character) {
+                return None;
+            }
+            start = i + 1;
+        }
+    }
+    let result = simple(&tokens[start..])?;
+    (start == 0 || result == Character).then_some(result)
+}
+fn simple(tokens: &[Tok]) -> Option<Family> {
     match tokens {
         [t] if t.kind == Kind::Number => Some(if t.text.bytes().all(|c| c.is_ascii_digit()) {
             Whole
@@ -104,11 +129,11 @@ fn expression(tokens: &[Tok]) -> Option<Family> {
             }
             match fun.text.as_str() {
                 "%DEC" | "%DECH" => Some(Numeric),
-                "%INT" | "%UNS" | "%LEN" | "%DIV" => Some(Whole),
+                "%INT" | "%UNS" | "%LEN" | "%DIV" | "%SIZE" => Some(Whole),
                 "%TIME" => Some(Time),
                 "%DATE" => Some(Date),
                 "%TIMESTAMP" => Some(Timestamp),
-                "%CHAR" => Some(Character),
+                "%CHAR" | "%EDITC" | "%EDITW" | "%TRIM" | "%TRIML" | "%TRIMR" => Some(Character),
                 _ => None,
             }
         }
@@ -134,11 +159,37 @@ impl Rules<'_> {
         };
         Some((self.structures_by_decl.get(at)?, *at))
     }
+    // Resolve the shape in the scope where each LIKEDS was declared.
+    // A whole array is not a scalar, even if its elements are structures.
+    fn structure_type<'b>(
+        &'b self,
+        mut scope: Option<usize>,
+        mut name: &'b str,
+        indexed: bool,
+    ) -> Option<&'b Members> {
+        for depth in 0..32 {
+            let entry = self.lookup(scope, name)?;
+            let [at] = entry.seen.as_slice() else {
+                return None;
+            };
+            if !entry.is_ds || (depth == 0 && entry.array != indexed) {
+                return None;
+            }
+            if let Some(members) = self.structures_by_decl.get(at) {
+                return members.complete.then_some(members);
+            }
+            let (owner, base) = entry.like_ds.as_ref()?;
+            name = base;
+            scope = *owner;
+        }
+        None
+    }
     fn operand_family<'a>(
         &'a self,
         mut scope: Option<usize>,
         mut tokens: &'a [Tok],
     ) -> Option<Family> {
+        let mut via_like = false;
         // Follow LIKE in the declaration's own scope. Bound malformed cycles.
         for _ in 0..32 {
             // A prototype determines the result even when argument checking
@@ -172,16 +223,31 @@ impl Rules<'_> {
                 tokens = &tokens[..1];
             }
             match tokens {
+                [ds, open, index, close, dot, field]
+                    if open.is("(")
+                        && close.is(")")
+                        && dot.is(".")
+                        && matches!(index.kind, Kind::Word | Kind::Number) =>
+                {
+                    return self
+                        .structure_type(scope, &ds.text, true)?
+                        .types
+                        .get(&field.text)
+                        .copied();
+                }
                 [ds, dot, field] if dot.is(".") => {
-                    let (members, _) = self.members_of(scope, &ds.text)?;
+                    let members = self.structure_type(scope, &ds.text, false)?;
                     return members.types.get(&field.text).copied();
                 }
                 [t] if t.kind == Kind::Word => {
                     let name = self.lookup(scope, &t.text)?;
-                    if name.prototype || name.array != indexed {
+                    if name.prototype || (!via_like && name.array != indexed) {
                         return None;
                     }
                     let [at] = name.seen.as_slice() else {
+                        if name.matching_inputs > 0 && name.matching_inputs + 1 == name.seen.len() {
+                            return name.family;
+                        }
                         let (kind, count) = name.file_type.as_ref()?;
                         return (*count == name.seen.len()).then(|| family(kind)).flatten();
                     };
@@ -189,6 +255,8 @@ impl Rules<'_> {
                         return Some(ty);
                     }
                     if let Some((owner, args)) = &name.eval_like {
+                        // LIKE(array) inherits the element type, not DIM.
+                        via_like = true;
                         scope = *owner;
                         tokens = args;
                     } else {
@@ -229,6 +297,12 @@ impl Rules<'_> {
         }
     }
     pub(super) fn subst_operand(&mut self, scope: Option<usize>, arg: &[Tok]) {
+        // RPG allows substring access to the storage of a complete DS.
+        if let [ds] = arg
+            && self.structure_type(scope, &ds.text, false).is_some()
+        {
+            return;
+        }
         match self.operand_family(scope, arg).map(Family::base) {
             Some(Numeric) => self.report(
                 "subst-operand",

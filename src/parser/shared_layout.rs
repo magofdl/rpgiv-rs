@@ -12,6 +12,7 @@ pub(super) struct Layout {
 pub(super) fn kind(s: &Shape) -> Kind {
     match s {
         Shape::Scalar(t) => t.clone(),
+        Shape::Binary(5, true) => Kind::Int5,
         Shape::Binary(..) => Kind::Int,
         Shape::Temporal(_, n) => Kind::Char(*n),
     }

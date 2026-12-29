@@ -190,6 +190,13 @@ pub fn link_modules(main: &str, modules: &[&str], members: &Row) -> Res<Program>
         if p.edit != root.edit {
             return Err("mixed module edit options unsupported".into());
         }
+        if p.user_nulls != root.user_nulls
+            && p.body
+                .iter()
+                .any(|s| matches!(s.op, Op::File(_) | Op::QualifiedFile(_)))
+        {
+            return Err("conflicting ALWNULL modes for module files".into());
+        }
         let mut duplicate = std::collections::BTreeSet::new();
         for (k, binding) in &p.shared.views {
             if root.shared.views.get(k) == Some(binding)
@@ -303,6 +310,7 @@ pub fn link_modules(main: &str, modules: &[&str], members: &Row) -> Res<Program>
     }
     p.modules = root.modules;
     p.edit = root.edit;
+    p.user_nulls = root.user_nulls;
     p.shared = root.shared;
     p.owners = owners;
     Ok(p)

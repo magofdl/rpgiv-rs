@@ -209,3 +209,30 @@ fn equal_width_different_scale_is_still_incompatible() {
         );
     }
 }
+
+#[test]
+fn observation_reads_current_storage_and_refuses_invalid_packed() {
+    for code in ['P', 'S'] {
+        let mut f = fixture(code);
+        f.context
+            .insert("BUF".into(), "TESTER0001TRACK0000001".into());
+        f.observe = vec!["KEY".into(), "VIEW".into()];
+        let service = SERVICE
+            .replace("lookup();", "")
+            .replace("if hit;", "if *off;");
+        let report = link_modules(ROOT, &[&service], &f.members).unwrap().run(&f);
+        if code == 'P' {
+            assert_eq!(report.error, None);
+            assert_eq!(report.observed["VIEW"], "1");
+        } else {
+            assert!(
+                report
+                    .error
+                    .as_deref()
+                    .is_some_and(|s| s.contains("MCH1202")),
+                "{report:?}"
+            );
+            assert!(!report.observed.contains_key("KEY"));
+        }
+    }
+}

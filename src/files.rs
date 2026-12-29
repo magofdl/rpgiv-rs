@@ -60,6 +60,7 @@ pub(super) struct Database {
     pub(super) cycle: Vec<String>,
     pub(super) active_programs: BTreeSet<String>,
     pub(super) formats: Map<String, dds::Format>,
+    pub(super) null_flags: Map<String, bool>,
     feedback: Row,
     renames: Map<String, Row>,
     pub(super) backing: BTreeSet<String>,
@@ -413,6 +414,31 @@ impl<'a> Machine<'a> {
             self.io_callback(k, "OPEN")?;
         }
         let fmt = &self.db.formats[k];
+        let table = spec.table_key();
+        if fmt.nullable.is_empty() {
+            self.fixture.require_non_nullable(&table)?;
+        } else {
+            if !self.program.user_nulls
+                || spec.add
+                || spec.update
+                || self.fixture.read_views.contains_key(k)
+                || self.fixture.chain_formats.values().any(|f| f.file == *k)
+                || fmt.keys.iter().any(|col| fmt.nullable.contains(col))
+            {
+                return Err(format!(
+                    "nullable input requires ALWNULL(*USRCTL), read-only file and non-null keys {k}"
+                ));
+            }
+            if let Some(nulls) = self.fixture.nulls.get(&table) {
+                let count = self.fixture.tables.get(&table).map_or(0, Vec::len);
+                if nulls
+                    .iter()
+                    .any(|(i, cols)| *i >= count || !cols.is_subset(&fmt.nullable))
+                {
+                    return Err(format!("NULL in non-nullable or unknown column of {k}"));
+                }
+            }
+        }
         let keys = if spec.keyed {
             if fmt.keys.is_empty() {
                 return Err(format!("missing DDS keys {k}"));
@@ -435,6 +461,7 @@ impl<'a> Machine<'a> {
             }
         }
         let record = format!("{prefix}{}", fmt.name);
+        let nullable = fmt.nullable.clone();
         let fields = fmt.fields.clone();
         let columns: Vec<_> = fields.iter().map(|(n, _)| n.clone()).collect();
         if self.db.files.contains_key(k)
@@ -446,6 +473,15 @@ impl<'a> Machine<'a> {
         }
         for (n, t) in fields {
             let path = self.disk_path(k, &prefix, &n);
+            if self.db.null_flags.contains_key(&path)
+                || (nullable.contains(&n) && self.vars.contains_key(&path))
+            {
+                return Err(format!("ambiguous nullable field {path}"));
+            }
+            if nullable.contains(&n) {
+                self.charge(path.len() + 32)?;
+                self.db.null_flags.insert(path.clone(), false);
+            }
             // Only original, unqualified DDS names participate in disk sharing.
             // Renamed targets and ordinary declarations still require fresh storage.
             if !qualified && path == n {
@@ -471,7 +507,6 @@ impl<'a> Machine<'a> {
                 self.declare(path, &t, t.init())?
             }
         }
-        let table = spec.table_key();
         let rows = if self.db.disabled.contains(k) {
             &[][..]
         } else {
@@ -652,6 +687,51 @@ impl<'a> Machine<'a> {
         self.io_error = true;
         Ok(true)
     }
+    // SQL snapshots must include earlier native file operations. Unchanged
+    // tables can keep borrowing the immutable fixture, even for open cursors.
+    pub(super) fn changed_rows(&mut self, table: &str) -> Res<Option<Vec<Row>>> {
+        let name = self
+            .fixture
+            .read_views
+            .get(table)
+            .map_or(table, String::as_str);
+        let mut changed = self.db.files.iter().filter(|(_, f)| {
+            f.table == name
+                && (!f.changes.is_empty()
+                    || !f.appended.is_empty()
+                    || self
+                        .fixture
+                        .tables
+                        .get(name)
+                        .is_some_and(|rows| f.order.len() != rows.len()))
+        });
+        let Some((name, file)) = changed.next() else {
+            return Ok(None);
+        };
+        if changed.next().is_some() {
+            return Err("multiple modified handles for SQL table".into());
+        }
+        let handle = name.clone();
+        let name = &handle;
+        let mut rows = Vec::new();
+        for i in 0..file.order.len() {
+            let mut row = self.stored(name, i).clone();
+            if let Some(values) = self.db.files[name]
+                .changes
+                .get(&self.db.files[name].order[i])
+            {
+                row.extend(values.clone());
+            }
+            self.charge(
+                32 + row
+                    .iter()
+                    .map(|(k, v)| k.len() + v.len() + 8)
+                    .sum::<usize>(),
+            )?;
+            rows.push(row);
+        }
+        Ok(Some(rows))
+    }
     pub(super) fn access(&mut self, a: &Access) -> Res<()> {
         self.access_into(a, None)
     }
@@ -714,6 +794,9 @@ impl<'a> Machine<'a> {
         };
         let mut pos = file.position;
         if let Some(dest) = receiver {
+            if !self.db.formats[k].nullable.is_empty() {
+                return Err("nullable record receivers are unsupported".into());
+            }
             let Kind::Record(id) = &self.field(dest)?.0 else {
                 return Err("expected record receiver".into());
             };
@@ -775,6 +858,7 @@ impl<'a> Machine<'a> {
             if !a.handle {
                 return Err(e);
             }
+            self.report.diagnostic(&e);
             self.io_error = true;
             self.flags(k, false, false, (op == "SETLL").then_some(false));
             return Ok(());
@@ -865,31 +949,57 @@ impl<'a> Machine<'a> {
         };
         if let Some(i) = idx {
             let dest = receiver.map(|r| format!("{r}.")).unwrap_or(prefix);
-            let mut row = Row::new();
             if self.db.files[k].blocked && i % 16 == 0 {
                 for j in i..len.min(i + 16) {
                     self.tick()?;
+                    let file = &self.db.files[source];
+                    let missing = self
+                        .fixture
+                        .nulls
+                        .get(&file.table)
+                        .and_then(|r| r.get(&file.order[j]));
                     for (col, value) in self.stored(source, j) {
+                        if missing.is_some_and(|cols| cols.contains(col)) {
+                            continue;
+                        }
                         self.convert(&self.disk_path(k, &self.db.files[k].prefix, col), value)?;
                     }
                 }
             }
+            // Resolve nulls by physical row. Stage the whole record so a bad
+            // conversion cannot publish data without its matching indicators.
+            let id = self.db.files[source].order[i];
+            let nulls = self
+                .fixture
+                .nulls
+                .get(&self.db.files[source].table)
+                .and_then(|r| r.get(&id));
+            let mut values = Vec::new();
             for (col, raw) in self.stored(source, i) {
                 let value = self.db.files[source]
                     .changes
                     .get(&self.db.files[source].order[i])
                     .and_then(|v| v.get(col))
                     .unwrap_or(raw);
-                row.insert(
-                    if receiver.is_some() {
-                        format!("{dest}{col}")
-                    } else {
-                        self.disk_path(k, &dest, col)
-                    },
-                    value.clone(),
-                );
+                let name = if receiver.is_some() {
+                    format!("{dest}{col}")
+                } else {
+                    self.disk_path(k, &dest, col)
+                };
+                let missing = nulls.is_some_and(|s| s.contains(col));
+                let value = if missing {
+                    self.field(&name)?.0.init()
+                } else {
+                    self.convert(&name, value)?
+                };
+                values.push((name, value, missing));
             }
-            self.load(&row)?
+            for (name, value, missing) in values {
+                self.assign(&name, value)?;
+                if let Some(flag) = self.db.null_flags.get_mut(&name) {
+                    *flag = missing;
+                }
+            }
         }
         let file = self.db.files.get_mut(k).unwrap();
         if alternate.is_none() {
@@ -1045,7 +1155,8 @@ impl<'a> Machine<'a> {
             return Ok(());
         }
         let Some(file) = self.db.files.get(&k) else {
-            if handle && self.permit("UPDATE", name).is_err() {
+            if handle && let Err(e) = self.permit("UPDATE", name) {
+                self.report.diagnostic(&e);
                 self.io_error = true;
                 return Ok(());
             }
@@ -1066,7 +1177,8 @@ impl<'a> Machine<'a> {
             .and_then(|_| file.current.ok_or("no updatable record".into()));
         let idx = match result {
             Ok(i) => i,
-            Err(_) if handle => {
+            Err(e) if handle => {
+                self.report.diagnostic(&e);
                 self.io_error = true;
                 return Ok(());
             }

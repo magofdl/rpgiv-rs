@@ -50,13 +50,7 @@ pub(super) fn components(s: &str) -> Res<(u32, u32, u32)> {
             .ok_or(INVALID_DATE)
     };
     let (y, m, d) = (num(&s[..4])?, num(&s[5..7])?, num(&s[8..])?);
-    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
-    let days = match m {
-        2 => 28 + u32::from(leap),
-        4 | 6 | 9 | 11 => 30,
-        1..=12 => 31,
-        _ => 0,
-    };
+    let days = month_days(y, m);
     if y == 0 || d == 0 || d > days {
         return Err(INVALID_DATE.into());
     }
@@ -567,5 +561,15 @@ impl Machine<'_> {
             map[x as usize].get_or_insert(y);
         }
         Ok(Value::Text(text.bytes().enumerate().map(|(i,c)|if i<start{c}else{map[c as usize].unwrap_or(c)}as char).collect()))
+    }
+}
+
+pub(super) fn month_days(y: u32, m: u32) -> u32 {
+    let leap = y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
+    match m {
+        2 => 28 + u32::from(leap),
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => 0,
     }
 }

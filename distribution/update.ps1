@@ -11,10 +11,10 @@ if ($Target -match '\\(scoop|WinGet|\.cargo)\\' -or
 }
 function Read-RpgVersion([string]$Path) {
     $line = & $Path --version
-    if ($LASTEXITCODE -ne 0 -or $line -notmatch '^rpgiv ([0-9]+\.[0-9]+\.[0-9]+)$') {
+    if ($LASTEXITCODE -ne 0 -or $line -notmatch '^rpgiv ([0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?)$') {
         throw 'Unexpected executable version'
     }
-    return [version]$Matches[1]
+    return $Matches[1]
 }
 $current = Read-RpgVersion $Target
 Write-Host "Installed $current ($Target)"
@@ -30,7 +30,8 @@ if ($Mode -ne '--rollback') {
     if ($release.tag_name -notmatch '^v([0-9]+\.[0-9]+\.[0-9]+)$') { throw 'Invalid release' }
     $latest = [version]$Matches[1]
     Write-Host "Latest $latest"
-    if ($current -ge $latest -or $Mode -eq '--check') { return }
+    $installed = [version]($current -split '-', 2)[0]
+    if ($installed -gt $latest -or ($installed -eq $latest -and $current -notmatch '-rc\.') -or $Mode -eq '--check') { return }
     if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -and $env:PROCESSOR_ARCHITEW6432 -ne 'AMD64') {
         throw 'Only Windows x64 is supported'
     }

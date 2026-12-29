@@ -12,7 +12,9 @@ pub use discover::{Inventory, discover};
 mod coverage;
 pub use coverage::{Branch, BranchReport, Coverage};
 mod compact;
+mod temporal;
 pub use compact::Compact;
+pub use temporal::Temporal;
 mod dds;
 mod display_dds;
 pub use dds::parse_dds;
@@ -72,12 +74,14 @@ pub enum Kind {
     BinaryDecimal(u32, u32),
     Float(u32),
     Unsigned(u32),
+    Int5,
     Void,
     Decimal(u32, u32),
     Packed(u32, u32),
     Char(usize),
     VarChar(usize),
     Wide(Wide),
+    Temporal(Temporal),
     Ind,
     Timestamp,
     Object(String),
@@ -104,8 +108,10 @@ pub enum Expr {
     IsoDate(Box<Expr>),
     DiffYears(Box<Expr>, Box<Expr>),
     AsText(Box<Expr>),
+    TemporalText(String, String),
     Lookup(Vec<Expr>),
     Check(Vec<Expr>),
+    TestNumeric(Box<Expr>),
     Dec(Box<Expr>, u32, u32),
     Xlate(Vec<Expr>),
     Subdt(Box<Expr>, String),
@@ -233,6 +239,7 @@ pub struct Program {
     modules: Vec<ModuleInfo>,
     forms: printer::Forms,
     edit: scalar::EditOptions,
+    user_nulls: bool,
     cycle: bool,
     shared: parser::shared::Shared,
     primary_format: Option<(String, String)>,
@@ -326,7 +333,9 @@ impl Kind {
             Self::Record(_) | Self::Void => Value::Unit,
             Self::Float(_) => Value::Num(Number::zero()),
             Self::BinaryDecimal(p, s) | Self::Packed(p, s) => Self::Decimal(*p, *s).init(),
-            Self::Int | Self::Int3 | Self::Int20 | Self::Unsigned(_) => Value::Small(Compact::ZERO),
+            Self::Int | Self::Int5 | Self::Int3 | Self::Int20 | Self::Unsigned(_) => {
+                Value::Small(Compact::ZERO)
+            }
             Self::Decimal(_, s) if *s <= 18 => Value::Small(Compact::from_parts(0, *s).unwrap()),
             Self::Decimal(..) => Value::Num(Number::zero()),
             Self::Wide(w) => Value::Wide(
@@ -337,6 +346,7 @@ impl Kind {
                     " ".repeat(w.capacity)
                 },
             ),
+            Self::Temporal(t) => Value::Text(t.initial().into()),
             Self::VarChar(_) => Value::Text(String::new()),
             Self::Char(w) => Value::Text(" ".repeat(*w)),
             Self::Timestamp => Value::Text("0001-01-01-00.00.00.000000".into()),
@@ -374,12 +384,14 @@ impl Kind {
                 v @ Value::Small(_) => Ok(v),
                 _ => Err("signed integer overflow".into()),
             },
-            (Self::Int | Self::Int3, v) => {
+            (Self::Int | Self::Int5 | Self::Int3, v) => {
                 let i = Kind::Decimal(10, 0).cast(v)?;
                 if let Value::Small(n) = i
                     && n.integer().is_some_and(|x| {
                         if matches!(self, Self::Int3) {
                             i8::try_from(x).is_ok()
+                        } else if matches!(self, Self::Int5) {
+                            i16::try_from(x).is_ok()
                         } else {
                             i32::try_from(x).is_ok()
                         }
@@ -427,6 +439,7 @@ impl Kind {
             }
             (Self::HeapPointer, Value::Heap(id)) => Ok(Value::Heap(id)),
             (Self::HeapPointer, Value::Proc(p)) if p.is_empty() => Ok(Value::Heap(0)),
+            (Self::Temporal(t), Value::Text(s)) => Ok(Value::Text(t.convert(&s, 0)?)),
             (Self::Pointer, Value::Proc(p)) => Ok(Value::Proc(p)),
             (Self::Ind, Value::Flag(b)) => Ok(Value::Flag(b)),
             _ => Err("type mismatch".into()),
@@ -680,19 +693,29 @@ impl Machine<'_> {
                 }
                 return Err("incompatible based read".into());
             }
+            if self.invalid_packed.contains(name) {
+                return Err(format!("MCH1202 Decimal data error reading {k}"));
+            }
+            if self.views.incomplete.contains(name) {
+                return Err("invalid ASCII decimal".into());
+            }
             return Ok(target);
         }
         self.slot(k)
     }
+    fn sql_alias<'k>(&self, k: &'k str) -> &'k str {
+        match k {
+            "SQLCOD" if self.vars.contains_key("SQLCODE") => "SQLCODE",
+            "SQLSTT" if self.vars.contains_key("SQLSTATE") => "SQLSTATE",
+            _ => k,
+        }
+    }
+    #[inline]
     fn slot(&self, k: &str) -> Res<&(Kind, Value)> {
         if let Some((index, _)) = self.tables.get(k) {
             return self.slot(&format!("{k}({index})"));
         }
-        let k = if k == "SQLCOD" && self.vars.contains_key("SQLCODE") {
-            "SQLCODE"
-        } else {
-            k
-        };
+        let k = self.sql_alias(k);
         if let Some(target) = self.resolve(k) {
             return self.bound(&target);
         }
@@ -742,11 +765,7 @@ impl Machine<'_> {
         if self.readonly(k) {
             return Err(format!("assignment to CONST {k}"));
         }
-        let k = if k == "SQLCOD" && self.vars.contains_key("SQLCODE") {
-            "SQLCODE"
-        } else {
-            k
-        };
+        let k = self.sql_alias(k);
         if let Some(target) = self.resolve(k) {
             return self.store_bound(&target, v);
         }
@@ -920,6 +939,21 @@ impl Machine<'_> {
             }
             Expr::Fill(_) => Err("figurative constant requires a destination".into()),
             Expr::Address(k) => self.address(k),
+            Expr::TemporalText(name, fmt) => {
+                let (kind, value) = self.slot(name)?;
+                let text = value.render();
+                match (kind, fmt.as_str()) {
+                    (Kind::Temporal(Temporal::IsoDate), "*ISO")
+                    | (Kind::Temporal(Temporal::HmsTime), "*HMS") => Ok(Value::Text(text)),
+                    (Kind::Temporal(Temporal::HmsTime), "*HMS0") => {
+                        Ok(Value::Text(text.replace(':', "")))
+                    }
+                    (Kind::Temporal(Temporal::IsoDate), "*ISO0") => {
+                        Ok(Value::Text(text.replace('-', "")))
+                    }
+                    _ => Err("unsupported temporal format for field".into()),
+                }
+            }
             Expr::AsText(e) => {
                 let value = self.eval(e)?;
                 // Numeric storage normalizes trailing zeros. %CHAR on a field
@@ -1066,6 +1100,18 @@ impl Machine<'_> {
             }
             Expr::Xlate(args) => self.xlate(args),
             Expr::Check(args) => self.check(args),
+            Expr::TestNumeric(operand) => {
+                let Value::Text(text) = self.eval(operand)? else {
+                    return Err("TESTN requires character data".into());
+                };
+                // In the lab character mapping the final zoned digit can carry
+                // an overpunched sign. C0 and D0 represent signed zero.
+                let valid = text.as_bytes().split_last().is_some_and(|(&last, rest)| {
+                    rest.iter().all(u8::is_ascii_digit)
+                        && matches!(last, b'0'..=b'9' | b'A'..=b'R' | b'{' | b'}')
+                });
+                Ok(Value::Flag(valid))
+            }
             Expr::Subdt(e, unit) => functions::subdt(&self.eval(e)?.render(), unit),
             Expr::Equal(k) => Ok(Value::Flag(
                 self.db
@@ -1359,6 +1405,7 @@ impl Machine<'_> {
                     Kind::Packed(..)
                         | Kind::Decimal(..)
                         | Kind::Int
+                        | Kind::Int5
                         | Kind::Int3
                         | Kind::BinaryDecimal(..)
                         | Kind::Float(_)
@@ -1608,7 +1655,7 @@ impl Machine<'_> {
                         return Err(msg);
                     }
                     self.charge(msg.len() + 64)?;
-                    *self.report.diagnostics.entry(msg).or_default() += 1
+                    self.report.diagnostic(&msg)
                 }
             }
             Selector(key, expr) => {
@@ -1956,6 +2003,10 @@ impl Program {
                 .and_then(|_| m.flush_array_files())
                 .err();
         }
+        // Observe global storage, even if an exception left a procedure active.
+        // Use the normal read path so BASED fields and invalid decimals cannot
+        // silently report a stale value from the declaration.
+        m.frames.clear();
         for key in &fixture.observe {
             let upper = key.to_ascii_uppercase();
             if upper == "*MODULE.ACTGRP" {
@@ -1998,21 +2049,19 @@ impl Program {
                 continue;
             }
             let k = key.to_ascii_uppercase();
-            let k = if k == "SQLCOD" && m.vars.contains_key("SQLCODE") {
-                "SQLCODE".to_owned()
-            } else {
-                k
-            };
-            if m.views.incomplete.contains(&k) {
-                m.report
-                    .error
-                    .get_or_insert_with(|| "invalid ASCII decimal".into());
-                continue;
-            }
-            if let Some((_, v)) = m.vars.get(&k).or_else(|| indicator(&k).then_some(&OFF)) {
-                m.report.observed.insert(key.clone(), v.render());
-            } else if m.report.error.is_none() {
-                m.report.error = Some(format!("unknown observation {key}"))
+            match m.field(&k) {
+                Ok((_, v)) => {
+                    let rendered = v.render();
+                    m.report.observed.insert(key.clone(), rendered);
+                }
+                Err(err) if m.report.error.is_none() => {
+                    m.report.error = Some(if err == format!("unknown field {k}") {
+                        format!("unknown observation {key}")
+                    } else {
+                        err
+                    });
+                }
+                Err(_) => {}
             }
         }
         m.report

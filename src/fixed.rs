@@ -302,7 +302,7 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                     if hi.len() != 2 || !matches!(hi.parse::<u8>(), Ok(1..=99)) {
                         return Err("expected numeric indicator".into());
                     }
-                    format!("*in{hi} = %check('0123456789':{r}) = 0")
+                    format!("*in{hi} = %testn({r})")
                 }
                 "CHAIN" | "CHAIN(N)" | "CHAIN(E)" | "CHAIN(NE)"
                     if !a.is_empty()

@@ -1,5 +1,31 @@
 //! Deterministic host adapters. No system clock, network or database.
 use super::*;
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum SqlType {
+    Date,
+    Time,
+    Timestamp,
+    Text,
+}
+impl SqlType {
+    pub(super) fn declaration(self) -> &'static str {
+        match self {
+            Self::Date => "DATE_TEXT",
+            Self::Time => "TIME_TEXT",
+            Self::Timestamp => "TIMESTAMP_TEXT",
+            Self::Text => "TEXT",
+        }
+    }
+    pub(super) fn null_text(self) -> &'static str {
+        match self {
+            Self::Date => "01-01-01",
+            Self::Time => "00:00:00",
+            Self::Timestamp => "0001-01-01-00.00.00.000000",
+            Self::Text => "",
+        }
+    }
+}
 pub type Row = Map<String, String>;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -8,7 +34,7 @@ pub struct ChainFormat {
     pub keys: Vec<String>,
 }
 #[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(from = "FixtureInput")]
 pub struct Fixture {
     pub read_views: Row,
     pub chain_formats: Map<String, ChainFormat>,
@@ -19,12 +45,85 @@ pub struct Fixture {
     pub observe: Vec<String>,
     pub dds: Vec<String>,
     pub indexed: Map<String, Map<String, Row>>,
+    /// Explicit SQL NULLs, indexed by table, zero-based row and column.
+    pub nulls: Map<String, Map<usize, std::collections::BTreeSet<String>>>,
+    pub sql_types: Map<String, Map<String, SqlType>>,
     pub tables: Map<String, Vec<Row>>,
     pub outputs: Map<String, Vec<String>>,
     pub context: Row,
     pub date: Option<String>,
     pub calls: Map<String, Row>,
     pub deny: Vec<String>,
+}
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct FixtureInput {
+    read_views: Row,
+    chain_formats: Map<String, ChainFormat>,
+    entry: Option<String>,
+    workstations: Map<String, Workstation>,
+    feedback: Map<String, Vec<Row>>,
+    members: Row,
+    observe: Vec<String>,
+    dds: Vec<String>,
+    indexed: Map<String, Map<String, Row>>,
+    sql_types: Map<String, Map<String, SqlType>>,
+    tables: Map<String, Vec<Map<String, Option<String>>>>,
+    outputs: Map<String, Vec<String>>,
+    context: Row,
+    date: Option<String>,
+    calls: Map<String, Row>,
+    deny: Vec<String>,
+}
+impl From<FixtureInput> for Fixture {
+    fn from(input: FixtureInput) -> Self {
+        let mut f = Fixture {
+            read_views: input.read_views,
+            chain_formats: input.chain_formats,
+            entry: input.entry,
+            workstations: input.workstations,
+            feedback: input.feedback,
+            members: input.members,
+            observe: input.observe,
+            dds: input.dds,
+            indexed: input.indexed,
+            sql_types: input.sql_types,
+            outputs: input.outputs,
+            context: input.context,
+            date: input.date,
+            calls: input.calls,
+            deny: input.deny,
+            ..Default::default()
+        };
+        for (name, rows) in input.tables {
+            let mut data = Vec::with_capacity(rows.len());
+            for (i, row) in rows.into_iter().enumerate() {
+                let mut record = Row::new();
+                for (col, value) in row {
+                    if value.is_none() {
+                        f.nulls
+                            .entry(name.clone())
+                            .or_default()
+                            .entry(i)
+                            .or_default()
+                            .insert(col.clone());
+                    }
+                    record.insert(col, value.unwrap_or_default());
+                }
+                data.push(record);
+            }
+            f.tables.insert(name, data);
+        }
+        f
+    }
+}
+impl Fixture {
+    pub(super) fn require_non_nullable(&self, name: &str) -> Res<()> {
+        if self.nulls.contains_key(name) {
+            return Err(format!("NULL requires relational SQL access to {name}"));
+        }
+        Ok(())
+    }
 }
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -102,6 +201,9 @@ pub enum Effect {
 pub struct Report {
     #[serde(skip_serializing_if = "Map::is_empty")]
     pub diagnostics: Map<String, usize>,
+    /// (number of earlier observable effects, diagnostic), in execution order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub diagnostic_trace: Vec<(usize, String)>,
     #[serde(skip_serializing_if = "Row::is_empty")]
     pub observed: Row,
     pub effects: Vec<Effect>,
@@ -111,12 +213,19 @@ pub struct Report {
 impl PartialEq for Report {
     fn eq(&self, rhs: &Self) -> bool {
         self.diagnostics == rhs.diagnostics
+            && self.diagnostic_trace == rhs.diagnostic_trace
             && self.observed == rhs.observed
             && self.effects == rhs.effects
             && self.error == rhs.error
     }
 }
 impl Report {
+    pub(super) fn diagnostic(&mut self, code: &str) {
+        *self.diagnostics.entry(code.into()).or_default() += 1;
+        self.diagnostic_trace
+            .push((self.effects.len(), code.to_owned()));
+    }
+
     /// One-based position of the first changed, missing or extra event.
     pub fn first_effect_difference(&self, other: &Self) -> Option<usize> {
         let a = &self.effects;
@@ -161,9 +270,10 @@ impl Machine<'_> {
             Kind::Object(_) => return Err("cannot load object handle".into()),
             Kind::HeapPointer | Kind::Pointer => return Err("cannot load pointer".into()),
             Kind::Wide(w) => Value::Wide(w.encoding, raw.to_owned()),
-            Kind::Char(_) | Kind::VarChar(_) => Value::Text(raw.to_owned()),
+            Kind::Temporal(_) | Kind::Char(_) | Kind::VarChar(_) => Value::Text(raw.to_owned()),
             Kind::Void | Kind::Record(_) => return Err("expected scalar".into()),
             Kind::Unsigned(_)
+            | Kind::Int5
             | Kind::Int3
             | Kind::BinaryDecimal(..)
             | Kind::Float(_)
@@ -188,6 +298,7 @@ impl Machine<'_> {
     }
     pub(super) fn read(&mut self, k: &str) -> Res<()> {
         self.permit("READ", k)?;
+        self.fixture.require_non_nullable(k)?;
         let rows = self
             .fixture
             .tables
@@ -217,6 +328,7 @@ impl Machine<'_> {
             if !handle {
                 return Err(e);
             }
+            self.report.diagnostic(&e);
             self.io_error = true;
         }
         let row = if self.io_error { None } else { table.get(key) };

@@ -50,6 +50,7 @@ fn layout(record: &str, cols: &Columns, keys: &[String], screen: bool) -> Res<St
             Kind::Decimal(w, d) => format!("{w:5}S{d:2}"),
             Kind::Int20 => "   20S 0".into(),
             Kind::Int3 => "    3S 0".into(),
+            Kind::Int5 => "    5S 0".into(),
             Kind::Int => "   10S 0".into(),
             Kind::Char(w) | Kind::VarChar(w) => format!("{w:5}A"),
             Kind::Ind => "    1A".into(),
@@ -68,6 +69,7 @@ fn sample(ty: &Kind, i: usize) -> String {
         Kind::Decimal(w, d) | Kind::Packed(w, d) if w == d => "0".into(),
         Kind::Decimal(w, d) | Kind::Packed(w, d) if w - d == 1 => (i % 10).to_string(),
         Kind::Int3 => (i % 127 + 1).to_string(),
+        Kind::Int5 => (i % 32767 + 1).to_string(),
         Kind::BinaryDecimal(..)
         | Kind::Float(_)
         | Kind::Int20

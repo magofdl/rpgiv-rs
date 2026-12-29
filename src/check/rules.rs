@@ -14,6 +14,9 @@ struct Name {
     prototype: bool,
     file_type: Option<(crate::Kind, usize)>,
     family: Option<eval::Family>,
+    is_ds: bool,
+    matching_inputs: usize,
+    like_ds: Option<(Option<usize>, String)>,
     array: bool,
     eval_like: Option<(Option<usize>, Vec<Tok>)>,
     dimension: Option<u64>,
@@ -358,7 +361,7 @@ fn invalid_external_name(name: &str) -> bool {
                 | "PAGE7"
         )
 }
-const OPERATIONS: [&str; 45] = [
+const OPERATIONS: [&str; 46] = [
     "ACQ",
     "BEGSR",
     "CALLP",
@@ -402,6 +405,7 @@ const OPERATIONS: [&str; 45] = [
     "ROLBK",
     "SETGT",
     "SETLL",
+    "SND-MSG",
     "TEST",
     "WHEN",
 ];
@@ -490,6 +494,21 @@ impl<'a> Rules<'a> {
     }
     fn declare_variable(&mut self, scope: Option<usize>, def: &Def, template: bool) {
         self.add(scope, &def.name, template, def.tok.at);
+        if def.kind == Type::Ds || def.has("LIKEDS") {
+            let names = match scope {
+                Some(id) => self.local.get_mut(&id),
+                None => Some(&mut self.global),
+            };
+            if let Some(name) = names.and_then(|m| m.get_mut(&def.name)) {
+                name.is_ds = true;
+                name.array = def.has("DIM");
+                if let Some(key) = def.key("LIKEDS")
+                    && let [base] = key.args.as_slice()
+                {
+                    name.like_ds = Some((scope, base.text.clone()));
+                }
+            }
+        }
         // Bind an explicit LIKE while only visible declarations are present.
         // Implicit file inputs added later cannot erase this dependency.
         if matches!(def.kind, Type::Field | Type::Prototype) {
@@ -764,7 +783,22 @@ impl<'a> Rules<'a> {
                         continue;
                     }
                     self.file_field(def, &file, &visible);
-                    self.bind_external(def.scope, &visible, eval::external(&layout, &field));
+                    let ty = eval::external(&layout, &field);
+                    // An explicit declaration and additional file inputs can share
+                    // storage. Only retain a family when every input agrees.
+                    if let Some(ty) = ty
+                        && let Some(n) = self.global.get_mut(&visible)
+                        && n.seen.len() == n.matching_inputs + 2
+                        && n.family == Some(ty)
+                        && n.file_type.is_none()
+                        && n.real
+                        && !n.array
+                        && !n.prototype
+                        && n.eval_like.is_none()
+                    {
+                        n.matching_inputs += 1;
+                    }
+                    self.bind_external(def.scope, &visible, ty);
                     if let Some(ty) = layout.fields.get(&field)
                         && let Some(n) = self.global.get_mut(&visible)
                     {

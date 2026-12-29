@@ -202,17 +202,31 @@ fn cursors() {
 #[test]
 fn cursor_errors() {
     let f = fixture();
-    for (s, msg) in [
-        ("close c;", "cursor not open"),
-        ("open c; exec sql open c;", "cursor already open"),
-        ("open c; exec sql fetch c into :n,:n;", "FETCH arity"),
-        (
-            "open c; exec sql close c; exec sql fetch c into :n;",
-            "cursor not open",
-        ),
-    ] {
-        assert_eq!(run(&format!("dcl-s n int(10); exec sql declare c cursor for select qty from bins; exec sql {s}"),&f).error.as_deref(),Some(msg))
+    for order in ["", " order by qty"] {
+        let src = format!(
+            "dcl-s n int(10) inz(42);
+         exec sql declare c cursor for select qty from bins{order};
+         exec sql close c; dsply sqlcode; dsply sqlstt;
+         exec sql fetch c into :n; dsply sqlcode; dsply sqlstate; dsply n;
+         exec sql open c; exec sql open c; dsply sqlcode; dsply sqlstate;
+         exec sql fetch c into :n; dsply sqlcode;
+         exec sql close c; dsply sqlcode; exec sql close c; dsply sqlcode;
+         exec sql open c; exec sql fetch c into :n; dsply sqlcode;"
+        );
+        let r = run(&src, &f);
+        assert_eq!(r.error, None);
+        assert_eq!(
+            r.output(),
+            [
+                "-501", "24501", "-501", "24501", "42", "-502", "24502", "0", "0", "-501", "0"
+            ]
+        );
     }
+    let r = run(
+        "dcl-s n int(10); exec sql declare c cursor for select qty from bins; exec sql open c; exec sql fetch c into :n,:n;",
+        &f,
+    );
+    assert_eq!(r.error.as_deref(), Some("FETCH arity"));
 }
 #[test]
 fn fixed_sql() {
@@ -327,10 +341,11 @@ fn duplicate_keys_and_independent_file_positions() {
 #[test]
 fn sql_denial_and_conversion() {
     let mut f = fixture();
-    let code = "dcl-s n packed(1); exec sql declare c cursor for select qty from bins; exec sql open c; exec sql fetch c into :n; dsply n; exec sql fetch c into :n;";
+    let code = "dcl-s n packed(1); exec sql declare c cursor for select qty from bins; exec sql open c; exec sql fetch c into :n; dsply n; exec sql fetch c into :n; dsply n; dsply sqlcode; dsply sqlstt;";
     let r = run(code, &f);
-    assert_eq!(r.output(), ["7"]);
-    assert_eq!(r.error.as_deref(), Some("decimal overflow"));
+    assert_eq!(r.output(), ["7", "7", "-304", "22003"]);
+    assert_eq!(r.error, None);
+    assert_eq!(r.diagnostics["SQL0304"], 1);
     f.deny.push("FETCH:C".into());
     let r = run(code, &f);
     assert!(r.effects.is_empty());
@@ -380,4 +395,41 @@ fn cursor_example_and_cli() {
     let v: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(v["equal"], true);
     assert_eq!(v["left"]["error"], serde_json::Value::Null);
+}
+
+#[test]
+fn sql_tracks_record_changes_and_freezes_open_cursors() {
+    let r = file(
+        "dcl-s n int(10);
+        chain ('A':2) bins; qty=6; update binrec %fields(qty);
+        exec sql select sum(qty) into :n from bins; dsply n;
+        exec sql declare c cursor for select qty from bins where num=:num;
+        exec sql open c;
+        chain ('A':2) bins; delete binrec;
+        exec sql fetch c into :n; dsply n;
+        exec sql close c;
+        exec sql select count(*) into :n from bins; dsply n;
+        exec sql open c; exec sql fetch c into :n; dsply sqlcod;",
+        &fixture(),
+    );
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["58", "6", "2", "100"]);
+}
+#[test]
+fn handled_file_failures_remain_observable_after_success() {
+    let mut f = fixture();
+    f.deny.push("CHAIN:BINS".into());
+    let r = file(
+        "chain(e) ('A':2) bins; read bins; unlock bins; update(e) binrec; read bins; dsply %error;",
+        &f,
+    );
+    assert_eq!(r.error, None);
+    assert_eq!(r.output(), ["0"]);
+    assert_eq!(
+        r.diagnostic_trace,
+        [
+            (0, "permission denied CHAIN:BINS".into()),
+            (0, "no updatable record".into())
+        ]
+    );
 }

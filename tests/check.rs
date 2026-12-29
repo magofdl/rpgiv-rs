@@ -4206,3 +4206,119 @@ fn prefix_counts_all_rejected_inputs_but_allows_long_external_subfields() {
         assert!(u.findings.is_empty(), "{:?}", u.findings);
     }
 }
+
+#[test]
+fn like_arrays_preserve_element_family_without_scalarizing_arrays() {
+    let sample = |ty: &str, target: &str| {
+        unit(&format!(
+            "**free\ndcl-s src {ty} dim(4);\ndcl-s dest like(src) dim(%elem(src));\n%subst({target}:1:1) = 'a';"
+        ))
+    };
+    assert!(sample("char(5)", "dest(1)").incomplete.is_empty());
+    assert_eq!(
+        found(&sample("packed(5)", "dest(1)")),
+        [("subst-operand", 4)]
+    );
+    assert!(gaps(&sample("char(5)", "dest")).contains(&"subst-operand"));
+}
+
+#[test]
+fn likeds_fields_are_resolved_in_their_declaring_scope() {
+    let sample = |target: &str| {
+        unit(&format!(
+            "**free\ndcl-ds shape qualified template;\nlabel char(5);\namount packed(5);\nend-ds;\ndcl-ds row likeds(shape);\ndcl-ds rows likeds(row) dim(4);\n%subst({target}:1:1)='a';"
+        ))
+    };
+    for name in ["row", "row.label", "rows(2).label"] {
+        let u = sample(name);
+        assert!(u.incomplete.is_empty() && u.findings.is_empty(), "{u:?}");
+    }
+    assert_eq!(found(&sample("rows(2).amount")), [("subst-operand", 8)]);
+    for name in ["rows", "rows.label", "row(2).label", "row.nonexistent"] {
+        assert!(gaps(&sample(name)).contains(&"subst-operand"), "{name}");
+    }
+}
+
+#[test]
+fn formatted_concat_checks_every_term() {
+    let sample = |text: &str| {
+        unit(&format!(
+            "**free\ndcl-pr log;\nvalue varchar(50) const;\nend-pr;\ndcl-s n packed(5);\nlog({text});"
+        ))
+    };
+    for arg in ["%editc(n:'X')", "%trim(%editw(n:'  0'))+' '+%trim('X')"] {
+        let u = sample(arg);
+        assert!(u.incomplete.is_empty() && u.findings.is_empty(), "{u:?}");
+    }
+    assert_eq!(found(&sample("%size(n)")), [("argument-type", 6)]);
+    for arg in [
+        "%editc(n:'X')+n",
+        "%trim('x')+unknown",
+        "unknown+%trim('x')",
+    ] {
+        assert!(gaps(&sample(arg)).contains(&"argument-type"));
+    }
+}
+
+#[test]
+fn shared_input_family_must_agree_with_all_sources() {
+    let run = |last: &str| {
+        let mut cat = Catalog::default();
+        for (file, ty) in [("FIRST", "5A"), ("SECOND", last)] {
+            cat.add_dds(
+                file,
+                &format!("     A          R R{file}\n     A            LABEL          {ty}"),
+            )
+            .unwrap();
+        }
+        check(
+            "same.rpgle",
+            "**free\ndcl-f first usage(*input);\ndcl-f second usage(*input);\ndcl-s label char(5);\ndcl-s alias like(label);\n%subst(alias:1:2)='xx';",
+            &|_: &str, _: &str| None,
+            &cat,
+            &Options::default(),
+        )
+    };
+    let valid = run("5A");
+    assert!(
+        valid.incomplete.is_empty() && valid.findings.is_empty(),
+        "{valid:?}"
+    );
+    assert!(gaps(&run("5P 0")).contains(&"subst-operand"));
+}
+
+#[test]
+fn message_opcode_is_not_a_reference_to_either_name() {
+    free(
+        "dcl-s msg char(20) template;
+dcl-s snd int(10) template;
+dcl-s line like(msg);
+monitor;
+  SnD-MsG *info ('Note ' + line);
+on-error;
+endmon;",
+        &[],
+    );
+}
+
+#[test]
+fn message_operands_still_check_template_uses() {
+    let u = free(
+        "dcl-s msg char(20) template;
+snd-msg *info ('Note ' + msg);",
+        &[("template-use", 3)],
+    );
+    assert_eq!(u.findings[0].at.column, 26);
+}
+
+#[test]
+fn subtraction_inside_an_expression_is_not_an_opcode() {
+    free(
+        "dcl-s snd int(10);
+dcl-s msg int(10) template;
+dcl-s result int(10);
+result = snd-msg;
+result = snd - msg;",
+        &[("template-use", 5), ("template-use", 6)],
+    );
+}

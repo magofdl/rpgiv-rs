@@ -90,12 +90,13 @@ impl Machine<'_> {
             _ => None,
         };
         let (handler, branch) = self.program.handler(pc, error)?;
-        if error == functions::INVALID_DATE {
-            *self.report.diagnostics.entry("RNX0112".into()).or_default() += 1;
-        }
-        if error == functions::SUBSTRING_BOUNDS {
-            *self.report.diagnostics.entry("RNX0100".into()).or_default() += 1;
-        }
+        self.report.diagnostic(match error {
+            functions::INVALID_DATE => "RNX0112",
+            functions::SUBSTRING_BOUNDS => "RNX0100",
+            // Preserve the actual runtime description when there is no
+            // verified native message mapping.
+            other => other,
+        });
         self.hit(branch, true);
         Some(handler)
     }
