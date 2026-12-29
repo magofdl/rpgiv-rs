@@ -59,7 +59,9 @@ impl Inventory {
             }
             IsoDate(a) | Dec(a, ..) | Trim(a, _) | Subdt(a, _) | AsText(a) => self.expr(a, f),
             Apply(name, args) => {
-                self.references.insert(name.clone());
+                if !name.starts_with('%') {
+                    self.references.insert(name.clone());
+                }
                 self.args(args, f)
             }
             Check(args) | Lookup(args) | Xlate(args) | Substring(args) => self.args(args, f),
@@ -358,6 +360,7 @@ impl Program {
                 | Until(e)
                 | Result(e)
                 | Move(_, e)
+                | RightAdjust(_, e)
                 | MoveLeft(_, e) => out.expr(e, f),
                 For(_, a, b, c, ..) => {
                     out.expr(a, f);

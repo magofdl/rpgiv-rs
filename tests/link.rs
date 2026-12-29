@@ -73,7 +73,11 @@ fn boundaries() {
         );
         assert_eq!(parse(&source.replace("3P 0", "3S 0")).unwrap().run(&f), r)
     }
-    assert!(run("dcl-s n packed(4:1); n=*hival;").error.is_some());
+    assert_eq!(
+        run("dcl-s n packed(4:1); n=*hival; dsply n; n=*loval; dsply n;").output(),
+        ["999.9", "-999.9"]
+    );
+    assert!(run("dcl-s n ind; n=*hival;").error.is_some());
 }
 #[test]
 fn layout() {

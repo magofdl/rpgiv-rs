@@ -1,7 +1,8 @@
 //! Translate only checked, supported column layouts to the common grammar.
 use super::Res;
 pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
-    if raw.contains('\t') || raw.get(80..).is_some_and(|s| !s.trim().is_empty()) {
+    if !raw.is_ascii() || raw.contains('\t') || raw.get(80..).is_some_and(|s| !s.trim().is_empty())
+    {
         return Err("invalid fixed width".into());
     }
     let line = format!("{raw:<80}");
@@ -113,8 +114,8 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                 col(50, 63),
             );
             let body = match op.as_str() {
-                "FOR" | "RETURN" | "EVAL-CORR" | "EVAL" | "IF" | "WHEN" | "DOW" | "DOU"
-                | "CALLP"
+                "FOR" | "RETURN" | "EVALR" | "EVAL-CORR" | "EVAL" | "IF" | "WHEN" | "DOW"
+                | "DOU" | "CALLP"
                     if a.is_empty() =>
                 {
                     format!("{op} {}", col(36, 80))
@@ -197,7 +198,7 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                         return Err("invalid READC indicator".into());
                     }
                 }
-                "SETLL" | "SETGT" | "READE" | "READP" | "READ"
+                "SETLL" | "SETGT" | "READE" | "READPE" | "READP" | "READ"
                     if r.is_empty()
                         && !b.is_empty()
                         && col(64, 70).is_empty()
@@ -231,8 +232,96 @@ pub fn normalize(raw: &str, in_ds: &mut bool) -> Res<String> {
                     }
                     stmt
                 }
+                "COMP" | "SETON" | "SETOFF"
+                    if col(64, 70).is_empty()
+                        && col(77, 80).is_empty()
+                        && !col(71, 76).is_empty()
+                        && r.is_empty() =>
+                {
+                    if (op == "COMP" && (a.is_empty() || b.is_empty()))
+                        || (op != "COMP" && (!a.is_empty() || !b.is_empty()))
+                    {
+                        return Err("invalid indicator operands".into());
+                    }
+                    let mut out = vec![];
+                    for (n, cmp) in [(71, ">"), (73, "<"), (75, "=")] {
+                        let flag = col(n, n + 1);
+                        if flag.is_empty() {
+                            continue;
+                        }
+                        if flag.len() != 2
+                            || !(matches!(flag.parse::<u8>(), Ok(1..=99))
+                                || flag.eq_ignore_ascii_case("LR"))
+                        {
+                            return Err("invalid indicator".into());
+                        }
+                        let expr = match op.as_str() {
+                            "SETON" => "*on".into(),
+                            "SETOFF" => "*off".into(),
+                            _ => format!("({a} {cmp} {b})"),
+                        };
+                        out.push(format!("*in{flag}={expr}"))
+                    }
+                    out.join("; ")
+                }
                 _ if !col(64, 80).is_empty() => {
                     return Err("unsupported result attributes/indicators".into());
+                }
+                "CHECK" | "CHECKR" | "SCAN" if !a.is_empty() && !b.is_empty() && !r.is_empty() => {
+                    format!("{r} = %{op}({a}:{b})")
+                }
+                "XFOOT" if a.is_empty() && !b.is_empty() && !r.is_empty() => {
+                    format!("{r} = %xfoot({b})")
+                }
+                "CLEAR" | "SORTA" if a.is_empty() && b.is_empty() && !r.is_empty() => {
+                    format!("{op} {r}")
+                }
+                "CAS" if a.is_empty() && b.is_empty() && !r.is_empty() => {
+                    format!("other; exsr {r}")
+                }
+                "ENDCS" if a.is_empty() && b.is_empty() && r.is_empty() => "endsl".into(),
+                "MOVEA" if a.is_empty() && b.eq_ignore_ascii_case("*IN") && !r.is_empty() => {
+                    format!("r3 save({r})")
+                }
+                "MOVEA" if a.is_empty() && !b.is_empty() && r.eq_ignore_ascii_case("*IN") => {
+                    format!("r3 flags({b}:1)")
+                }
+                "TIME" if a.is_empty() && b.is_empty() && !r.is_empty() => {
+                    format!("r3 time({r}:'M')")
+                }
+                "SUBST" | "SUBST(P)" if !a.is_empty() && !b.is_empty() && !r.is_empty() => {
+                    let (src, start) = b.split_once(':').unwrap_or((b, "1"));
+                    let pad = if op == "SUBST(P)" { "p" } else { "" };
+                    format!("r3 movel{pad}({r}:%subst({src}:{start}:{a}))")
+                }
+                "CAT" | "CAT(P)" if !a.is_empty() && !b.is_empty() && !r.is_empty() => {
+                    let (src, space) = if b.starts_with(char::from(39)) {
+                        (b, "'0'")
+                    } else {
+                        b.split_once(':').unwrap_or((b, "'0'"))
+                    };
+                    let pad = if op == "CAT(P)" { "p" } else { "" };
+                    format!("r3 cat{pad}({r}:{a}:{src}:{space})")
+                }
+                "XLATE" if a.contains(':') && !b.is_empty() && !r.is_empty() => {
+                    format!("r3 movel({r}:%xlate({a}:{b}))")
+                }
+                "TAG" if !a.is_empty() && b.is_empty() && r.is_empty() => format!("r3 tag {a}"),
+                "GOTO" if a.is_empty() && !b.is_empty() && r.is_empty() => format!("r3 goto {b}"),
+                "Z-SUB" if a.is_empty() && !b.is_empty() && !r.is_empty() => {
+                    format!("{r} = 0 - {b}")
+                }
+                _ if comparison(raw).is_some() && !a.is_empty() && !b.is_empty() => {
+                    match comparison(raw).unwrap() {
+                        ("CAS", cmp) if !r.is_empty() => format!("when {a} {cmp} {b}; exsr {r}"),
+                        ("CAS", _) => return Err("missing subroutine".into()),
+                        ("CAB", cmp) if !r.is_empty() => {
+                            format!("if {a} {cmp} {b}; r3 goto {r}; endif")
+                        }
+                        ("CAB", _) => return Err("missing branch target".into()),
+                        (head, cmp) if r.is_empty() => format!("{head} {a} {cmp} {b}"),
+                        _ => return Err("unexpected comparison result".into()),
+                    }
                 }
                 "ADD" | "SUB" | "MULT" | "DIV" if !r.is_empty() && !b.is_empty() => {
                     let sign = match op.as_str() {
@@ -320,4 +409,26 @@ pub fn interface(raw: &str, parameter: bool) -> Res<String> {
         _ => return Err("unsupported fixed interface type".into()),
     };
     Ok(format!("{prefix} {kind} {keywords};"))
+}
+
+pub(super) fn comparison(card: &str) -> Option<(&'static str, &'static str)> {
+    if !card.as_bytes().get(5)?.eq_ignore_ascii_case(&b'C') {
+        return None;
+    }
+    let op = card.get(25..35)?.trim().to_ascii_uppercase();
+    for head in ["IF", "DOW", "DOU", "WHEN", "AND", "OR", "CAB", "CAS"] {
+        if let Some(suffix) = op.strip_prefix(head) {
+            let cmp = match suffix {
+                "EQ" => "=",
+                "NE" => "<>",
+                "GT" => ">",
+                "GE" => ">=",
+                "LT" => "<",
+                "LE" => "<=",
+                _ => return None,
+            };
+            return Some((head, cmp));
+        }
+    }
+    None
 }

@@ -45,15 +45,16 @@ impl Machine<'_> {
         match (t, s.as_str()) {
             (Kind::Char(w), "*ZERO" | "*ZEROS") => Ok(Value::Text("0".repeat(*w))),
             (_, "*ZERO" | "*ZEROS") => self.eval(e),
+            (Kind::Int, "*HIVAL") => decimal("2147483647"),
+            (Kind::Int, "*LOVAL") => decimal("-2147483648"),
             (Kind::Int3, "*HIVAL") => decimal("127"),
             (Kind::Int3, "*LOVAL") => decimal("-128"),
-            (Kind::Decimal(p, 0) | Kind::Packed(p, 0), "*HIVAL" | "*LOVAL") => {
+            (Kind::Decimal(p, scale) | Kind::Packed(p, scale), "*HIVAL" | "*LOVAL") => {
                 let n = pow(*p) - BigInt::from(1);
-                Ok(Value::Num(Number::from_integer(if s == "*LOVAL" {
-                    -n
-                } else {
-                    n
-                })))
+                Ok(Value::Num(Number::new(
+                    if s == "*LOVAL" { -n } else { n },
+                    pow(*scale),
+                )))
             }
             (Kind::Char(w), _) if s.starts_with(char::from(39)) => {
                 Ok(Value::Text(s[1..].chars().cycle().take(*w).collect()))

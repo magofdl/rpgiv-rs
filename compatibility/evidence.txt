@@ -119,3 +119,46 @@ native f62b83d676ac93d5fb29c4211dd72a2df2de18495645bdd15cac2f98e5216b05 definiti
 native df676485cd4f722a15d9e3c7fa6cb14ff668cb47ba88795c93033ceb342754a1 definition BASED LIKE POINTER
 native bd35739944cab82d760287fa9dfb729da73253d14f41f9230c99c19da75b3fa6 declaration DCL-F
 native 915b0566715da59ef290d89f2a0f338163f7021b913294ca73c32716481f9ff1 declaration DCL-F
+run expansion::scalar_arithmetic function %ABS %INT %INTH %UNS %UNSH %MIN %MAX %LEN %DECPOS %DECH
+run expansion::scalar_strings function %TRIML %UPPER %LOWER %CHECKR %SCAN %SCANR %SCANRPL %REPLACE
+run expansion::arrays_and_bytes function %MAXARR %MINARR %XFOOT %BITAND %BITOR %BITXOR %BITNOT
+run expansion::comparison_families operation IFEQ IFNE IFGT IFGE IFLT IFLE ANDEQ ANDNE ANDGT ANDGE ANDLT ANDLE OREQ ORNE ORGT ORGE ORLT ORLE WHENEQ WHENNE WHENGT WHENGE WHENLT WHENLE CABEQ CABNE CABGT CABGE CABLT CABLE TAG
+run expansion::case_subroutines operation CASEQ CASNE CASGT CASGE CASLT CASLE CAS ENDCS
+run expansion::loop_families operation DOWEQ DOWNE DOWGT DOWGE DOWLT DOWLE DOUEQ DOUNE DOUGT DOUGE DOULT DOULE
+run expansion::fixed_fields operation Z-SUB MULT DIV COMP SETON SETOFF GOTO CHECK CHECKR SCAN XFOOT ELSE ELSEIF
+run expansion::fixed_fields special *BLANK *BLANKS OR
+run expansion::legacy_branches legacy Z-SUB MULT SUB DOWxx DOUxx SELEC WHxx ANDxx ORxx OTHER ENDyy CLEAR CHECK CHEKR SCAN
+run rpg3::compare_handwritten_rewrites_and_check_every_update legacy KLIST KFLD CHAIN IFxx SETON
+run legacy::fixed_width_arrays_padding_dates_and_named_areas legacy TIME IN
+run legacy::counted_loop_guarded_else_and_program_return_inside_subroutine legacy ELSE DO RETRN
+run editor::edit_sessions_match_independent_rewrites_and_ordered_results legacy EXFMT WRITE READC LEAVE
+run expansion::compiler_branches directive /DEFINE /UNDEFINE /IF /ELSEIF /ELSE /ENDIF /EOF /EJECT /TITLE /SPACE
+run expansion::reverse_groups operation READPE
+run expansion::reverse_groups legacy SETGT REDPE
+run expansion::declarations declaration DCL-PARM DCL-SUBF
+run expansion::declarations function %HIVAL %LOVAL %OPEN
+run expansion::declarations file DISK
+run expansion::user_date special UDATE UDAY UMONTH UYEAR *DATE *DAY *MONTH *YEAR
+run extended::module_entry control MAIN OPTION
+run pointer_storage::across_modules control DEBUG
+run packed::mixed_overlay definition POS LEN
+run expansion::named_constants declaration DCL-C
+check check::user_controlled_open operation OPEN
+check check::likefile_inherits_rename_and_prefix_but_allows_extfile file RENAME EXTFILE
+check check::runtime_printer_readiness_is_independent_of_compile_status_and_catalog file PRINTER
+check mixed_checks::fixed_lookup_and_time operation LOOKUP TIME
+run expansion::transfer_cards operation CAT SUBST MOVEA TIME XLATE
+run expansion::transfer_cards special *IN
+run expansion::transfer_cards legacy XLATE
+run expansion::legacy_disk legacy SETLL READE UNLCK READP DELET
+run expansion::sorted_arrays function %LOOKUPGT %LOOKUPGE %LOOKUPLE %LOOKUPLT %LOOKUPNE %CONCATARR %CONCAT %LEFT %RIGHT
+run expansion::sorted_arrays operation SORTA
+run expansion::sorted_arrays definition ASCEND DESCEND
+run expansion::legacy_sort legacy SORTA
+run expansion::enumerations declaration DCL-ENUM END-ENUM
+run cards::indexed_search_and_guard operation LOOKUP
+run expansion::feedback_disk file INFDS
+check check::external_alias_precedes_prefix_and_extfld definition ALIAS EXTFLD
+run expansion::argument_metadata function %PARMS %PARMNUM %PASSED
+run expansion::right_adjust operation EVALR
+run expansion::calendar_durations function %DAYS %MONTHS %YEARS %TIMESTAMP %HOURS %MINUTES %SECONDS %MSECONDS

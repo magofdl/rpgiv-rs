@@ -140,6 +140,9 @@ impl Tokens {
                     Box::new(Lit(Value::Flag(false))),
                 )
             }
+            "UDATE" | "UDAY" | "UMONTH" | "UYEAR" | "*DATE" | "*DAY" | "*MONTH" | "*YEAR" => {
+                Apply(format!("%{}", self.get()?), vec![])
+            }
             "*HIVAL" | "*LOVAL" => Fill(self.get()?),
             "*ALL" => {
                 self.get()?;
@@ -148,6 +151,13 @@ impl Tokens {
                     return Err("expected *ALL literal".into());
                 }
                 Fill(s)
+            }
+            "%PARMS" => {
+                let name = self.get()?;
+                if self.eat("(") {
+                    self.need(")")?
+                }
+                Apply(name, vec![])
             }
             "%SIZE" | "%ELEM" => {
                 let op = self.get()?;
@@ -200,6 +210,13 @@ impl Tokens {
                 let key = self.expr(0)?;
                 self.need(")")?;
                 Context(Box::new(key))
+            }
+            "Z" if self.0.get(1).is_some_and(|x| x.starts_with(char::from(39))) => {
+                self.get()?;
+                Apply(
+                    "%TIMESTAMP".into(),
+                    vec![Lit(Value::Text(self.get()?[1..].into()))],
+                )
             }
             "D" if self.0.get(1).is_some_and(|x| x.starts_with(char::from(39))) => {
                 self.get()?;
@@ -270,8 +287,23 @@ impl Tokens {
                 self.need(")")?;
                 Binary(op, Box::new(left), Box::new(right))
             }
-            "%DEC" => {
-                self.get()?;
+            name if crate::scalar::arity(name).is_some() => {
+                let name = self.get()?;
+                self.need("(")?;
+                let blank = matches!(name.as_str(), "%CONCAT" | "%CONCATARR")
+                    && matches!(self.peek(), "*BLANK" | "*BLANKS")
+                    && self.0.get(1).is_some_and(|s| s == ":");
+                let mut args = self.args()?;
+                if blank {
+                    args[0] = Lit(Value::Text(" ".into()))
+                }
+                if !crate::scalar::arity(&name).unwrap().contains(&args.len()) {
+                    return Err(format!("invalid {name} arguments"));
+                }
+                Apply(name, args)
+            }
+            "%DEC" | "%DECH" => {
+                let name = self.get()?;
                 self.need("(")?;
                 let e = self.expr(0)?;
                 self.need(":")?;
@@ -282,7 +314,18 @@ impl Tokens {
                 if !(1..=63).contains(&p) || s > p {
                     return Err("invalid %DEC precision".into());
                 }
-                Dec(Box::new(e), p, s)
+                if name == "%DEC" {
+                    Dec(Box::new(e), p, s)
+                } else {
+                    Apply(
+                        name,
+                        vec![
+                            e,
+                            Lit(Value::Num(Number::from_integer(p.into()))),
+                            Lit(Value::Num(Number::from_integer(s.into()))),
+                        ],
+                    )
+                }
             }
             "%XLATE" => {
                 self.get()?;
@@ -340,7 +383,26 @@ impl Tokens {
                 break;
             }
             let op = self.get()?;
-            x = Binary(op, Box::new(x), Box::new(self.expr(p + 1)?))
+            if matches!(op.as_str(), "+" | "-")
+                && matches!(
+                    self.peek(),
+                    "%DAYS"
+                        | "%MONTHS"
+                        | "%YEARS"
+                        | "%HOURS"
+                        | "%MINUTES"
+                        | "%SECONDS"
+                        | "%MSECONDS"
+                )
+            {
+                let unit = self.get()?;
+                self.need("(")?;
+                let amount = self.expr(0)?;
+                self.need(")")?;
+                x = Apply(unit, vec![x, amount, Lit(Value::Flag(op == "-"))]);
+            } else {
+                x = Binary(op, Box::new(x), Box::new(self.expr(p + 1)?))
+            }
         }
         Ok(x)
     }
@@ -372,6 +434,37 @@ impl Tokens {
                     Op::Legacy(k, args)
                 }
             }
+        } else if self.eat("DCL-C") {
+            let key = self.name()?;
+            let wrapped = self.eat("CONST");
+            if wrapped {
+                self.need("(")?
+            }
+            let minus = self.eat("-");
+            let mut literal = self.get()?;
+            if literal == "*" {
+                literal.push_str(&self.get()?)
+            }
+            let (ty, value) = match literal.as_str() {
+                "*ON" | "*OFF" if !minus => (Kind::Ind, Value::Flag(literal == "*ON")),
+                s if !minus && s.starts_with(char::from(39)) && (2..=65536).contains(&s.len()) => {
+                    (Kind::Char(s.len() - 1), Value::Text(s[1..].into()))
+                }
+                s => {
+                    let value = decimal(&format!("{}{s}", if minus { "-" } else { "" }))?;
+                    let (whole, frac) = s.split_once('.').unwrap_or((s, ""));
+                    let digits = if whole == "0" && !frac.is_empty() {
+                        frac.len()
+                    } else {
+                        whole.len() + frac.len()
+                    };
+                    (Kind::Packed(digits as u32, frac.len() as u32), value)
+                }
+            };
+            if wrapped {
+                self.need(")")?
+            }
+            Op::Constant(key, ty, value)
         } else if self.eat("DCL-S") {
             let k = self.name()?;
             if self.eat("LIKE") {
@@ -395,8 +488,18 @@ impl Tokens {
                 self.need("(")?;
                 let n = self.size()?;
                 self.need(")")?;
+                let ordered = if self.eat("ASCEND") {
+                    Some(false)
+                } else if self.eat("DESCEND") {
+                    Some(true)
+                } else {
+                    None
+                };
                 if !(1..=65535).contains(&n) || !self.0.is_empty() {
                     return Err("invalid DIM".into());
+                }
+                if let Some(desc) = ordered {
+                    return Ok(Op::OrderedArray(k, t, n, desc));
                 }
                 return Ok(Op::Array(k, t, n));
             }
@@ -519,7 +622,7 @@ impl Tokens {
             Op::Invoke(k, true, args)
         } else if matches!(
             self.peek(),
-            "CHAIN" | "SETLL" | "SETGT" | "READ" | "READE" | "READP"
+            "CHAIN" | "SETLL" | "SETGT" | "READ" | "READE" | "READP" | "READPE"
         ) {
             self.access()?
         } else if self.eat("UPDATE") {
@@ -559,10 +662,16 @@ impl Tokens {
             Op::ReadChanged(self.name()?)
         } else if self.eat("WRITE") {
             Op::Write(self.name()?)
+        } else if self.eat("EVALR") {
+            let dest = self.field_name()?;
+            self.need("=")?;
+            Op::RightAdjust(dest, self.expr(0)?)
         } else if self.eat("EVAL-CORR") {
             let dest = self.field_name()?;
             self.need("=")?;
             Op::Correspond(dest, self.field_name()?)
+        } else if self.eat("SORTA") {
+            Op::Sort(self.field_name()?)
         } else if self.eat("DSPLY") {
             Op::Display(self.expr(0)?)
         } else {
@@ -700,6 +809,15 @@ fn lex(line: &str) -> Res<Vec<String>> {
 pub(super) mod shared;
 mod shared_layout;
 pub fn parse(src: &str) -> Res<Program> {
+    if src.len() > 1_000_000 {
+        return Err("expected source <= 1 MB".into());
+    }
+    if src
+        .lines()
+        .any(|line| line.trim_start().starts_with('/') && !line.trim_start().starts_with("//"))
+    {
+        return parse_unit(&source::expand_members(src, &Row::new())?, None, 0);
+    }
     parse_unit(src, None, 0)
 }
 pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<Program> {
@@ -723,6 +841,7 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
     let mut lists = Map::<String, Vec<Expr>>::new();
     let mut active = None::<String>;
     let mut in_ds = false;
+    let mut in_case = false;
     let mut fixed_proc = None::<String>;
     let mut sql = None::<String>;
     let mut lines = src.lines().enumerate().peekable();
@@ -747,7 +866,24 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
         if !free && !raw.is_ascii() {
             return Err(format!("line {line}: non-ASCII fixed card"));
         }
-        let fixed;
+        let fixed_op = if !free && raw.get(5..6).is_some_and(|c| c.eq_ignore_ascii_case("C")) {
+            raw.get(25..)
+                .unwrap_or("")
+                .chars()
+                .take(10)
+                .collect::<String>()
+                .trim()
+                .to_ascii_uppercase()
+        } else {
+            String::new()
+        };
+        let case_arm = !free && matches!(crate::fixed::comparison(raw), Some(("CAS", _)));
+        if (in_case && !case_arm && !matches!(fixed_op.as_str(), "CAS" | "ENDCS"))
+            || (!in_case && matches!(fixed_op.as_str(), "CAS" | "ENDCS"))
+        {
+            return Err(format!("line {line}: invalid CAS block"));
+        }
+        let mut fixed;
         let continued;
         let l = if free {
             raw
@@ -802,6 +938,32 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                 fixed = crate::fixed::normalize(raw, &mut in_ds)
                     .map_err(|e| format!("line {line}: {e}"))?;
             }
+            if case_arm && !in_case {
+                fixed.insert_str(0, "select; ");
+                in_case = true;
+            }
+            if fixed_op == "ENDCS" {
+                in_case = false
+            }
+            if matches!(
+                crate::fixed::comparison(raw),
+                Some(("IF" | "DOW" | "DOU" | "WHEN", _))
+            ) {
+                while let Some(&(n, next)) = lines.peek() {
+                    if !matches!(crate::fixed::comparison(next), Some(("AND" | "OR", _))) {
+                        break;
+                    }
+                    if fixed.len() > 8192 {
+                        return Err("comparison chain limit".into());
+                    }
+                    let part = crate::fixed::normalize(next, &mut in_ds)
+                        .map_err(|e| format!("line {}: {e}", n + 1))?;
+                    fixed.pop();
+                    fixed.push(' ');
+                    fixed.push_str(&part);
+                    lines.next();
+                }
+            }
             if raw
                 .as_bytes()
                 .get(5)
@@ -844,6 +1006,22 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
             }
             if tok == ";" {
                 let mut tokens = Tokens(std::mem::take(&mut buf));
+                let marker = match decl.block.as_ref() {
+                    Some(Declaration::Interface(..) | Declaration::Prototype(..)) => {
+                        Some("DCL-PARM")
+                    }
+                    Some(
+                        Declaration::Structure
+                        | Declaration::Positioned(..)
+                        | Declaration::Template(..),
+                    ) => Some("DCL-SUBF"),
+                    _ => None,
+                };
+                if marker.is_some_and(|prefix| tokens.eat(prefix))
+                    && (tokens.0.is_empty() || tokens.peek().starts_with("END-"))
+                {
+                    return Err("expected field after declaration keyword".into());
+                }
                 if members.is_some() {
                     state.prepare(&mut tokens, decl.block.as_ref(), unit)?;
                 }
@@ -947,8 +1125,10 @@ pub(super) fn parse_unit(src: &str, members: Option<&Row>, unit: usize) -> Res<P
                         && !matches!(
                             op,
                             Op::Declare(..)
+                                | Op::Constant(..)
                                 | Op::Like(..)
                                 | Op::Array(..)
+                                | Op::OrderedArray(..)
                                 | Op::Prototype(..)
                                 | Op::QualifiedFile(..)
                                 | Op::Positioned(..)
@@ -1130,7 +1310,8 @@ pub(super) fn link(
             {
                 return Err(format!("line {line}: expected global declaration"));
             }
-            Declare(..) | Like(..) | Array(..) | ExternalDs(..)
+            Declare(..) | Constant(..) | Like(..) | Array(..) | OrderedArray(..)
+            | ExternalDs(..)
                 if !(stack.is_empty()
                     || stack.len() == 1 && matches!(body[stack[0]].op, Begin(_, true, _))) =>
             {
@@ -1175,6 +1356,7 @@ pub(super) fn link(
 }
 
 enum Declaration {
+    Enumeration(String, Option<Kind>),
     ExternalEnd,
     Structure,
     Positioned(String, usize, Vec<(String, Kind, usize)>),
@@ -1192,6 +1374,35 @@ impl Declarations {
     fn statement(&mut self, mut t: Tokens) -> Res<Option<Op>> {
         use Declaration::*;
         let op = match self.block.take() {
+            None if t.eat("DCL-ENUM") => {
+                let name = t.name()?;
+                let prefix = if t.eat("QUALIFIED") {
+                    format!("{name}.")
+                } else {
+                    String::new()
+                };
+                self.block = Some(Enumeration(prefix, None));
+                None
+            }
+            Some(Enumeration(prefix, ty)) => {
+                if t.eat("END-ENUM") {
+                    if ty.is_none() {
+                        return Err("empty enumeration".into());
+                    }
+                    None
+                } else {
+                    t.eat("DCL-C");
+                    t.0.push_front("DCL-C".into());
+                    let Op::Constant(name, kind, value) = t.op()? else {
+                        return Err("expected enumeration constant".into());
+                    };
+                    if ty.is_some_and(|prior| prior != kind) {
+                        return Err("expected equal enumeration types and widths".into());
+                    }
+                    self.block = Some(Enumeration(prefix.clone(), Some(kind.clone())));
+                    return Ok(Some(Op::Constant(format!("{prefix}{name}"), kind, value)));
+                }
+            }
             Some(ExternalEnd) => {
                 t.need("END-DS")?;
                 None
@@ -1360,11 +1571,16 @@ impl Declarations {
                     self.block = Some(Prototype(name, Kind::Void, format!("PGM:{target}"), vec![]));
                     return Ok(None);
                 }
-                let kind = if t.peek() == "EXTPROC" {
+                let kind = if t.0.is_empty() || t.peek() == "EXTPROC" {
                     Kind::Void
                 } else {
                     t.kind()?
                 };
+                if t.0.is_empty() {
+                    let ptr = format!("SYM:{name}");
+                    self.block = Some(Prototype(name, kind, ptr, vec![]));
+                    return Ok(None);
+                }
                 t.need("EXTPROC")?;
                 t.need("(")?;
                 let ptr = if t.peek().starts_with(char::from(39)) {
@@ -1512,6 +1728,7 @@ impl Tokens {
             }
             return Ok(Op::Workstation(name, lists, feedback));
         }
+        self.eat("DISK");
         let mut qualified = false;
         let mut keyed = false;
         let mut usage = false;

@@ -69,7 +69,7 @@ impl Machine<'_> {
             Target {
                 depth: if local { self.frames.len() } else { 0 },
                 key: k.clone(),
-                readonly: local && self.frames.last().unwrap().constants.contains(k),
+                readonly: self.readonly(k),
             }
         });
         if param.mode == Mode::Const {

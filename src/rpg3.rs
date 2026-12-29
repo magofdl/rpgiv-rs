@@ -611,11 +611,13 @@ impl Draft {
         if matches!(op, "EXFMT" | "READC") && !self.has_station {
             return Err("missing WORKSTN file".into());
         }
-        if matches!(op, "SETLL" | "SETGT" | "READE" | "READ" | "READP" | "CHAIN")
-            && self
-                .primary
-                .as_ref()
-                .is_some_and(|(_, file, _)| file.eq_ignore_ascii_case(b))
+        if matches!(
+            op,
+            "SETLL" | "SETGT" | "READE" | "READ" | "READP" | "REDPE" | "CHAIN"
+        ) && self
+            .primary
+            .as_ref()
+            .is_some_and(|(_, file, _)| file.eq_ignore_ascii_case(b))
         {
             return Err("explicit access to cycle primary file".into());
         }
@@ -683,12 +685,14 @@ impl Draft {
                     | "READC"
                     | "READ"
                     | "READP"
+                    | "REDPE"
                     | "READE"
                     | "CHAIN"
                     | "SETLL"
                     | "SETGT"
                     | "COMP"
                     | "Z-ADD"
+                    | "Z-SUB"
                     | "ADD"
                     | "SUB"
                     | "MULT"
@@ -730,6 +734,7 @@ impl Draft {
             } else if matches!(
                 op,
                 "Z-ADD"
+                    | "Z-SUB"
                     | "ADD"
                     | "SUB"
                     | "MULT"
@@ -845,6 +850,13 @@ impl Draft {
                 }
                 format!("r3 flags({b}:{n});")
             }
+            "XLATE" if name(r) && operand(b) => {
+                let (from, to) = a.split_once(':').ok_or("expected XLATE alphabets")?;
+                if !operand(from) || !operand(to) {
+                    return Err("invalid XLATE alphabets".into());
+                }
+                format!("r3 movel({r}:%xlate({from}:{to}:{b}));")
+            }
             "SUBST" if operand(a) && name(r) => {
                 let (src, pos) = b.split_once(':').unwrap_or((b, "1"));
                 if !name(src) || !operand(pos) {
@@ -945,6 +957,24 @@ impl Draft {
                 }
                 assignments.join(" ")
             }
+            "SELEC" if empty && guard.is_empty() => {
+                self.ends.push("ENDSL");
+                "select;".into()
+            }
+            "OTHER" if empty && guard.is_empty() && self.ends.last() == Some(&"ENDSL") => {
+                "other;".into()
+            }
+            _ if op.starts_with("WH")
+                && op.len() == 4
+                && operand(a)
+                && operand(b)
+                && r.is_empty()
+                && guard.is_empty()
+                && self.ends.last() == Some(&"ENDSL") =>
+            {
+                self.condition = true;
+                format!("when {a} {} {b};", comparison(&op[2..])?)
+            }
             "END" | "ENDDO" | "ENDIF" if empty => {
                 let end = self.ends.pop().ok_or("unmatched END")?;
                 if op != "END" && op != end && !(op == "ENDDO" && end == "ENDFOR") {
@@ -995,10 +1025,16 @@ impl Draft {
                 self.ends.push(if kind == "IF" { "ENDIF" } else { "ENDDO" });
                 format!("{kind} {a} {cmp} {b};")
             }
-            "READ" | "READP" | "READE" | "CHAIN" | "SETLL" | "SETGT"
+            "READ" | "READP" | "REDPE" | "READE" | "CHAIN" | "SETLL" | "SETGT"
                 if name(b) && r.is_empty() && (a.is_empty() || operand(a)) =>
             {
-                let op = if ext.is_empty() { op } else { "CHAIN(N)" };
+                let op = if op == "REDPE" {
+                    "READPE"
+                } else if ext.is_empty() {
+                    op
+                } else {
+                    "CHAIN(N)"
+                };
                 // Share the checked RPG IV lowering for HI, LO and EQ indicators.
                 let list = self.lists.get(&a.to_ascii_uppercase());
                 let factor = if list.is_some() { "KEYLIST" } else { a };
@@ -1044,6 +1080,13 @@ impl Draft {
                     _ => return Err("unsupported MOVE".into()),
                 }
             }
+            "Z-SUB" if a.is_empty() && operand(b) && name(r) => format!("{r} = 0 - {b};"),
+            "SORTA" if a.is_empty() && b.is_empty() && name(r) => format!("sorta {r};"),
+            "XFOOT" if a.is_empty() && name(b) && name(r) => format!("{r} = %xfoot({b});"),
+            "CHECK" | "CHEKR" | "SCAN" if operand(a) && operand(b) && name(r) => {
+                let f = if op == "CHEKR" { "CHECKR" } else { op };
+                format!("{r} = %{f}({a}:{b});")
+            }
             "Z-ADD" if a.is_empty() && operand(b) && name(r) => format!("{r} = {b};"),
             "DIV" if (a.is_empty() || operand(a)) && operand(b) && name(r) => {
                 let lhs = if a.is_empty() { r } else { a };
@@ -1081,7 +1124,7 @@ impl Draft {
         };
         if matches!(
             op,
-            "ADD" | "SUB" | "MULT" | "DIV" | "Z-ADD" | "MOVE" | "MOVEL"
+            "ADD" | "SUB" | "MULT" | "DIV" | "Z-ADD" | "Z-SUB" | "MOVE" | "MOVEL"
         ) && !col(54, 59).is_empty()
         {
             let zero = if matches!(op, "MOVE" | "MOVEL") {

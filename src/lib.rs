@@ -97,6 +97,7 @@ pub enum Op {
     Branch(String, usize),
     Legacy(String, Vec<Expr>),
     Declare(String, Kind, Option<Expr>),
+    Constant(String, Kind, Value),
     ResultField(String, Kind),
     Positioned(String, usize, Vec<(String, Kind, usize)>),
     Set(String, Expr),
@@ -144,10 +145,13 @@ pub enum Op {
     Iter(usize),
     Procedure(String, Vec<Expr>),
     Array(String, Kind, u32),
+    OrderedArray(String, Kind, u32, bool),
+    Sort(String),
     SetIndex(String, Expr, Expr),
     Substring(String, Box<[Expr; 3]>),
     Move(String, Expr),
     MoveLeft(String, Expr),
+    RightAdjust(String, Expr),
     Leave(usize),
     Monitor(usize),
     OnError(usize),
@@ -387,14 +391,18 @@ type Prototypes = Map<String, (Kind, String, Vec<Parameter>)>;
 struct Frame {
     invalid_decimal: std::collections::BTreeSet<String>,
     procedure: String,
+    passed: usize,
     unit: usize,
     aliases: Map<String, records::Target>,
     prototypes: Prototypes,
     resume: usize,
     locals: Option<Fields>,
     constants: Vec<String>,
+    sequences: Map<String, bool>,
 }
 struct Machine<'a> {
+    sequences: Map<String, bool>,
+    global_constants: std::collections::BTreeSet<String>,
     addresses: Row,
     invalid_packed: std::collections::BTreeSet<String>,
     hits: Option<&'a mut Map<usize, [u64; 2]>>,
@@ -485,13 +493,20 @@ impl Machine<'_> {
             .or_else(|| indicator(k).then_some(&OFF))
             .ok_or_else(|| format!("unknown field {k}"))
     }
+    fn readonly(&self, k: &str) -> bool {
+        if let Some(f) = self.frames.last() {
+            if f.constants.iter().any(|name| name == k) {
+                return true;
+            }
+            if f.locals.as_ref().is_some_and(|l| l.contains_key(k)) || f.aliases.contains_key(k) {
+                return false;
+            }
+        }
+        self.global_constants.contains(k)
+    }
     #[inline]
     fn assign(&mut self, k: &str, v: Value) -> Res<()> {
-        if self
-            .frames
-            .last()
-            .is_some_and(|f| f.constants.iter().any(|name| name == k))
-        {
+        if self.readonly(k) {
             return Err(format!("assignment to CONST {k}"));
         }
         let k = if k == "SQLCOD" && self.vars.contains_key("SQLCODE") {
@@ -862,6 +877,14 @@ impl Machine<'_> {
                     self.declare(k.clone(), t, t.init())?;
                 }
             }
+            Constant(k, t, v) => {
+                self.declare(k.clone(), t, t.cast(v.clone())?)?;
+                if let Some(f) = self.frames.last_mut().filter(|f| f.locals.is_some()) {
+                    f.constants.push(k.clone())
+                } else {
+                    self.global_constants.insert(k.clone());
+                }
+            }
             Declare(k, t, e) => {
                 let v = if let Some(e) = e {
                     t.cast(self.for_target(t, e)?)?
@@ -891,6 +914,13 @@ impl Machine<'_> {
                 });
                 return Ok(start);
             }
+            RightAdjust(k, e) => {
+                if !matches!(self.field(k)?.0, Kind::Char(_)) {
+                    return Err("EVALR requires fixed CHAR".into());
+                }
+                let src = self.eval(e)?.bytes()?;
+                self.move_bytes(k, &src, false, true)?
+            }
             MoveLeft(k, e) => {
                 let src = self.eval(e)?.bytes()?;
                 self.move_bytes(k, &src, true, false)?
@@ -915,7 +945,15 @@ impl Machine<'_> {
                 return Ok(*to);
             }
             Monitor(_) | EndMon => (),
-            Array(k, t, n) => {
+            Sort(k) => self.sort_array(k)?,
+            Array(k, t, n) | OrderedArray(k, t, n, _) => {
+                if let OrderedArray(_, _, _, desc) = &p.body[pc].op {
+                    if let Some(f) = self.frames.last_mut().filter(|f| f.locals.is_some()) {
+                        f.sequences.insert(k.clone(), *desc);
+                    } else {
+                        self.sequences.insert(k.clone(), *desc);
+                    }
+                }
                 for index in 1..=*n {
                     self.declare(format!("{k}({index})"), t, t.init())?;
                 }
@@ -1244,6 +1282,8 @@ impl Program {
             }
         };
         let mut m = Machine {
+            sequences: Map::new(),
+            global_constants: Default::default(),
             addresses: Default::default(),
             invalid_packed: Default::default(),
             hits,
@@ -1321,7 +1361,9 @@ impl Program {
         m.report
     }
 }
+mod calendar;
 mod functions;
+mod scalar;
 mod source;
 pub use source::{link_modules, parse_with_members};
 

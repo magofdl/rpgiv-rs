@@ -105,6 +105,10 @@ impl Hints {
             .collect();
         for s in &p.body {
             match &s.op {
+                Op::Constant(k, ty, value) => {
+                    h.declared.insert(k.clone(), ty.clone());
+                    h.values.insert(k.clone(), value.render());
+                }
                 Op::ResultField(k, ty) => {
                     h.declared.insert(k.clone(), ty.clone());
                 }
@@ -141,6 +145,10 @@ impl Hints {
                     if let Some(v) = h.value(e) {
                         h.values.entry(k.clone()).or_insert(v);
                     }
+                }
+                Op::RightAdjust(k, e) => {
+                    h.field(k, h.kind(e));
+                    h.expr(e, h.declared.get(k).cloned());
                 }
                 Op::For(k, a, b, c, ..) => {
                     h.field(k, Some(Kind::Int));

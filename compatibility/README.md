@@ -87,3 +87,56 @@ and [RPG/400 V3 reference, chapter 11](https://www.beersville.co.uk/ibm/RPG400Re
 The ILE set has 559 entries including selected special values. The RPG/400
 set has 94 operations and families. A family such as CABxx counts once.
 Changes to the inventory size require an explicit denominator review.
+
+## Executable examples and boundaries
+
+Run `cargo test --locked --test expansion` for the focused regression suite.
+Its inputs are synthetic. For example, this program displays `2` and `9`.
+
+```rpgle
+**free
+dcl-c threshold 4;
+dcl-s scores int(10) dim(3) ascend;
+scores(1) = 9;
+scores(2) = 2;
+scores(3) = 5;
+sorta scores;
+dsply %lookupge(threshold : scores);
+dsply %max(scores(1) : scores(3));
+```
+
+- Use literal constants and explicit enumeration values of the same type and
+  width. Qualified enumerators are read-only fields. Whole enumeration
+  operations and compile-time expression folding are outside this subset.
+  A prototype without an explicit target resolves an exported symbol with
+  the same name. Parameter metadata covers required procedure arguments.
+- The member expander shares user definitions across in-memory copies. Each
+  member balances its own conditional blocks. It understands `DEFINED(name)`,
+  `NOT DEFINED(name)` and `*ILERPG`, with up to 64 nested conditions.
+  Listing controls affect no runtime output. No listing is produced.
+- Numeric conversions use exact rational arithmetic and 32-bit integer
+  destinations. Length and decimal metadata apply to declared numeric fields.
+  User dates use the fixture job date and default month-day-year order.
+- Calendar arithmetic supports ISO dates and timestamps with exactly six
+  fractional digits. Use integer durations on the right of addition or
+  subtraction. Month and year shifts clamp to the last valid day. Clock
+  durations require timestamps. No timezone conversion is performed.
+- String operations use ASCII byte positions, with one-based starts.
+  Logical bit operations work on equal-width byte images. They do not
+  transcode ASCII into EBCDIC. Collation, character sets and varying-length
+  storage can differ from IBM i.
+- Use scalar arrays for sorting and relative lookups. Declare ASCEND or
+  DESCEND after DIM and keep the array ordered before a relative lookup.
+  Searches scan the selected range. They do not validate the entire array.
+  The interpreter charges sorting work before writing the sorted values.
+- Fixed comparisons support explicit factors, contiguous ANDxx and ORxx
+  cards, and CASxx groups ending with ENDCS. The RPG/400 reader has separate
+  card widths and uses SELEC, WHxx and END. Result attributes and indicator
+  combinations outside the tested forms can be rejected.
+- READPE and RPG/400 REDPE use synthetic keyed rows. A key mismatch leaves
+  the next group available to READP. File permissions and feedback come
+  from the fixture. %OPEN currently checks automatically opened disk files.
+
+Review individual tests and the unmapped rows before relying on a feature.
+The listing bundles compare diagnostics and layouts only. Use a target
+system for native runtime confirmation.

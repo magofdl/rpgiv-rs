@@ -530,7 +530,7 @@ impl<'a> Machine<'a> {
             .order
             .len();
         let op = a.op.as_str();
-        let action = if matches!(op, "READP" | "READE") {
+        let action = if matches!(op, "READP" | "READE" | "READPE") {
             "READ"
         } else {
             op
@@ -600,8 +600,15 @@ impl<'a> Machine<'a> {
                 }
                 (equal, false)
             }
-            "READP" => {
-                if pos > 0 {
+            "READP" | "READPE" => {
+                if pos > 0
+                    && (op == "READP"
+                        || compare(
+                            &self.row_key(k, &prefix, &keys, self.stored(source, pos - 1))?,
+                            &target,
+                        )?
+                        .is_eq())
+                {
                     pos -= 1;
                     idx = Some(pos)
                 }

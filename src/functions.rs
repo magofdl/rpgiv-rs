@@ -193,6 +193,9 @@ impl Machine<'_> {
         Ok(Value::Proc(symbol.into()))
     }
     pub(super) fn apply(&mut self, k: &str, args: &[Expr]) -> Res<Value> {
+        if k.starts_with('%') {
+            return self.builtin_scalar(k, args);
+        }
         if self.field(&format!("{k}(1)")).is_ok() {
             let [index] = args else {
                 return Err("expected one index".into());
@@ -271,6 +274,7 @@ impl Machine<'_> {
         let depth = self.frames.len();
         let mut frame = Frame {
             procedure: name.clone(),
+            passed: args.len(),
             unit: p.owners.get(&name).copied().unwrap_or(0),
             resume: p.body.len(),
             locals: Some(Map::new()),
